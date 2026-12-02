@@ -177,6 +177,17 @@
 
 .hw-wave:hover { background: var(--cl-veil-2); }
 
+/* the assistant block: a reply's greeting, and in the Assistant a button writing it into the composer */
+.hw-block {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+    padding: var(--space-xs) var(--space-sm);
+    border-radius: var(--radius-sm);
+    background: var(--cl-veil-2);
+}
+
 /* the dialog */
 .cl-modal-content.hw-content {
     width: 100%;

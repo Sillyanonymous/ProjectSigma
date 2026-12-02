@@ -1,0 +1,202 @@
+/* SPDX-License-Identifier: MIT */
+
+/* the pick card, in the look of the Assistant's own cards: a hairline box whose left edge carries its state */
+.bri-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding: var(--space-sm);
+    border: 1px solid var(--cl-ghost-mid);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--cl-ghost-soft);
+    font-size: var(--font-2xs);
+}
+
+.bri-block[data-state="brought"] { border-left-color: var(--cl-success); }
+.bri-block[data-state="note"] { border-left-color: var(--text-muted); }
+.bri-block[data-state="error"] { border-left-color: var(--cl-error); }
+
+.bri-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    min-width: 0;
+    color: var(--text-primary);
+}
+
+.bri-head i { color: var(--accent); }
+.bri-block[data-state="brought"] .bri-head i { color: var(--cl-success); }
+.bri-block[data-state="error"] .bri-head i { color: var(--cl-error); }
+.bri-title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+
+.bri-status,
+.bri-label {
+    font-size: var(--font-3xs);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+}
+
+.bri-status { margin-left: auto; flex: none; }
+
+.bri-who,
+.bri-where {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+}
+
+/* one character: the whole row ticks it, the name alone opens its details */
+.bri-pick {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    min-width: 0;
+    padding: var(--space-xs);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.bri-pick:hover { background: var(--cl-veil-2); }
+.bri-pick:has(.bri-radio:checked) { border-color: var(--cl-accent-tint-border); background: var(--cl-accent-tint); }
+.bri-pick:has(.bri-radio:focus-visible),
+.bri-seg-opt:has(.bri-radio:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bri-pick.is-static { cursor: default; }
+.bri-pick.is-static:hover { background: none; }
+
+/* the tick itself is the row's look; the input stays for the keyboard */
+.bri-radio {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.bri-face {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+    flex: none;
+}
+
+.bri-text {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+    min-width: 0;
+}
+
+.bri-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 var(--space-xs);
+    min-width: 0;
+}
+
+.bri-name {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.bri-name:hover,
+.bri-name:focus-visible { color: var(--accent); text-decoration: underline; }
+
+.bri-by { font-size: var(--font-3xs); color: var(--text-muted); overflow-wrap: anywhere; }
+
+.bri-about {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
+.bri-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2xs);
+}
+
+.bri-tag {
+    padding: 0 var(--space-xs);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-sm);
+    font-size: var(--font-3xs);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+.bri-tag.is-more { border-style: dashed; color: var(--text-muted); }
+.bri-hit { font-size: var(--font-3xs); color: var(--accent); overflow-wrap: anywhere; }
+.bri-hit.is-part { color: var(--text-muted); }
+
+.bri-note { color: var(--text-secondary); overflow-wrap: anywhere; }
+.bri-note.is-error { color: var(--cl-error); }
+.bri-note.is-warn { color: var(--cl-warning); }
+
+/* where the book goes: two options, one live */
+.bri-seg {
+    display: flex;
+    gap: var(--space-2xs);
+    padding: var(--space-2xs);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-sm);
+}
+
+.bri-seg-opt {
+    position: relative;
+    flex: 1 1 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    padding: var(--space-2xs) var(--space-xs);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    text-align: center;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.bri-seg-opt:hover { background: var(--cl-veil-2); }
+.bri-seg-opt:has(.bri-radio:checked) { background: var(--cl-accent-tint); color: var(--accent); font-weight: 600; }
+
+.bri-acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-xs);
+}
+
+/* the Assistant's own card buttons: an outline at rest, the accent tint for the one that acts */
+.bri-btn {
+    padding: var(--space-2xs) var(--space-sm);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.bri-btn:hover { background: var(--cl-veil-2); }
+.bri-btn:disabled { opacity: 0.6; cursor: default; }
+.bri-go { color: var(--accent); border-color: var(--cl-accent-tint-border); background: var(--cl-accent-tint); font-weight: 600; }
+
+html.cl-mobile .bri-btn,
+html.cl-mobile .bri-seg-opt { min-height: var(--touch-target-slim); touch-action: manipulation; }
+html.cl-mobile .bri-pick { touch-action: manipulation; }

@@ -722,6 +722,18 @@
     padding: var(--space-md) 30px;
 }
 
+/* a next page that failed, under infinite scroll: said where the list stopped, with the way to ask again */
+.browse-page-failed {
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
+.browse-page-failed-text {
+    color: var(--text-secondary);
+    font-size: var(--font-md);
+}
+
 /* Infinite Scroll Indicator */
 .browse-scroll-indicator {
     width: 100%;
@@ -1190,6 +1202,25 @@ h2.browse-title-scroll-end {
     text-decoration: underline;
 }
 
+/* the same buttons at the end of the preview's meta row, inline as its favorite toggle is */
+.browse-char-meta > .browse-result-actions {
+    display: inline-flex;
+    gap: var(--space-2xs);
+}
+
+.browse-char-meta .browse-result-action {
+    width: auto;
+    height: auto;
+    padding: var(--space-2xs) var(--space-sm);
+    background: transparent;
+    font-size: inherit;
+}
+
+.browse-char-meta .browse-result-action:hover,
+.browse-char-meta .browse-result-action:focus-visible {
+    background: var(--cl-accent-tint);
+}
+
 /* External link to author profile */
 .creator-external-link {
     margin-left: var(--space-xs);
@@ -1633,7 +1664,7 @@ body.collapse-all-browse-sections
     font-weight: 500;
 }
 
-/* Legacy support for old class names */
+/* The tagline in a preview */
 .browse-char-tagline h3 {
     margin-bottom: var(--space-sm-md);
     color: var(--accent);
@@ -2056,7 +2087,9 @@ body.collapse-all-browse-sections
     flex-wrap: wrap;
 }
 
-.browse-feature-badge {
+/* the 24px chip on a card: a site's feature badges and an extension's result buttons */
+.browse-feature-badge,
+.browse-result-action {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2066,6 +2099,9 @@ body.collapse-all-browse-sections
     border-radius: var(--radius-sm);
     color: var(--text-secondary);
     font-size: var(--font-2xs);
+}
+
+.browse-feature-badge {
     /* no backdrop-filter: a blur per badge is a GPU readback per frame, and a grid scrolls dozens */
     transition: all var(--dur-base);
 }
@@ -2148,7 +2184,49 @@ body.collapse-all-browse-sections
     box-shadow: inset 0 0 0 2px rgba(var(--cl-possible-match-rgb), 0.3);
 }
 
-/* ── Following Manager ─────────────────────────────────── */
+/* An extension's buttons on a result card, a column at bottom right: a pressed one always shows, the rest with hover or focus */
+.browse-card-image > .browse-result-actions {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+}
+
+/* the badges' row stops short of that column and wraps upward, never running under it */
+.browse-card-image:has(> .browse-result-actions) > .browse-feature-badges:not(.browse-feature-badges-tl) {
+    right: calc(8px + 24px + var(--space-xs));
+}
+
+/* the chip's look is the feature badge's (above); a button adds its own reset and eases */
+.browse-result-action {
+    padding: 0;
+    border: none;
+    cursor: pointer;
+    transition: opacity var(--dur-base), color var(--dur-base), background var(--dur-base);
+}
+
+.browse-card .browse-result-action:not(.is-pressed) {
+    opacity: 0;
+}
+
+.browse-card:hover .browse-result-action,
+.browse-card:focus-within .browse-result-action {
+    opacity: 1;
+}
+
+.browse-result-action:hover,
+.browse-result-action:focus-visible {
+    background: var(--cl-shade-80);
+    color: var(--accent);
+}
+
+.browse-result-action.is-pressed {
+    color: var(--accent);
+}
+
+/* ---- Following Manager ---- */
 
 .follow-mgr-panel {
     background: rgba(255, 255, 255, 0.025);
@@ -2634,6 +2712,10 @@ html.cl-mobile .browse-tag-state-btn { width: 28px; height: 28px; min-width: 28p
 
 html.cl-mobile .browse-features-dropdown {
     position: fixed !important;
+    /* extension lists grow it: past the screen it scrolls, the gap above kept (a site's own menu fits a small phone under it) */
+    max-height: calc(100dvh - var(--space-2xl));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     left: 0 !important;
     right: 0 !important;
     top: auto !important;
@@ -2704,10 +2786,17 @@ html.cl-mobile .browse-nsfw-badge { font-size: var(--font-3xs); padding: var(--s
 html.cl-mobile .browse-card-footer { padding: var(--space-xs-sm) var(--space-sm); font-size: var(--font-3xs); min-height: var(--touch-target-slim); }
 html.cl-mobile .browse-card-stat { font-size: var(--font-3xs); }
 html.cl-mobile .browse-card-date { font-size: var(--font-3xs); }
+/* always shown, no sticky hover a toggle could be misread by, and a tap area reaching the slim tier around the chip */
+html.cl-mobile .browse-card .browse-result-action { opacity: 1; position: relative; touch-action: manipulation; }
+html.cl-mobile .browse-result-action:hover:not(.is-pressed) { background: var(--cl-shade-70); color: var(--text-secondary); }
+html.cl-mobile .browse-result-action::before { content: ''; position: absolute; inset: calc((24px - var(--touch-target-slim)) / 2); }
+/* stacked, the chips stand a tap area apart, so no button's area runs under the next one's */
+html.cl-mobile .browse-card-image > .browse-result-actions { gap: calc(var(--touch-target-slim) - 24px); }
 
 /* Load more */
 html.cl-mobile .browse-load-more { padding: var(--space-md); }
 html.cl-mobile .browse-load-more .glass-btn { padding: var(--space-sm-md) var(--space-2xl); font-size: var(--font-md); }
+html.cl-mobile .browse-page-failed .glass-btn { min-height: var(--touch-target-min); }
 
 /* Chub loading/error/empty states */
 html.cl-mobile .browse-loading, html.cl-mobile .browse-empty, html.cl-mobile .browse-error-banner { padding: 40px var(--space-lg); }

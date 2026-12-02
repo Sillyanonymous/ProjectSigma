@@ -305,6 +305,25 @@
     gap: var(--space-xs);
 }
 
+/* a picker's row the screen already holds (Linked, Bound): the field chip's accent tint, ticked */
+.cl-palette-status {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    padding: var(--space-2xs) var(--space-sm);
+    border: 1px solid var(--cl-accent-tint-border);
+    border-radius: var(--radius-pill);
+    background: var(--cl-accent-tint);
+    color: var(--text-primary);
+    font-size: var(--font-2xs);
+    font-weight: 500;
+}
+
+.cl-palette-status i {
+    color: var(--accent);
+}
+
 .cl-palette-more {
     display: none;
 }
@@ -444,7 +463,9 @@ html.cl-mobile .cl-palette-input {
 }
 
 html.cl-mobile .cl-palette-close {
+    min-width: var(--touch-target-slim);
     min-height: var(--touch-target-min);
+    justify-content: center;
     color: var(--accent);
 }
 

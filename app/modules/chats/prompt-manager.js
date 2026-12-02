@@ -441,7 +441,7 @@ async function showImportReport(preset, report, set) {
         message: [set ? "It now builds this chat's prompt." : '', lost ? 'These parts did not come across:' : ''].filter(Boolean).join(' '),
         content: blocks,
         icon: 'fa-solid fa-circle-check',
-        confirmLabel: 'Got it',
+        confirmLabel: 'Got It',
         cancelLabel: 'Close',
     });
     if (allowing) await allowPresetScripts(preset);

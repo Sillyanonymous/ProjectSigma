@@ -8,7 +8,7 @@ import { rm } from 'node:fs/promises';
 import { config } from '../config.js';
 import { CdpClient, CdpPage, CDP_NAV_TIMEOUT, cdpHttpBase, PAGE_TEXT_CAPPED } from '../lib/cdp.js';
 import { resolvesToLoopback, readJsonCapped, PROVIDER_RELAY_MAX_BYTES } from '../lib/net-guard.js';
-import { killTree } from '../lib/kill-tree.js';
+import { killTree, onServerExit } from '../lib/kill-tree.js';
 import { assertSlugId } from '../lib/ext-contract.js';
 import { httpError } from '../lib/http-error.js';
 import { closeSignal } from '../lib/request-guard.js';
@@ -314,9 +314,7 @@ function managedProfileDir() {
 
 async function stopManagedBrowser() {
     if (_managedKiller) {
-        process.removeListener('exit', _managedKiller);
-        process.removeListener('SIGTERM', _managedKiller);
-        process.removeListener('SIGINT', _managedKiller);
+        _managedKiller();
         _managedKiller = null;
     }
     // a start still in its wait loop holds the proc only here; a Stop then would orphan it
@@ -402,12 +400,8 @@ export async function getManagedEndpoint(req, force = false) {
         // a failed spawn emits 'error' and never sets exitCode; uncaught, the wait loop sits out its whole timeout
         let spawnError = null;
         proc.once('error', (e) => { spawnError = e; });
-        // The browser must not outlive the server.
-        const killer = () => killTree(proc);
-        _managedKiller = killer;
-        process.once('exit', killer);
-        process.once('SIGTERM', killer);
-        process.once('SIGINT', killer);
+        // the browser goes with the server, and a signal still ends the server once it has
+        _managedKiller = onServerExit(() => killTree(proc));
 
         const endpoint = `http://127.0.0.1:${port}`;
         const deadline = Date.now() + MANAGED_START_TIMEOUT_MS;

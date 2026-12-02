@@ -1,5 +1,5 @@
 // The notifications center's extension updates section: installed extensions whose repository holds a newer version, for an admin who asked to hear.
-import { registerFeedPatcher } from './feed.js';
+import { registerFeedPatcher, settingsTouched } from './feed.js';
 import { adminCheck } from './admin-check.js';
 
 // the switch promises a check a day at most; a tab left open looks again every hour whether one is due
@@ -96,9 +96,8 @@ export async function startExtensionUpdates(shell) {
     // an update or a check announces the installs it touched, this tab's own update included
     registerFeedPatcher('extension', () => readUpdates(), { own: 'both' });
     // the switch saved here or in another tab: the bell follows it, and a check that is due runs
-    const switched = (records) => !records || records.some(r => r.all || (r.ids || []).includes('notifyExtensionUpdates'));
     const onSwitch = (records) => {
-        if (!switched(records)) return;
+        if (!settingsTouched(records, 'notifyExtensionUpdates')) return;
         renderSection(_node);
         shell.refreshNotificationsUI();
         void lookIfDue();

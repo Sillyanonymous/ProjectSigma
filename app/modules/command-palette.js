@@ -40,6 +40,10 @@ let waiting = 0;
 let failed = false;
 // the current text's search requests: a new text or a close aborts them, so the server skips what nobody waits for
 let searchCtl = null;
+// when the list last changed hands (the palette opened, a mode opened): the click ending the double-click that did it picks nothing
+let turnedAt = 0;
+// what held the focus when a screen's picker opened, handed it back as the picker closes
+let returnTo = null;
 
 const esc = (s) => CoreAPI.escapeHtml(s ?? '');
 const thumb = (id) => (id ? CoreAPI.getCharacterAvatarSmallThumbUrl(id) || '' : '');
@@ -393,17 +397,26 @@ function searchNow() {
     }, SEARCH_MS);
 }
 
+// a new text un-answers the list: no pager and no text answered until its first page lands, the last text's being aborted
+const dropPager = (m) => Object.assign(m, { walk: null, next: null, stalled: false, itemsFor: null });
+
+// a picker lists its kind as the kind's own group does: the first page, the rest as the list nears its end
 function argumentSearch(q, mine, signal) {
-    const spec = mode.spec;
-    const answer = (items, miss = false) => { if (mine === seq && el && mode?.spec === spec) { waiting = 0; failed = miss; mode.items = items; mode.itemsFor = q; draw(); } };
-    const lists = { character: ['/characters', characterEntry], lorebook: ['/worlds', lorebookEntry], tag: ['/tags', tagEntry] };
-    const list = lists[spec.kind];
-    if (!list) return answer([]);
+    const m = mode;
+    dropPager(m);
+    const walk = walkFor(m.spec.kind, q, signal, m.direct);
+    // a text argument lists nothing: what is typed is the answer
+    if (!walk) { Object.assign(m, { walk: null, items: [], itemsFor: q, next: null }); return draw(); }
     clearTimeout(timer);
     waiting = 1;
     timer = setTimeout(async () => {
-        const got = await getJson(`${list[0]}?q=${encodeURIComponent(q)}&limit=8&count=false`, signal);
-        answer((got?.items || []).map(list[1]), !got);
+        const page = await walk(null);
+        if (mine !== seq || !el || mode !== m) return;
+        waiting = 0;
+        failed = !page;
+        // a failed page answers nothing, so the same text asks again
+        Object.assign(m, { walk, items: page?.items || [], itemsFor: page ? q : null, next: page?.next || null, loading: false });
+        draw();
     }, q ? SEARCH_MS : 0);
     draw();
 }
@@ -420,25 +433,29 @@ const offsetWalk = (path, build, signal) => async (st) => {
     return got && { items: items.map(build), next: items.length === GROUP_PAGE ? { offset: offset + items.length } : null };
 };
 
-function walkFor(kind, q, signal) {
+// one list after another, each walked to its end before the next is asked
+const chainWalk = (walks) => async (st) => {
+    const i = st?.list || 0;
+    const page = await walks[i](st?.after ? { after: st.after } : null);
+    return page && { items: page.items, next: page.next ? { list: i, after: page.next.after } : i + 1 < walks.length ? { list: i + 1 } : null };
+};
+
+// direct: a picker opened for another screen, which has no tag group and no shelf beside it
+function walkFor(kind, q, signal, direct = false) {
     const enc = encodeURIComponent(q);
     const inside = q.length >= INSIDE_MIN;
     if (kind === 'character') {
-        // the names first, then the card text's, as the quick search lists them
-        const names = cursorWalk(`/characters?q=${enc}`, characterEntry, signal);
-        const words = inside && CoreAPI.getSetting('paletteSearchCards') !== false ? cursorWalk(`/characters?words=${enc}`, characterEntry, signal) : null;
-        return async (st) => {
-            if (!st?.words) {
-                const page = await names(st);
-                return page && { items: page.items, next: page.next || (words ? { words: true } : null) };
-            }
-            const page = await words(st.after ? { after: st.after } : null);
-            return page && { items: page.items, next: page.next ? { words: true, after: page.next.after } : null };
-        };
+        // the names first, then the card text's, as the quick search lists them; a screen's picker reaches by tag between the two
+        return chainWalk([
+            cursorWalk(`/characters?q=${enc}`, characterEntry, signal),
+            direct && q ? cursorWalk(`/characters?q=${enc}&qIn=tags`, characterEntry, signal) : null,
+            inside && CoreAPI.getSetting('paletteSearchCards') !== false ? cursorWalk(`/characters?words=${enc}`, characterEntry, signal) : null,
+        ].filter(Boolean));
     }
     if (kind === 'chat') return cursorWalk(`/chats?q=${enc}`, chatEntry, signal);
     if (kind === 'message') return offsetWalk(`/chats/search?q=${enc}`, messageEntry, signal);
-    if (kind === 'lorebook') return cursorWalk(`/worlds?q=${enc}`, lorebookEntry, signal);
+    // a screen's picker lists the shelf as the shelves do: placeholder books by the reader's setting
+    if (kind === 'lorebook') return cursorWalk(`/worlds?q=${enc}${direct && CoreAPI.getSetting('loreShowPlaceholders') !== true ? '&placeholders=false' : ''}`, lorebookEntry, signal);
     if (kind === 'entry') return offsetWalk(`/world-entries?q=${enc}`, loreEntry, signal);
     if (kind === 'tag') return cursorWalk(`/tags?q=${enc}`, tagEntry, signal);
     return null;
@@ -450,7 +467,8 @@ function groupSearch(q, mine, signal) {
     if (!ASKED[m.group]) return draw();
     // the same text answered: its next pages go under this search's signal, since the new search aborted the last one's
     if (m.itemsFor === q) { if (m.walk) m.walk = walkFor(m.group, q, signal); return draw(); }
-    if (!q) { m.items = []; m.itemsFor = q; m.next = null; m.walk = null; return draw(); }
+    dropPager(m);
+    if (!q) { m.items = []; m.itemsFor = q; return draw(); }
     waiting = 1;
     draw();
     timer = setTimeout(async () => {
@@ -465,20 +483,26 @@ function groupSearch(q, mine, signal) {
     }, SEARCH_MS);
 }
 
-// the next page, when the list nears its end; one page in flight at a time
-async function loadMore() {
+// the next page as the list nears its end, one in flight at a time; a failed one waits for the reader (byReader)
+async function loadMore(byReader = false) {
     const m = mode;
-    if (m?.kind !== 'group' || !m.next || m.loading || !m.walk) return;
+    if ((m?.kind !== 'group' && m?.kind !== 'arg') || !m.next || m.loading || !m.walk || (m.stalled && !byReader)) return;
     m.loading = true;
+    // a failed page asked again reads as loading while it is out
+    if (m.stalled) { m.stalled = false; failed = false; draw(true); }
     const mine = seq;
     let page = null;
-    // a pager that throws (its setting changed under it) answers no page, and the next scroll asks again
+    // a pager that throws (its setting changed under it) answers no page
     try { page = await m.walk(m.next); } catch { page = null; }
     m.loading = false;
-    if (mine !== seq || mode !== m || !page) return;
-    const have = new Set(m.items.map(e => e.id));
-    m.items.push(...page.items.filter(e => !have.has(e.id)));
-    m.next = page.next;
+    if (mine !== seq || mode !== m) return;
+    m.stalled = !page;
+    failed = !page;
+    if (page) {
+        const have = new Set(m.items.map(e => e.id));
+        m.items.push(...page.items.filter(e => !have.has(e.id)));
+        m.next = page.next;
+    }
     draw(true);
 }
 
@@ -498,7 +522,9 @@ async function draw(keep = false) {
     const keptId = pendingId ?? (keep ? shown[at]?.id : null);
     pendingId = null;
     // an empty field lists the page's own verbs and views, drawn at once: an opening never shows the last search's rows
-    const local = !mode && !input.value.trim() ? [...argumentVerbs(), ...viewEntries()] : await localEntries();
+    const instant = !mode && !input.value.trim() ? [...argumentVerbs(), ...viewEntries()] : null;
+    // a picker and a row's actions list none of the page's entries: they paint at once, never under the last mode's rows
+    const local = instant || (mode?.kind === 'arg' || mode?.kind === 'actions' ? [] : await localEntries());
     if (!el || el.hidden) return;
     const q = input.value.trim();
     shownFor = q;
@@ -507,7 +533,8 @@ async function draw(keep = false) {
         shown = kept.map(a => ({ ...a, kind: 'action', group: 'action', id: `act:${a.title}` }));
     } else if (mode?.kind === 'arg') {
         const spec = mode.spec;
-        const items = (mode.items || []).filter(e => mode.itemsFor === q || ownWords(e, q)).map(e => ({ ...e, group: e.kind }));
+        // a caller's word on a row (Linked, Bound) is its status; a row's own hint tells of its own open, which is not this pick
+        const items = (mode.items || []).filter(e => mode.itemsFor === q || ownWords(e, q)).map(e => ({ ...e, group: e.kind, status: markOf(spec, e), detail: '' }));
         const free = q && (spec.kind === 'text' || (spec.free && !items.some(e => e.title.toLowerCase() === q.toLowerCase())));
         shown = [
             ...(free ? [{ kind: 'action', group: 'action', id: `free:${q}`, title: spec.kind === 'text' ? `${spec.title} "${q.slice(0, 60)}"` : `${spec.title}: "${q.slice(0, 40)}"`, icon: 'fa-solid fa-arrow-turn-down', free: q }] : []),
@@ -528,12 +555,20 @@ async function draw(keep = false) {
         const counts = countKinds([...remote, ...local], q);
         drillable = new Set([...counts].filter(([kind, n]) => n > shown.filter(e => e.kind === kind).length || (servedFor === q && servedFull.has(kind))).map(([kind]) => kind));
     }
+    const was = at;
     const kept = keptId ? shown.findIndex(e => e.id === keptId) : -1;
     at = kept >= 0 ? kept : Math.min(at, Math.max(0, shown.length - 1));
-    paintList();
+    // rows added under a cursor that stayed put leave the list where the reader scrolled it
+    paintList(keep && at === was);
 }
 
-function paintList() {
+function paintList(stay = false) {
+    const top = stay ? list.scrollTop : 0;
+    // more lists to come is a search still out; one that failed is said, and waits for the reader
+    const coming = !!mode?.next && !mode.stalled;
+    const amiss = failed || !!mode?.stalled;
+    // a picker over a kind that holds nothing says so: there is nothing to type for
+    const none = mode?.kind === 'arg' && mode.walk && mode.itemsFor === '' && !input.value.trim() ? `No ${groupLabel(mode.spec.kind).toLowerCase()} yet` : '';
     let group = '';
     list.innerHTML = shown.length ? shown.map((e, i) => {
         const head = e.group !== group && !mode?.kind?.match(/^(actions|group)$/) ? headingHtml((group = e.group)) : '';
@@ -544,12 +579,16 @@ function paintList() {
             : !mode && e.arg ? '<span class="cl-palette-hint"><kbd class="cl-kbd">Enter</kbd> continue</span>' : '';
         const hint = more.replace(/<button[\s\S]*<\/button>/, '');
         const button = more.match(/<button[\s\S]*<\/button>/)?.[0] || '';
-        return `${head}<li class="cl-palette-item${e.danger ? ' is-danger' : ''}${e.kind === 'message' ? ' is-message' : ''}${e.kind === 'entry' ? ' is-entry' : ''}" role="presentation" data-at="${i}"><div class="cl-palette-option" role="option" id="cl-palette-opt-${i}" aria-selected="false">${pic}<span class="cl-palette-text"><span class="cl-palette-title">${e.titleHtml ?? esc(e.title)}</span>${e.note ? `<span class="cl-palette-note">${esc(e.note)}</span>` : ''}</span>${hint}</div>${button}</li>`;
-    }).join('') + (mode?.kind === 'group' && mode.next ? '<li class="cl-palette-empty" role="presentation">Loading more</li>' : '')
-        + (partialText({ waiting, failed }) ? `<li class="cl-palette-empty" role="presentation">${partialText({ waiting, failed })}</li>` : '')
-        : `<li class="cl-palette-empty" role="presentation">${emptyText({ waiting, failed, prompt: !!mode && mode.kind !== 'actions' && !input.value.trim() })}</li>`;
-    moveTo(at);
+        return `${head}<li class="cl-palette-item${e.danger ? ' is-danger' : ''}${e.kind === 'message' ? ' is-message' : ''}${e.kind === 'entry' ? ' is-entry' : ''}" role="presentation" data-at="${i}"><div class="cl-palette-option" role="option" id="cl-palette-opt-${i}" aria-selected="false">${pic}<span class="cl-palette-text"><span class="cl-palette-title">${e.titleHtml ?? esc(e.title)}</span>${e.note ? `<span class="cl-palette-note">${esc(e.note)}</span>` : ''}</span>${statusHtml(e)}${hint}</div>${button}</li>`;
+    }).join('') + (coming ? '<li class="cl-palette-empty" role="presentation">Loading more</li>' : '')
+        + (partialText({ waiting, failed: amiss }) ? `<li class="cl-palette-empty" role="presentation">${partialText({ waiting, failed: amiss })}</li>` : '')
+        : `<li class="cl-palette-empty" role="presentation">${emptyText({ waiting: waiting || (coming ? 1 : 0), failed: amiss, prompt: !!mode && mode.kind !== 'actions' && !input.value.trim(), none })}</li>`;
+    list.scrollTop = top;
+    moveTo(at, { reveal: !stay });
 }
+
+// a picker's row the screen already holds: the caller's word, ticked
+const statusHtml = (e) => (e.status ? `<span class="cl-palette-status"><i class="fa-solid fa-check" aria-hidden="true"></i>${esc(e.status)}</span>` : '');
 
 // a heading that offers its whole kind is a button, picked by a click, a tap or the keys
 function headingHtml(group) {
@@ -558,8 +597,11 @@ function headingHtml(group) {
     return `<li class="cl-palette-group" role="presentation"><button type="button" class="cl-palette-group-all" data-group="${esc(group)}" aria-label="Show all ${label}"><span class="cl-palette-group-label">${label}</span><span class="cl-palette-group-more">Show all<i class="fa-solid fa-chevron-right" aria-hidden="true"></i></span></button></li>`;
 }
 
+// whether the list's end is on screen, or near it
+const endInView = () => list.scrollTop + list.clientHeight >= list.scrollHeight - 160;
+
 // the cursor moves without a repaint, so a row's picture never reloads under the pointer
-function moveTo(i) {
+function moveTo(i, { reveal = true, byReader = false } = {}) {
     at = i;
     for (const li of list.querySelectorAll('.cl-palette-item')) {
         const on = Number(li.dataset.at) === i;
@@ -568,8 +610,10 @@ function moveTo(i) {
     }
     if (shown.length) input.setAttribute('aria-activedescendant', `cl-palette-opt-${i}`);
     else input.removeAttribute('aria-activedescendant');
-    list.querySelector('.is-on')?.scrollIntoView?.({ block: 'nearest' });
-    if (mode?.kind === 'group' && i >= shown.length - 5) void loadMore();
+    // a repaint that kept the reader's scroll brings no row into view
+    if (reveal) list.querySelector('.is-on')?.scrollIntoView?.({ block: 'nearest' });
+    // a list too short to scroll has no end to reach: the cursor near it, or the end in view, asks
+    if (i >= shown.length - 5 || endInView()) void loadMore(byReader);
     paintPreview();
 }
 
@@ -606,7 +650,7 @@ function paintPreview() {
         const tags = (d.tags || []).slice(0, 8).map(t => `<span class="cl-palette-tag">${esc(t)}</span>`).join('');
         const excerpt = previewExcerpt(d.id);
         body = `<img class="cl-palette-portrait" src="${esc(CoreAPI.getCharacterAvatarThumbUrl(d.id) || '')}" alt="" decoding="async">
-            <div class="cl-palette-pv-title">${esc(e.title)}</div>${e.note ? `<div class="cl-palette-pv-note">${esc(e.note)}</div>` : ''}
+            <div class="cl-palette-pv-title">${esc(e.title)}</div>${e.note ? `<div class="cl-palette-pv-note">${esc(e.note)}</div>` : ''}${statusHtml(e)}
             ${tags ? `<div class="cl-palette-tags">${tags}</div>` : ''}
             ${excerpt ? `<p class="cl-palette-pv-text">${esc(String(excerpt).slice(0, 260))}</p>` : ''}`;
     } else if (e.kind === 'message') {
@@ -624,7 +668,7 @@ function paintPreview() {
             ${d.lastMes ? `<p class="cl-palette-pv-text">${esc(String(d.lastMes).slice(0, 300))}</p>` : ''}`;
     } else {
         body = `<span class="cl-palette-pv-icon"><i class="${esc(e.icon || 'fa-solid fa-circle')}" aria-hidden="true"></i></span>
-            <div class="cl-palette-pv-title">${esc(e.title)}</div>${e.note ? `<div class="cl-palette-pv-note">${esc(e.note)}</div>` : ''}
+            <div class="cl-palette-pv-title">${esc(e.title)}</div>${e.note ? `<div class="cl-palette-pv-note">${esc(e.note)}</div>` : ''}${statusHtml(e)}
             ${e.detail ? `<p class="cl-palette-pv-text">${esc(String(e.detail).slice(0, 300))}</p>` : ''}`;
     }
     previewEl.innerHTML = body;
@@ -634,17 +678,19 @@ const FOOT = {
     search: [['↑ ↓', 'move'], ['Enter', 'open'], ['Tab', 'actions'], ['Esc', 'close']],
     actions: [['↑ ↓', 'move'], ['Enter', 'run'], ['Esc', 'back']],
     arg: [['↑ ↓', 'move'], ['Enter', 'pick'], ['Esc', 'back']],
+    pick: [['↑ ↓', 'move'], ['Enter', 'pick'], ['Esc', 'close']],
     group: [['↑ ↓', 'move'], ['Enter', 'open'], ['Tab', 'actions'], ['Esc', 'back']],
 };
 
 function paintFoot() {
-    footEl.innerHTML = FOOT[mode?.kind || 'search'].map(([keys, what]) => `<span>${keys.split(' ').map(k => `<kbd class="cl-kbd">${k}</kbd>`).join('')} ${what}</span>`).join('');
+    footEl.innerHTML = FOOT[mode?.direct ? 'pick' : mode?.kind || 'search'].map(([keys, what]) => `<span>${keys.split(' ').map(k => `<kbd class="cl-kbd">${k}</kbd>`).join('')} ${what}</span>`).join('');
 }
 
 function setMode(next, placeholder, { text = '' } = {}) {
     mode = next;
+    turnedAt = performance.now();
     paintFoot();
-    el.querySelector('.cl-palette-close-label').textContent = next ? 'Back' : 'Cancel';
+    el.querySelector('.cl-palette-close-label').textContent = next && !next.direct ? 'Back' : 'Cancel';
     chipEl.hidden = !next;
     chipEl.textContent = !next ? '' : next.kind === 'arg' ? next.spec.title : next.kind === 'group' ? groupLabel(next.group) : next.entry.title;
     input.value = text;
@@ -657,7 +703,8 @@ function setMode(next, placeholder, { text = '' } = {}) {
 const SEARCH_PLACEHOLDER = 'Search characters, chats, lorebooks, settings and actions';
 
 function back() {
-    if (!mode) return false;
+    // a picker another screen opened has nothing behind it: stepping out of it closes the palette
+    if (!mode || mode.direct) return false;
     const from = mode;
     if (from.prev) {
         pendingId = from.kind === 'actions' ? from.entry.id : null;
@@ -681,11 +728,17 @@ async function openMore(entry) {
     setMode({ kind: 'actions', entry, actions, prev: from, prevText: text }, `Actions for ${entry.title}`);
 }
 
-function openArg(spec) {
+function openArg(spec, { direct = false } = {}) {
     const from = mode?.kind === 'group' ? mode : null;
     if (!mode) searchText = input.value;
-    setMode({ kind: 'arg', spec, items: [], prev: from, prevText: input.value }, spec.kind === 'text' ? 'Type what to search for' : `Pick a ${spec.kind}${spec.free ? ', or type a new one' : ''}`);
+    setMode({ kind: 'arg', spec, items: [], prev: from, prevText: input.value, direct }, spec.kind === 'text' ? 'Type what to search for' : `Pick a ${spec.kind}${spec.free ? ', or type a new one' : ''}`);
 }
+
+// a caller's word for a row; a mark that throws marks nothing, and the list is still drawn
+const markOf = (spec, e) => { try { return String(spec.mark?.(pickedValue(spec, e)) || ''); } catch { return ''; } };
+
+// what a picker answers for a listed row: a tag's name, a lorebook's or a character's row
+const pickedValue = (spec, e) => (spec.kind === 'tag' ? e.title : spec.kind === 'lorebook' ? e.data || { name: e.title } : e.data || { id: e.ref?.id });
 
 async function runAt(i) {
     if (shownFor !== input.value.trim()) await draw();
@@ -693,10 +746,11 @@ async function runAt(i) {
     if (!e) return;
     if (e.arg && !e.free) { openArg(e.arg); return; }
     if (mode?.kind === 'arg') {
-        const spec = mode.spec;
-        const value = e.free !== undefined ? e.free : (spec.kind === 'tag' ? e.title : spec.kind === 'lorebook' ? e.data || { name: e.title } : e.data || { id: e.ref?.id });
+        const { spec, direct } = mode;
+        const value = e.free !== undefined ? e.free : pickedValue(spec, e);
         close();
-        if (e.free === undefined) remember(e);
+        // a pick made for another screen is no visit of the palette's own to remember
+        if (e.free === undefined && !direct) remember(e);
         await guarded(spec.title, () => spec.run(value));
         return;
     }
@@ -753,15 +807,18 @@ function build() {
     chipEl = el.querySelector('.cl-palette-chip');
     footEl = el.querySelector('.cl-palette-foot');
 
-    el.addEventListener('pointerdown', (e) => { if (e.target === el) close(); });
+    // prevented, so the press moves no focus onto the backdrop: close hands it back to a door
+    el.addEventListener('pointerdown', (e) => { if (e.target === el) { e.preventDefault(); close(); } });
     el.querySelector('.cl-palette-close').addEventListener('click', () => { if (!back()) close(); });
     input.addEventListener('input', () => { at = 0; searchNow(); });
     // on the palette, not the field: a click or a right-click inside it never leaves the keys dead
     el.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            if (!shown.length) return;
-            moveTo((at + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length);
+            if (!shown.length) { void loadMore(true); return; }
+            // with more to come the last row stays the last: the walk never wraps to the top under a page in flight
+            if (e.key === 'ArrowDown' && at === shown.length - 1 && mode?.next) { void loadMore(true); return; }
+            moveTo((at + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length, { byReader: true });
         } else if (e.key === 'Enter') {
             e.preventDefault();
             void runAt(at);
@@ -773,19 +830,28 @@ function build() {
             back();
         }
     });
-    // a group's next page as its list nears the end
+    // a group's or a picker's next page as its list nears the end
     list.addEventListener('scroll', () => {
-        if (mode?.kind === 'group' && list.scrollTop + list.clientHeight >= list.scrollHeight - 160) void loadMore();
+        if (endInView()) void loadMore(true);
     }, { passive: true });
     list.addEventListener('pointermove', (e) => {
         const i = Number(e.target.closest?.('[data-at]')?.dataset.at);
-        if (Number.isInteger(i) && i !== at) moveTo(i);
+        if (Number.isInteger(i) && i !== at) moveTo(i, { reveal: false, byReader: true });
     });
     list.addEventListener('click', (e) => {
+        // the click that ends a double-click on what opened this list: the list came up under it, and it chose nothing
+        if (e.detail > 1 && e.timeStamp - turnedAt < 600) return;
+        // Try again, tapped, once nothing is still out: a list too short to scroll has no other way to ask on a phone
+        if ((failed || mode?.stalled) && !waiting && e.target.closest?.('.cl-palette-empty')) {
+            // the line is no control: the focus goes back to the field, where the keys are
+            if (!CoreAPI.isMobileMode()) input.focus();
+            if (mode?.stalled) void loadMore(true); else searchNow();
+            return;
+        }
         const all = e.target.closest?.('[data-group]');
         if (all) { openGroup(all.dataset.group); return; }
         const more = e.target.closest?.('[data-more]');
-        if (more) { moveTo(Number(more.dataset.more)); void openMore(shown[at]); return; }
+        if (more) { moveTo(Number(more.dataset.more), { byReader: true }); void openMore(shown[at]); return; }
         const i = Number(e.target.closest?.('[data-at]')?.dataset.at);
         if (Number.isInteger(i)) void runAt(i);
     });
@@ -793,7 +859,7 @@ function build() {
         const i = Number(e.target.closest?.('[data-at]')?.dataset.at);
         if (!Number.isInteger(i) || !(shown[i]?.actions || shown[i]?.arg) || (mode && mode.kind !== 'group')) return;
         e.preventDefault();
-        moveTo(i);
+        moveTo(i, { byReader: true });
         void openMore(shown[i]);
     });
 }
@@ -801,6 +867,7 @@ function build() {
 export function open() {
     build();
     if (!el.hidden) { input.focus(); return; }
+    turnedAt = performance.now();
     served = {};
     servedFull = new Set();
     drillable = new Set();
@@ -842,7 +909,33 @@ export function close() {
     excerptCtl?.abort();
     el.classList.remove('is-open');
     el.hidden = true;
+    // a closed palette holds no rows: a click sent to one by code would run it
+    shown = [];
+    list.innerHTML = '';
+    const left = mode?.kind === 'arg' ? mode.spec.left : null;
+    // a screen's picker hands the focus back to its door on a desktop; on a phone a field focused would raise the keyboard
+    if (mode?.direct && returnTo?.isConnected && !CoreAPI.isMobileMode()) returnTo.focus({ preventScroll: true });
+    returnTo = null;
     mode = null;
+    left?.();
+}
+
+/**
+ * The palette opened on one of its pickers, for another screen: a character, a lorebook or a tag by search.
+ * @param {{kind: 'character'|'lorebook'|'tag', title: string, mark?: (value: object|string) => string}} spec what to pick, the chip the field wears, and a word for a listed row
+ * @returns {Promise<object|string|null>} what the reader picked (a character's or a lorebook's row, a tag's name); null when they left it
+ */
+export function pick(spec) {
+    return new Promise((resolve) => {
+        let picked = false;
+        // one picker at a time: one already open is left, and answers nothing picked
+        close();
+        const door = document.activeElement;
+        open();
+        returnTo = door && door !== document.body ? door : null;
+        // a pick closes the palette first and answers in the same turn, so leaving waits a turn to see which it was
+        openArg({ ...spec, run: (value) => { picked = true; resolve(value); }, left: () => queueMicrotask(() => { if (!picked) resolve(null); }) }, { direct: true });
+    });
 }
 
 export function toggle() {
@@ -859,4 +952,4 @@ export function init() {
     window.registerOverlay?.({ id: 'commandPalette', tier: 0, close: () => { if (!back()) close(); }, visible: (node) => !node.hidden });
 }
 
-export default { init, open, close, toggle, isOpen };
+export default { init, open, close, toggle, isOpen, pick };

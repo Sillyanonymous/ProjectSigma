@@ -206,7 +206,7 @@ const listed = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} 
  * @param opts.ownerCharId the character a promotion imports for (its own placeholder link isnt someone waiting)
  * @returns {Promise<{ world: string, entries: number, usedExisting: boolean, filledPlaceholder: boolean }|null>} null when cancelled or failed (the failure is toasted)
  */
-export async function importBookToShelf({ name, book = null, world = null, source = null, existingLabel = 'Use the existing one', eventSource = 'shelf-import', ownerCharId = null } = {}) {
+export async function importBookToShelf({ name, book = null, world = null, source = null, existingLabel = 'Use the Existing One', eventSource = 'shelf-import', ownerCharId = null } = {}) {
     const doc = world && isNativeWorldDoc(world) ? world : convertCharacterBookToNative(book);
     const entryCount = Object.keys(doc.entries || {}).length;
     if (!entryCount) {
@@ -239,8 +239,8 @@ export async function importBookToShelf({ name, book = null, world = null, sourc
                 title: `Fill the placeholder "${clash.file_id}"?`,
                 message: `"${clash.file_id}" has no book yet, and it is also linked to ${listed(sharers)}. Importing fills it for all of them.`,
                 icon: 'fa-solid fa-book-atlas',
-                confirmLabel: 'Fill it for all',
-                extraLabel: 'Import a separate copy',
+                confirmLabel: 'Fill It for All',
+                extraLabel: 'Import a Separate Copy',
                 cancelLabel: 'Cancel',
             });
             if (!answer) return null;
@@ -253,7 +253,7 @@ export async function importBookToShelf({ name, book = null, world = null, sourc
             message: `A lorebook called "${clash.file_id}" is already on the shelf. Use it, or import this one as a separate book?`,
             icon: 'fa-solid fa-book-atlas',
             confirmLabel: existingLabel,
-            extraLabel: 'Import a separate copy',
+            extraLabel: 'Import a Separate Copy',
             cancelLabel: 'Cancel',
         });
         if (!answer) return null;

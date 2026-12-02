@@ -1,7 +1,7 @@
 // The desktop conversation header as the reader arranged it: the real openers placed by arrangement.js, dragged, grouped, right-clicked.
 
 import CoreAPI from '../core-api.js';
-import { registerFeedPatcher } from '../feed.js';
+import { registerFeedPatcher, settingsTouched } from '../feed.js';
 import { liveSpecs, onDoorsSynced } from './extension-windows.js';
 import * as A from './arrangement.js';
 
@@ -799,7 +799,7 @@ export function init({ header, row } = {}) {
     new MutationObserver(onMarkMutations).observe(row, { attributes: true, attributeFilter: ['class'], attributeOldValue: true, subtree: true });
     onDoorsSynced(() => apply());
     registerFeedPatcher('setting', (records) => {
-        if (records && !records.some(r => r.all || (r.ids || []).includes(SETTING))) return;
+        if (!settingsTouched(records, SETTING)) return;
         apply();
     });
     document.addEventListener('cl-mobile-mode-change', () => { closeGroup(); closePicker(); cancelDrag(); });

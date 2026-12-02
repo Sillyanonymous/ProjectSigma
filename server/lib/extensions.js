@@ -19,7 +19,7 @@ import { GIT_TIMEOUT_MS, runGit, gitOut, gitWords, withRepo } from './git.js';
 // 2 to 60 characters: the id rides the store document key `ext-<id>`, whose grammar stops at 64
 export const EXT_ID_RE = /^[a-z0-9][a-z0-9-]{1,59}$/;
 // the extension api both halves speak, '<major>.<minor>': the minor moves with each batch of new doors, the major on a break
-export const SERVER_EXT_API_VERSION = '2.11';
+export const SERVER_EXT_API_VERSION = '2.12';
 
 /**
  * An api version as [major, minor]: a whole number from 1 is that major's .0, a 'major.minor' string
@@ -39,7 +39,7 @@ function apiProblem(m) {
     return `needs extension api ${m.requires.api}, this server speaks ${SERVER_EXT_API_VERSION}`;
 }
 // what a manifest may declare under "contributes"; the client host carries the same list
-const CONTRIBUTIONS = new Set(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action']);
+const CONTRIBUTIONS = new Set(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block']);
 
 export function extensionsRoot() {
     return config.extensionsDir;
@@ -80,6 +80,21 @@ export function setExtensionEnabledFor(db, row, on) {
     patchSettings(db, { [key]: [...ids] });
     // the switch's own record, so another tab re-reads the row; the setting's names a list no client reads
     emitChange(db, { entity: 'extension', op: 'updated', ids: [row.id], fields: ['enabled'] });
+}
+
+/**
+ * Switch an extension on or off for db's account; switched on, the others of its exclusive group that ran are switched off.
+ * @param {Array<object>} [rows] the inventory the group is read from
+ * @returns {Array<object>} the rows switched off to make room, empty when it names no group or is switched off
+ */
+export function switchExtensionFor(db, row, on, rows = listExtensions()) {
+    const displaced = on && row.exclusive
+        ? rows.filter(r => r.id !== row.id && r.exclusive === row.exclusive && extensionEnabledFor(db, r))
+        : [];
+    // the others off first, so nothing ever reads two of a group on
+    for (const other of displaced) setExtensionEnabledFor(db, other, false);
+    setExtensionEnabledFor(db, row, on);
+    return displaced;
 }
 
 /**
@@ -158,6 +173,11 @@ function readManifest(dir) {
             throw new Error(`manifest requires.api must be a whole number from 1 or a 'major.minor' string such as '2.1' (the extension api it is written against), not ${JSON.stringify(m.requires.api)}`);
         }
     }
+    // a group only one member of which runs at a time for an account, such as a theme
+    if (m.exclusive !== undefined) {
+        if (typeof m.exclusive !== 'string') throw new Error(`manifest exclusive must be a string naming a group, not ${JSON.stringify(m.exclusive)}`);
+        assertSlugId('manifest exclusive', m.exclusive);
+    }
     // declared setting defaults, the one source both halves' scoped facades read; keys unprefixed here
     if (m.settings !== undefined) {
         if (!m.settings || typeof m.settings !== 'object' || Array.isArray(m.settings)) {
@@ -179,6 +199,7 @@ function readManifest(dir) {
 
 // a lazy extension's declared entry points, held to the page registrars' grammar so a bad one is a broken row
 const LAZY_ICON_RE = /^fa-[a-z0-9-]+$/;
+// a browse result button is eager: a declaration cannot carry the pressed() its state is drawn from
 const LAZY_ACTION_ROWS = { chat: 'chat.action', message: 'message.action', character: 'character.action', app: 'app.action', bulk: 'character.bulk.action', lore: 'lore.entry.action', chatCard: 'chat.card.action', composer: 'composer.action' };
 const LAZY_KINDS = {
     actions: { keys: ['slot', 'id', 'label', 'icon'], label: 40, row: (e) => LAZY_ACTION_ROWS[e.slot] },
@@ -308,6 +329,8 @@ export function listExtensions() {
                         : (typeof m.extNamespace === 'string' ? m.extNamespace : null),
                     // a bundled extension may ship OFF (examples); only meaningful with bundled
                     defaultOff: !!m.defaultOff,
+                    // the group it shares one seat with: switched on, the group's others are switched off
+                    exclusive: m.exclusive || null,
                     // declared setting defaults, read by both halves' scoped facades
                     settings: m.settings && typeof m.settings === 'object' ? m.settings : {},
                     // the declared contributions summary (validated above); null when undeclared,

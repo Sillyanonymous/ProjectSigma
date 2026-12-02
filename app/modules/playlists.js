@@ -511,7 +511,6 @@ async function handlePickerRowClick(e) {
         if (added > 0) CoreAPI.showToast(`Added to "${pl.name}"`, 'success');
     }
     await repaintPicker();
-    // badges + sidebar refresh now lives in the mutation primitives
 }
 
 // a Select All's row click: the set joins or leaves, and the toast counts what moved and what already was

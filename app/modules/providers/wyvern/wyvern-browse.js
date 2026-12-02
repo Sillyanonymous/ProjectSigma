@@ -89,6 +89,8 @@ const WYVERN_FILTER_SECTIONS = [
 let wyvernViewMode = 'browse';
 let wyvernFollowingCharacters = [];
 let wyvernFollowingLoading = false;
+let wyvernFollowingNextPageOut = false; // the load in flight is a next page: a refresh may take over from it
+let wyvernFollowingLoadGen = 0; // moved by every refresh; a load from an older one discards what it fetched
 let wyvernCreatorFilter = null; // { uid, displayName, vanityUrl }
 let wyvernCreatorSort = 'created_at';
 let wyvernIsFollowingCurrentCreator = false;
@@ -601,7 +603,8 @@ class WyvernBrowseView extends BrowseView {
                     load: (o) => {
                         if (o?.append) { if (wyvernIsLoading) return; wyvernCurrentPage++; }
                         else { wyvernCharacters = []; wyvernCurrentPage = 1; }
-                        return tryWyvernAutoLogin().then(() => loadWyvernCharacters(!!o?.force));
+                        // a list shown while the login is asked about takes the grid
+                        return tryWyvernAutoLogin().then(() => (this.showsList ? undefined : loadWyvernCharacters(!!o?.force)));
                     },
                     render: () => renderWyvernGrid(),
                     chrome: () => setWyvernModeChrome('browse'),
@@ -612,13 +615,24 @@ class WyvernBrowseView extends BrowseView {
                     hasData: () => wyvernFollowingCharacters.length > 0,
                     load: (o) => {
                         if (o?.append) { if (wyvernFollowingLoading) return; wyvernFollowingPage++; }
-                        return tryWyvernAutoLogin().then(() => loadWyvernFollowing(!!o?.force));
+                        return tryWyvernAutoLogin().then(() => loadWyvernFollowing(!!o?.force, !!o?.append));
                     },
                     render: () => renderWyvernFollowing(),
                     chrome: () => setWyvernModeChrome('following'),
                 },
             },
         };
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        ++wyvernLoadGeneration;
+        wyvernIsLoading = false;
+        wyvernCharacters = rows;
+        wyvernCurrentPage = 1;
+        wyvernHasMore = false;
+        renderWyvernGrid(false);
+        this.updateLoadMoreVisibility('wyvernLoadMore', wyvernHasMore, wyvernCharacters.length > 0);
     }
 
     get creatorScope() {
@@ -1476,6 +1490,7 @@ async function loadWyvernCharacters(forceRefresh = false) {
 
             wyvernCharacters = data.results || [];
             await wyvernBrowseView.probeHits(wyvernCharacters);
+            if (!wyvernDelegatesInitialized || gen !== wyvernLoadGeneration) return;
             extractWyvernTagsFromResults(wyvernCharacters);
             wyvernHasMore = false;
             renderWyvernGrid(false);
@@ -1528,6 +1543,7 @@ async function loadWyvernCharacters(forceRefresh = false) {
 
         const nodes = data.results || [];
         await wyvernBrowseView.probeHits(nodes);
+        if (!wyvernDelegatesInitialized || gen !== wyvernLoadGeneration) return;
 
         if (wyvernCurrentPage === 1) {
             wyvernCharacters = nodes;
@@ -1573,14 +1589,16 @@ async function loadWyvernCharacters(forceRefresh = false) {
                 wyvernCurrentPage++;
                 params.set('page', wyvernCurrentPage.toString());
 
-                const moreRes = await fetchWithProxy(`${WYVERN_API_BASE}/exploreSearch/characters?${params}`, {
+                // an answer that is no page (refused, dropped, unreadable) is a failed top-up
+                const moreData = await fetchWithProxy(`${WYVERN_API_BASE}/exploreSearch/characters?${params}`, {
                     method: 'GET', headers
-                });
-                if (!moreRes.ok) break;
-
-                const moreData = await moreRes.json();
+                }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+                if (!wyvernDelegatesInitialized || gen !== wyvernLoadGeneration) return;
+                // a top-up that failed loses nothing in hand: its page is the next one asked
+                if (!moreData) { wyvernCurrentPage--; break; }
                 const moreNodes = moreData.results || [];
                 await wyvernBrowseView.probeHits(moreNodes);
+                if (!wyvernDelegatesInitialized || gen !== wyvernLoadGeneration) return;
                 const existingAutoIds = new Set(wyvernCharacters.map(c => c.id));
                 for (const node of moreNodes) {
                     if (node.id && !existingAutoIds.has(node.id)) {
@@ -1598,6 +1616,8 @@ async function loadWyvernCharacters(forceRefresh = false) {
         wyvernBrowseView.updateLoadMoreVisibility('wyvernLoadMore', wyvernHasMore, wyvernCharacters.length > 0);
 
     } catch (e) {
+        // a newer load, or a list, owns the grid now
+        if (gen !== wyvernLoadGeneration) return;
         console.error('[Wyvern] Load error:', e);
         if (wyvernCurrentPage === 1) {
             renderBrowseError(grid, {
@@ -1608,6 +1628,8 @@ async function loadWyvernCharacters(forceRefresh = false) {
                 retry: () => { wyvernIsLoading = false; wyvernBrowseView.reload({ force: true }); },
             });
         } else {
+            // the page that failed is the one the next ask wants
+            wyvernCurrentPage--;
             showToast('Failed to load more: ' + e.message, 'error');
         }
     } finally {
@@ -1650,14 +1672,17 @@ let wyvernFollowingHasMore = true;
 let wyvernFollowingRenderedCount = 0;
 const FOLLOWING_PAGE_SIZE = 48;
 
-async function loadWyvernFollowing(forceRefresh = false) {
+async function loadWyvernFollowing(forceRefresh = false, append = false) {
     if (!wyvernToken) {
         renderWyvernFollowingEmpty('login');
         return;
     }
 
-    if (wyvernFollowingLoading) return;
+    // a refresh takes over from a next page on its way, which then lands on nothing; any other load waits for the one out
+    if (wyvernFollowingLoading && !(forceRefresh && wyvernFollowingNextPageOut)) return;
     wyvernFollowingLoading = true;
+    wyvernFollowingNextPageOut = append && !forceRefresh;
+    const gen = forceRefresh ? ++wyvernFollowingLoadGen : wyvernFollowingLoadGen;
 
     const grid = document.getElementById('wyvernFollowingGrid');
 
@@ -1689,12 +1714,14 @@ async function loadWyvernFollowing(forceRefresh = false) {
             const feedResp = await fetchWithProxy(`${WYVERN_API_BASE}/unified-feed?${params}`, { method: 'GET', headers });
             feedData = await readJsonClassified(feedResp);
         } catch (e) {
+            if (gen !== wyvernFollowingLoadGen) return;
             if (e.message?.includes('401')) {
                 renderWyvernFollowingEmpty('login');
                 return;
             }
             throw e;
         }
+        if (gen !== wyvernFollowingLoadGen) return;
 
         debugLog('[WyvernFollowing] Page', wyvernFollowingPage, ', items:', feedData.items?.length, 'total:', feedData.total, 'hasMore:', feedData.hasMore);
 
@@ -1719,13 +1746,21 @@ async function loadWyvernFollowing(forceRefresh = false) {
         debugLog('[WyvernFollowing] Total characters:', wyvernFollowingCharacters.length);
 
         await wyvernBrowseView.probeHits(wyvernFollowingCharacters);
+        if (gen !== wyvernFollowingLoadGen) return;
         renderWyvernFollowing(wyvernFollowingPage > 1);
         wyvernBrowseView.updateLoadMoreVisibility('wyvernFollowingLoadMore', wyvernFollowingHasMore, wyvernFollowingCharacters.length > 0);
 
     } catch (err) {
+        if (gen !== wyvernFollowingLoadGen) return;
         console.error('[WyvernFollowing] Error loading timeline:', err);
         if (err.message?.includes('401')) {
             renderWyvernFollowingEmpty('login');
+            return;
+        }
+        // past the first page the cards on screen stay; only a page this load moved to is handed back
+        if (wyvernFollowingPage > 1) {
+            if (append) wyvernFollowingPage--;
+            showToast(`${append ? 'Failed to load more' : 'Failed to load the timeline'}: ${err.message}`, 'error');
             return;
         }
         if (grid) {
@@ -1739,7 +1774,7 @@ async function loadWyvernFollowing(forceRefresh = false) {
             });
         }
     } finally {
-        wyvernFollowingLoading = false;
+        if (gen === wyvernFollowingLoadGen) wyvernFollowingLoading = false;
     }
 }
 
@@ -1774,6 +1809,8 @@ function renderWyvernFollowingEmpty(reason) {
             </div>
         `;
     }
+    // an empty state has no next page: unsaid, a page asked meanwhile reads as one that failed
+    wyvernBrowseView.updateLoadMoreVisibility('wyvernFollowingLoadMore', false, false);
 }
 
 function sortWyvernFollowingCharacters(characters) {
@@ -1906,6 +1943,7 @@ async function fetchWyvernCreatorCharacters() {
         if (gen !== wyvernLoadGeneration) return;
         wyvernCharacters = data.characters || data.results || [];
         await wyvernBrowseView.probeHits(wyvernCharacters);
+        if (gen !== wyvernLoadGeneration) return;
         wyvernHasMore = false;
 
         renderWyvernGrid();
@@ -2154,6 +2192,7 @@ function createWyvernCard(char) {
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${ratingLabel ? `<span class="browse-nsfw-badge">${escapeHtml(ratingLabel)}</span>` : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(char)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>

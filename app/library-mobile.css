@@ -997,7 +997,6 @@ html.cl-mobile .cl-confirm-overlay .confirm-modal-content::before {
     z-index: 2;
 }
 
-html.cl-mobile .lorebook-link-search { font-size: var(--mobile-input-size); }
 html.cl-mobile .lorebook-link-row { min-height: 48px; }
 
 /* Partial-height drawer (lorebook / save-preset pickers): size to content up to 75vh, not full viewport. */
@@ -1708,10 +1707,15 @@ html.cl-mobile .provider-link-search-row input:nth-child(3) {
 html.cl-mobile .provider-link-search-by {
     font-size: var(--font-xs);
 }
-/* Defeat the custom-select width lock so the source filter shares the wrapped row (author-banner pattern) */
+/* the site select shares the wrapped row at the fields' height: its trigger's width lock ran it under the search button */
 html.cl-mobile .provider-link-search-row .custom-select-container {
-    min-width: 0 !important;
+    min-width: 0;
     flex: 1;
+}
+html.cl-mobile .provider-link-search-row .custom-select-trigger {
+    min-width: 0 !important;
+    width: 100%;
+    min-height: var(--touch-target-min);
 }
 html.cl-mobile .provider-link-search-btn {
     min-height: var(--touch-target-min);
@@ -1787,6 +1791,10 @@ html.cl-mobile .settings-input-group textarea {
 }
 html.cl-mobile .settings-input-group :is(input:not([type="color"], [type="range"], [type="checkbox"], [type="radio"]), textarea) {
     min-height: var(--touch-target-min);
+}
+/* a count box and the colour field keep their desktop width, their hint beside them */
+html.cl-mobile .settings-input-group :is(input.settings-input-sm, input[type="color"]) {
+    flex-basis: auto;
 }
 /* a one-line field keeps its icon button (eye, Test, a tag's +) beside it at its height; a text box keeps the row */
 html.cl-mobile .settings-input-group:has(> .glass-btn.icon-only) > input {
@@ -2569,6 +2577,10 @@ html.cl-mobile .provider-order-item .provider-order-badge {
     grid-area: default;
     justify-self: end;
 }
+/* only the first row's badge shows, so the others give its room to the name */
+html.cl-mobile .provider-order-item:not(:first-child) .provider-order-badge {
+    display: none;
+}
 /* Two-column grid so every row's controls align; a lone select spans both columns. */
 html.cl-mobile .provider-order-item .provider-order-defaults {
     grid-area: body;
@@ -2581,6 +2593,7 @@ html.cl-mobile .provider-order-item .provider-order-defaults {
     border-top: 1px solid var(--cl-elev-hairline);
     margin-top: var(--space-xs);
     width: 100%;
+    min-width: 0;
 }
 html.cl-mobile .provider-order-item .provider-order-defaults:empty {
     display: none;

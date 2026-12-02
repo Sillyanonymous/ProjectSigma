@@ -107,6 +107,8 @@ export async function startSigma({ extensions = [], accounts = null, prefix = 's
     const { runScheduleNow } = await serverModule('lib/ext-jobs.js');
     const app = await createApp();
     const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+    // a test shares this loop: only the client closes an idle socket, so a long synchronous step resets no request
+    server.keepAliveTimeout = 0;
     const base = `http://127.0.0.1:${server.address().port}`;
     const jsonHeaders = { 'Content-Type': 'application/json' };
     // the feed answers once a page listens, as the served app attaches it beside its listen

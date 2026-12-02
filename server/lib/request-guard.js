@@ -23,7 +23,8 @@ export function hostAllowed(req) {
     if (!name) return false;
     if (net.isIP(name)) return true;
     if (name === 'localhost' || name.endsWith('.localhost')) return true;
-    return config.hosts.includes(name);
+    // an entry may carry its port, as a Host does; both are read by the one parser
+    return config.hosts.some(entry => hostnameOf(entry) === name);
 }
 
 /** Whether the sending page may use the API: no Origin, a CL_CORS origin, or the request's own. */

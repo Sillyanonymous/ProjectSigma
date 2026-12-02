@@ -133,6 +133,7 @@ const CHUB_TIMELINE_WINDOW = 96;
 let chubTimelineHidden = 0; // sorted timeline cards not painted yet
 let chubTimelineSorted = null; // the last filter and sort, reused by a reveal while the list stands
 let chubTimelineLoadGen = 0; // bumped by every fresh load and every reset; a load from an older one discards what it fetched
+let chubTimelineNextPageOut = false; // the load in flight is a next page: a fresh load may take over from it
 let chubCardLookup = new Map();
 let chubTimelineLookup = new Map();
 let chubDelegatesInitialized = false;
@@ -801,6 +802,18 @@ class ChubBrowseView extends BrowseView {
             chubCharacters = []; chubCurrentPage = 1; chubHasMore = true; chubGridRenderedCount = 0;
             chubTimelineCharacters = []; chubTimelinePage = 1; chubTimelineHasMore = true; chubTimelineHidden = 0; chubTimelineLoadGen++;
         }
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        chubLoadToken++;
+        chubIsLoading = false;
+        chubCharacters = rows;
+        chubCurrentPage = 1;
+        chubHasMore = false;
+        chubGridRenderedCount = 0;
+        renderChubGrid();
+        this.updateLoadMoreVisibility('chubLoadMore', chubHasMore, chubCharacters.length > 0);
     }
 
     get creatorScope() {
@@ -1479,7 +1492,6 @@ function triggerChubReload() {
     }
 }
 
-// Debounce timeout for tag filter changes
 let chubTagFilterDebounceTimeout = null;
 
 /**
@@ -1730,10 +1742,13 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
         renderTimelineEmpty('login');
         return;
     }
-    if (chubTimelineLoadInFlight) return;
+    const fresh = forceRefresh || !append;
+    // a fresh load takes over from a next page on its way; any other load waits for the one out
+    if (chubTimelineLoadInFlight && !(fresh && chubTimelineNextPageOut)) return;
     chubTimelineLoadInFlight = true;
+    chubTimelineNextPageOut = !fresh;
     const grid = document.getElementById('chubTimelineGrid');
-    if (forceRefresh || !append) {
+    if (fresh) {
         chubTimelineLoadGen++;
         renderSkeletonGrid(grid);
         chubTimelineCharacters = [];
@@ -1744,6 +1759,8 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
     }
     // a load a newer one superseded (or a leave dropped) lands on nothing: its page and its cards are the newer load's to fetch
     const gen = chubTimelineLoadGen;
+    // the page on its way, so a failure hands it back
+    let asking = null;
 
     try {
         const seen = new Set(chubTimelineCharacters.map(c => getChubFullPath(c).toLowerCase()));
@@ -1752,6 +1769,7 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
         for (let pages = 0; pages < 5 && added === 0 && chubTimelineHasMore; pages++) {
             // the page is claimed before the request, so two appends never ask for the same one
             const page = chubTimelinePage++;
+            asking = page;
             let nodes;
             if (chubTimelineLoadedFrom === 'creators') {
                 const got = await fetchJoinedTimelinePage(page);
@@ -1781,6 +1799,7 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
                 chubTimelineCharacters.push(node);
                 added++;
             }
+            asking = null;
         }
 
         if (chubTimelineCharacters.length === 0) {
@@ -1792,6 +1811,12 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
     } catch (e) {
         if (gen !== chubTimelineLoadGen) return;
         console.error('[ChubTimeline] Load error:', e);
+        if (asking !== null) chubTimelinePage = Math.min(chubTimelinePage, asking);
+        // a next page that failed keeps the cards on screen
+        if (append && chubTimelineCharacters.length > 0) {
+            showToast('Failed to load more: ' + e.message, 'error');
+            return;
+        }
         if (grid) {
             renderBrowseError(grid, {
                 provider: 'chub',
@@ -1799,7 +1824,7 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
                 title: 'Failed to Load Timeline',
                 view: 'timeline',
                 flags: { token: !!savedChubToken() },
-                retry: () => loadChubTimeline(true),
+                retry: () => chubBrowseView.reload({ force: true }),
             });
         }
     } finally {
@@ -1863,6 +1888,9 @@ function renderTimelineEmpty(reason) {
             </div>
         `;
     }
+    // an empty state has no next page: unsaid, a page asked meanwhile reads as one that failed
+    chubTimelineHasMore = false;
+    reportChubTimelinePage();
 }
 
 /**
@@ -2200,7 +2228,6 @@ async function fetchMyFollowsList(forceRefresh = false) {
     }
 }
 
-// Update the follow button based on whether we're already following this author
 async function updateFollowAuthorButton(authorName) {
     const followBtn = document.getElementById('chubFollowAuthorBtn');
     if (!followBtn) return;
@@ -2485,6 +2512,7 @@ async function loadChubCharacters(forceRefresh = false) {
         }
         
         await chubBrowseView.probeHits(nodes);
+        if (thisToken !== chubLoadToken || !chubDelegatesInitialized) return;
         if (chubCurrentPage === 1) {
             chubCharacters = nodes;
             extractChubTagsFromResults(nodes);
@@ -2515,20 +2543,21 @@ async function loadChubCharacters(forceRefresh = false) {
                 chubCurrentPage++;
                 params.set('page', chubCurrentPage.toString());
                 
-                const moreRes = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
+                // an answer that is no page (refused, dropped, unreadable) is a failed top-up
+                const moreData = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
                     method: 'GET',
                     headers
-                });
-                if (!moreRes.ok) break;
-                
-                const moreData = await moreRes.json();
+                }).then(r => (r.ok ? r.json() : null)).catch(() => null);
                 if (thisToken !== chubLoadToken) return;
+                // a top-up that failed loses nothing in hand: its page is the next one asked
+                if (!moreData) { chubCurrentPage--; break; }
                 let moreNodes = [];
                 if (moreData.nodes) moreNodes = moreData.nodes;
                 else if (moreData.data?.nodes) moreNodes = moreData.data.nodes;
                 else if (Array.isArray(moreData.data)) moreNodes = moreData.data;
                 else if (Array.isArray(moreData)) moreNodes = moreData;
                 await chubBrowseView.probeHits(moreNodes);
+                if (thisToken !== chubLoadToken) return;
                 
                 for (const node of moreNodes) {
                     const fp = getChubFullPath(node);
@@ -2562,6 +2591,8 @@ async function loadChubCharacters(forceRefresh = false) {
                 retry: () => loadChubCharacters(true),
             });
         } else {
+            // the page that failed is the one the next ask wants
+            chubCurrentPage--;
             showToast('Failed to load more: ' + e.message, 'error');
         }
     } finally {
@@ -2652,6 +2683,7 @@ async function loadChubFavorites(forceRefresh = false, loadToken = 0) {
         
         let nodes = data.nodes || data.data || [];
         await chubBrowseView.probeHits(nodes);
+        if (loadToken && loadToken !== chubLoadToken) return;
         
         const favActiveRows = activeFeatureRows(CHUB_FEATURE_FILTERS, chubFeatureState);
         if (favActiveRows.length > 0) {
@@ -2721,6 +2753,8 @@ async function loadChubFavorites(forceRefresh = false, loadToken = 0) {
                 retry: () => chubBrowseView.reload({ force: true }),
             });
         } else {
+            // the page that failed is the one the next ask wants
+            chubCurrentPage--;
             showToast('Failed to load more: ' + e.message, 'error');
         }
     } finally {
@@ -2848,6 +2882,7 @@ function createChubCard(char) {
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${char.nsfw ? '<span class="browse-nsfw-badge">NSFW</span>' : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(char)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>

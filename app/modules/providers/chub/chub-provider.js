@@ -295,7 +295,7 @@ class ChubProvider extends ProviderBase {
     /**
      * Fetch commit list from V4 Git API.
      * Caches the project ID and metadata for use by fetchVersionData / fetchRemotePageCard.
-     * @returns {ProviderVersionEntry[]}
+     * @returns {Promise<ProviderVersionEntry[]>}
      */
     async fetchVersionList(linkInfo) {
         const fullPath = linkInfo?.fullPath;

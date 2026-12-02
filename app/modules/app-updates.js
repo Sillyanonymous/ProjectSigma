@@ -1,5 +1,5 @@
 // The bell's app update section: a newer Project Σ for an admin, the update itself, and Reload once the server runs another version
-import { registerFeedPatcher } from './feed.js';
+import { registerFeedPatcher, settingsTouched } from './feed.js';
 import { adminCheck } from './admin-check.js';
 import { initProgress, openProgress, progressView, progressOpen, markBack, sentence } from './app-update-progress.js';
 
@@ -314,9 +314,8 @@ export async function startAppUpdates(shell) {
         void readState();
         if (!records) void readServerVersion();
     }, { own: 'both' });
-    const switched = (records) => !records || records.some(r => r.all || (r.ids || []).includes('notifyAppUpdates'));
     registerFeedPatcher('setting', (records) => {
-        if (!switched(records)) return;
+        if (!settingsTouched(records, 'notifyAppUpdates')) return;
         repaint();
         void lookIfDue();
     }, { own: 'both' });

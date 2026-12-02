@@ -35,7 +35,7 @@ export async function importBundle(zipPath, { worlds = true, only = null, copyUi
     if (!Array.isArray(manifest.characters)) throw httpError(400, 'manifest has no characters');
     // v1 packs keyed characters by card filename, an identity two entries can share; the migration tool serves that era
     if (manifest.version !== 2 || manifest.characters.some(c => !c?.uid || !c?.file || !currentEntry(c))) {
-        throw httpError(400, 'this bundle was exported by an older Project Σ or the SillyTavern extension; '
+        throw httpError(400, 'this bundle was exported by an older Project Σ or the Character Library extension; '
             + 're-export it from a current install, or use the SillyTavern migration tool (npm run migrate) for extension-era data');
     }
 

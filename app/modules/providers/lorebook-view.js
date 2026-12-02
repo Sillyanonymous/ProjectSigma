@@ -484,7 +484,7 @@ export class LorebookView extends BrowseView {
                 book: fetched?.book || null,
                 world: fetched?.world || null,
                 source: { provider: this.provider.id, externalId: hit.key, path: hit.path || null, url: hit.url || null },
-                existingLabel: 'Keep the existing one',
+                existingLabel: 'Keep the Existing One',
                 eventSource: `lorebooks:${this.provider.id}`,
             });
             if (!res) { if (btn) { btn.disabled = false; btn.innerHTML = original; } return; }

@@ -4,25 +4,24 @@
 // NAMES
 // ============================================================================
 
-const VERSION_SUFFIX = /\s*[\(\[\{]?\s*v(?:er(?:sion)?)?\.?\s*\d+[\)\]\}]?\s*$/i;
-const VERSION_DASH = /\s*-?\s*v\d+(\.\d+)*$/i;
-const COMMON_SUFFIX = /\s*[\(\[\{]?(?:updated?|fixed?|new|old|alt(?:ernate)?|edit(?:ed)?|copy|backup|nsfw)[\)\]\}]?\s*$/i;
+// a suffix stands apart from the name, after a space, a separator or a bracket: "Leopold" is no "Leop old", "Nev3" no "Ne v3"
+const APART = String.raw`(?:^|[\s\-_|:,.]+[\(\[\{]?\s*|[\(\[\{]\s*)`;
+const VERSION_SUFFIX = new RegExp(String.raw`${APART}v(?:er(?:sion)?)?\.?\s*\d+[\)\]\}]?\s*$`, 'i');
+const VERSION_DASH = new RegExp(String.raw`${APART}v\d+(\.\d+)*$`, 'i');
+const COMMON_SUFFIX = new RegExp(String.raw`${APART}(?:updated?|fixed?|new|old|alt(?:ernate)?|edit(?:ed)?|copy|backup|nsfw)[\)\]\}]?\s*$`, 'i');
 const NAME_SEPARATOR = /[\s\-|:,.]/;
 /** The shortest name that is a word of a longer one: under it, names relate only when equal. */
 export const NAME_PREFIX_MIN = 4;
-// a name's decoration at either end ("- Calamitas -", "Brannoch!", stars and brackets) is no part of it
+// a name's decoration at either end ("- Aldric -", "Maren!", stars and brackets) is no part of it
 const EDGE_DECORATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 
-/** A name without its version and edit suffixes or edge decoration, compatibility-folded, lowercased, single-spaced. */
+/** A name without its version and edit suffixes or edge decoration, compatibility-folded, lowercased, single-spaced; one that is all suffix or decoration keeps itself. */
 function normalizeCharName(name) {
     if (!name) return '';
-    return String(name).normalize('NFKC').toLowerCase().trim()
-        .replace(VERSION_SUFFIX, '')
-        .replace(VERSION_DASH, '')
-        .replace(COMMON_SUFFIX, '')
-        .replace(EDGE_DECORATION, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+    const base = String(name).normalize('NFKC').toLowerCase().trim();
+    const tidy = (s) => s.replace(EDGE_DECORATION, '').replace(/\s+/g, ' ').trim();
+    // "V2", "(new)" and "___" are names too: with nothing left to stand for them, what was written does
+    return tidy(base.replace(VERSION_SUFFIX, '').replace(VERSION_DASH, '').replace(COMMON_SUFFIX, '')) || tidy(base) || base.replace(/\s+/g, ' ');
 }
 
 /** The normalized name, and the part before a || when the name carries one. */
@@ -226,9 +225,9 @@ const PLACEHOLDER_CREATORS = new Set(['anonymous', 'anon', 'unknown', 'deleted',
 
 /** The creator as the rule compares it: folded, lowercased, a leading @ and spacing and separators dropped; '' for a placeholder or none. */
 export function creatorKey(raw) {
-    const folded = String(raw ?? '').normalize('NFKC').toLowerCase().trim().replace(/^@+/, '').trim();
-    if (!folded || PLACEHOLDER_CREATORS.has(folded)) return '';
-    return folded.replace(/[\s_-]/g, '');
+    // the placeholder list is read after the separators go, so "a_n_o_n" and "N A" are nobody too
+    const key = String(raw ?? '').normalize('NFKC').toLowerCase().trim().replace(/^@+/, '').replace(/[\s_-]/g, '');
+    return PLACEHOLDER_CREATORS.has(key) ? '' : key;
 }
 
 // how alike two creator keys are, 0 to 1: the same, one holding the other (four characters and more), or an edit distance from 0.75
@@ -576,7 +575,7 @@ const LINK_TEXT_FIELDS = ['creator_notes', 'description', 'first_mes'];
  * A search hit against one library card: the rule's score, and whether it is surely the card, to link unasked.
  * @param {object} local the library card, prepareCard
  * @param {{ name: string, creator?: string, text?: string, listingName?: string }} hit text: the site's public description, read as its creator notes
- * @returns {{ score: number, confidence: 'high'|'medium'|'low'|null, confident: boolean, matchReason: string }}
+ * @returns {{ score: number, confidence: 'high'|'medium'|'low'|null, confident: boolean, sameCreator: boolean, matchReason: string }} sameCreator: both carry one real creator, whatever their names
  */
 export function linkVerdict(local, hit) {
     const remote = prepareCard({ name: hit?.name, creator: hit?.creator, creator_notes: hit?.text }, { listingTitles: hit?.listingName ? [hit.listingName] : [] });
@@ -585,7 +584,7 @@ export function linkVerdict(local, hit) {
     const sameAuthor = !!local.creator && local.creator === remote.creator;
     // with no real author on one side, only the site's text being the card's own says it is this card
     const confident = exactName && (sameAuthor || ((!local.creator || !remote.creator) && LINK_TEXT_FIELDS.some(k => publicTextVerdict(remote.creator_notes.raw, local[k].raw) === 'same')));
-    return { score: v.score, confidence: v.confidence, confident, sameAuthor: confident && sameAuthor, literalName: exactName && !!local.nameKey && local.nameKey === remote.nameKey, matchReason: v.matchReason };
+    return { score: v.score, confidence: v.confidence, confident, sameCreator: sameAuthor, sameAuthor: confident && sameAuthor, literalName: exactName && !!local.nameKey && local.nameKey === remote.nameKey, matchReason: v.matchReason };
 }
 
 // ============================================================================

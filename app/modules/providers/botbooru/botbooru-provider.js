@@ -18,6 +18,7 @@ import {
     fetchBotbooruPost,
     fetchBotbooruCard,
     fetchBotbooruTags,
+    findBotbooruTag,
     fetchBotbooruFollowedTags,
     addBotbooruFollowedTag,
     removeBotbooruFollowedTag,
@@ -293,23 +294,12 @@ class BotbooruProvider extends ProviderBase {
     }
 
     /**
-     * Follow a tag by name. The endpoint requires the tag's category, which is
-     * resolved from the tag DB (lazy 1.6MB fetch, cached for the session).
+     * Follow a tag by name; the endpoint needs its category, resolved from the tag list.
      * @returns {Promise<Object|null>} the created entry, or null
      */
     async followTag(tagName, category = null) {
-        const name = String(tagName || '').trim().toLowerCase();
-        if (!name) return null;
-        const tags = await fetchBotbooruTags();
-        const catLower = category ? String(category).toLowerCase() : null;
-        const hit = (tags || []).find(t => t.name.toLowerCase() === name
-            && (!catLower || (t.category || 'General').toLowerCase() === catLower));
-        if (!hit) return null;
-        // Aliases carry the canonical tag's counts but not its id; follow the target
-        const canonical = hit.alias_of
-            ? (tags || []).find(t => t.name.toLowerCase() === hit.alias_of.toLowerCase() && !t.alias_of) || hit
-            : hit;
-        return addBotbooruFollowedTag(canonical.name, canonical.category || 'General');
+        const tag = await findBotbooruTag(tagName, category);
+        return tag ? addBotbooruFollowedTag(tag.name, tag.category || 'General') : null;
     }
 
     /**
@@ -361,19 +351,11 @@ class BotbooruProvider extends ProviderBase {
      * @param {{weight?: number, always_follow?: boolean, always_block?: boolean}} opts
      */
     async setTagWeight(tagName, opts = {}) {
-        const name = String(tagName || '').trim().toLowerCase();
-        if (!name) return null;
-        const tags = await fetchBotbooruTags();
-        const catLower = opts.category ? String(opts.category).toLowerCase() : null;
-        const hit = (tags || []).find(t => t.name.toLowerCase() === name
-            && (!catLower || (t.category || 'General').toLowerCase() === catLower));
-        if (!hit) return null;
-        const canonical = hit.alias_of
-            ? (tags || []).find(t => t.name.toLowerCase() === hit.alias_of.toLowerCase() && !t.alias_of) || hit
-            : hit;
+        const tag = await findBotbooruTag(tagName, opts.category);
+        if (!tag) return null;
         return upsertBotbooruTagWeight({
-            tag_name: canonical.name,
-            category: canonical.category || 'General',
+            tag_name: tag.name,
+            category: tag.category || 'General',
             weight: Math.max(-1000, Math.min(1000, Math.round(Number(opts.weight) || 0))),
             always_follow: !!opts.always_follow,
             always_block: !!opts.always_block,

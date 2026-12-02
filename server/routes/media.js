@@ -3,6 +3,7 @@ import { getCharacter } from '../db/characters-store.js';
 import { listMediaPage, addMediaFile, deleteMedia, contentHashFor, findMediaByContent, findMediaByUrlHash, adoptMediaSource, copyMediaFrom } from '../db/media-store.js';
 import { boolOf, pageOf } from '../lib/query-params.js';
 import { invalidateMediaThumbs } from './thumbs.js';
+import { closeSignal } from '../lib/request-guard.js';
 import {
     urlHashFor, displayNameForUrl, fetchMediaBytes, intakeErrorResponse,
 } from '../lib/media-intake.js';
@@ -58,13 +59,15 @@ characterMediaRouter.post('/from-url', express.json(), async (req, res) => {
         return res.json({ skipped: true, reason: 'url' });
     }
 
-    // only the fetch's own failures map through the intake's answer; a disk or store failure is a logged 500
+    // only the fetch's failures map through the intake's answer, and a caller that left gets none; a store failure is a logged 500
+    const gone = closeSignal(res);
     let fetched;
     try {
-        fetched = await fetchMediaBytes(url);
+        fetched = await fetchMediaBytes(url, { answerMs: req.body?.answerMs, signal: gone });
     } catch (err) {
-        const { status, error } = intakeErrorResponse(err);
-        return res.status(status).json({ error });
+        if (gone.aborted) return;
+        const { status, body } = intakeErrorResponse(err);
+        return res.status(status).json(body);
     }
     const { bytes, contentType } = fetched;
 

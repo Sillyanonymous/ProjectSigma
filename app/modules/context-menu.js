@@ -672,7 +672,7 @@ async function bulkDelete() {
     // the dialog escapes every block itself, so the names go in raw
     const ok = await CoreAPI.showConfirm({
         title: `Delete ${count.toLocaleString()} characters?`,
-        confirmLabel: 'Delete all',
+        confirmLabel: 'Delete All',
         danger: true,
         content: [
             ...(whole ? [{ type: 'note', tone: 'danger', text: 'No search or filter is active: this is every character in your library.' }] : []),

@@ -621,7 +621,7 @@ function injectModal() {
             const id = wandBtn.dataset.id;
             // Accepting an AI Update would silently overwrite unsaved edits on this snippet.
             if (editorDirty && activeSnippetId === id) {
-                if (!(await CoreAPI.showConfirm({ title: 'Unsaved edits', message: 'You have unsaved edits to this snippet. The AI assistant may overwrite them if you accept an Update.', confirmLabel: 'Continue anyway' }))) return;
+                if (!(await CoreAPI.showConfirm({ title: 'Unsaved edits', message: 'You have unsaved edits to this snippet. The AI assistant may overwrite them if you accept an Update.', confirmLabel: 'Continue Anyway' }))) return;
             }
             // Close the mobile snippets drawer if open so the assistant modal isn't buried under it
             closeDrawer({ immediate: true });

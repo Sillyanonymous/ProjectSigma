@@ -232,7 +232,7 @@ function renderReview() {
         </div>`).join('');
 
     body.innerHTML = `
-        <p class="datacat-restore-hint">${esc(summaryLine())}. Review each swap; click an image to compare both full-size. Uncheck anything that looks wrong (eg. the creator replaced the original).</p>
+        <p class="datacat-restore-hint">${esc(summaryLine())}. Review each swap; click an image to compare both full-size. Uncheck anything that looks wrong (for example the creator replaced the original).</p>
         <div class="datacat-restore-list">${rows}</div>`;
 
     body.querySelector('.datacat-restore-list').addEventListener('click', (e) => {

@@ -35,7 +35,7 @@ async function fetchHtmlPage(url, { signal = null } = {}) {
             // shared browser fetch defaults its in-page Accept to application/json otherwise.
             const res = await jannyProvider.browserFetch(new URL(url).pathname, { headers: { Accept: 'text/html,application/xhtml+xml,*/*' }, signal });
             if (res.status >= 200 && res.status < 300 && isValidCharacterHtml(res.body)) {
-                console.info('[JannyProvider] Page fetched via hosted browser');
+                CoreAPI.debugLog('[JannyProvider] Page fetched via hosted browser');
                 return res.body;
             }
             // read the body whatever the status: a challenge comes at 403 as often as 200, and the reader can act on it
@@ -53,7 +53,7 @@ async function fetchHtmlPage(url, { signal = null } = {}) {
 
     try {
         const html = await serverProxyFetchHtml(url, signal);
-        console.info('[JannyProvider] Page fetched via server proxy');
+        CoreAPI.debugLog('[JannyProvider] Page fetched via server proxy');
         return html;
     } catch (e) {
         if (e?.name === 'AbortError') throw e;
@@ -142,10 +142,10 @@ async function searchJanny(opts = {}) {
  */
 async function fetchCharacterDetails(characterId, slug, opts = {}) {
     const url = jannyCharacterUrl(characterId, slug);
-    console.info(`[JannyProvider] Fetching character details: ${url}`);
+    CoreAPI.debugLog(`[JannyProvider] Fetching character details: ${url}`);
 
     const html = await fetchHtmlPage(url, opts);
-    console.info(`[JannyProvider] Got HTML (${html.length} bytes), parsing Astro props...`);
+    CoreAPI.debugLog(`[JannyProvider] Got HTML (${html.length} bytes), parsing Astro props...`);
 
     // Try CharacterButtons first, then fallback to any astro-island with character props
     let astroMatch = html.match(
@@ -175,7 +175,7 @@ async function fetchCharacterDetails(characterId, slug, opts = {}) {
     }
 
     if (character?.personality || character?.firstMessage) {
-        console.info(`[JannyProvider] Character "${character.name}" parsed. Personality: ${(character.personality || '').length} chars, firstMsg: ${(character.firstMessage || '').length} chars${creatorUsername ? `, creator: @${creatorUsername}` : ''}`);
+        CoreAPI.debugLog(`[JannyProvider] Character "${character.name}" parsed. Personality: ${(character.personality || '').length} chars, firstMsg: ${(character.firstMessage || '').length} chars${creatorUsername ? `, creator: @${creatorUsername}` : ''}`);
     } else {
         console.warn(`[JannyProvider] Character parsed but missing definition fields:`, Object.keys(character || {}));
     }
@@ -372,8 +372,13 @@ class JannyProvider extends ProviderBase {
             if (results.length === 0) return null;
 
             const normalizedName = name.toLowerCase().trim();
-            const match = results.find(r => (r.name || '').toLowerCase().trim() === normalizedName);
-            if (!match) return null;
+            const namesakes = results.filter(r => (r.name || '').toLowerCase().trim() === normalizedName);
+            if (!namesakes.length) return null;
+            // the search names no creator and a page costs a browser: the one page goes to the namesake whose text is the card's
+            let match = namesakes[0];
+            if (namesakes.length > 1) {
+                try { match = (await CoreAPI.rankLinkHitsForCard(cardData, namesakes)).ordered[0] ?? match; } catch (_) { /* the site's order stands */ }
+            }
 
             // Fetch full details for verification + tagline/listing-name enrichment
             const { id: charId, slug } = jannyPathParts(match.fullPath);
@@ -387,6 +392,8 @@ class JannyProvider extends ProviderBase {
             const remoteCreator = (char.creatorUsername || '').trim();
             if (!remoteCreator) return null;
             if (localCreator.toLowerCase() !== remoteCreator.toLowerCase()) return null;
+            // the creator both sides share counts only when it is no placeholder: the server holds that list
+            if (!(await this.hasRealCreator(cardData))) return null;
 
             // metadata only: the local PNG owns every descriptive field, or a same-named card would overwrite it
             if (!cardData.data.extensions) cardData.data.extensions = {};
@@ -443,7 +450,7 @@ class JannyProvider extends ProviderBase {
             // use it directly - no need to scrape the page a second time
             const hasDefinitionFields = hitData && (hitData.personality || hitData.firstMessage);
             if (hasDefinitionFields) {
-                console.info('[JannyProvider] Using pre-fetched character data for import');
+                CoreAPI.debugLog('[JannyProvider] Using pre-fetched character data for import');
                 data = { character: hitData, imageUrl: hitData.avatar ? `${JANNY_IMAGE_BASE}${hitData.avatar}` : null };
             }
 
@@ -531,7 +538,7 @@ class JannyProvider extends ProviderBase {
     // Bulk Linking
 
     /**
-     * Search by name for bulk link (JannyAI has no creator filter); results carry creatorUsername for the match.
+     * Search by name for bulk link. JannyAI has no creator filter, and a hit names its creator only when the site sends one.
      */
     async searchForBulkLink(name, creator) {
         try {

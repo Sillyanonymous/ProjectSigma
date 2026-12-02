@@ -2,7 +2,7 @@
 import { ProviderBase } from '../provider-interface.js';
 import CoreAPI from '../../core-api.js';
 import { importFromPng, fetchWithProxy, slugify, parseProviderUrl } from '../provider-utils.js';
-import { initJanitorSession } from '../janitor-session.js';
+import { initJanitorSession } from './janitorai-session.js';
 import janitoraiBrowseView from './janitorai-browse.js';
 import {
     fetchJanitoraiCharacter,

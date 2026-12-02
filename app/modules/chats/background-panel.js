@@ -538,7 +538,7 @@ async function deleteFromLibrary(id) {
         const force = await CoreAPI.showConfirm({
             title: 'Background is in use',
             message: `${who.charAt(0).toUpperCase()}${who.slice(1)} currently wear${(body.usedBy?.length || 0) === 1 ? 's' : ''} it. Delete anyway? Those scopes go back to inheriting.`,
-            confirmLabel: 'Delete anyway',
+            confirmLabel: 'Delete Anyway',
             danger: true,
             icon: 'fa-solid fa-trash',
         });

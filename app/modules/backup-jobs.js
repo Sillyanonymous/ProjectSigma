@@ -1,5 +1,5 @@
 // The notifications center's library backup section and the job it follows; it imports only the feed, so node runs it as is.
-import { registerFeedPatcher } from './feed.js';
+import { registerFeedPatcher, settingsTouched } from './feed.js';
 
 const POLL_MS = 1000;
 const LIVE = new Set(['queued', 'running']);
@@ -244,7 +244,6 @@ export function startBackupJobs(shell) {
     });
     registerFeedPatcher('backup', () => readBackup());
     // a schedule's settings saved here or in another tab change what is missed
-    const scheduleTouched = (records) => !records || records.some(r => r.all || (r.ids || []).some(k => SCHEDULE_SETTINGS.has(k)));
-    registerFeedPatcher('setting', (records) => { if (scheduleTouched(records)) void readBackup(); }, { own: 'both' });
+    registerFeedPatcher('setting', (records) => { if (settingsTouched(records, SCHEDULE_SETTINGS)) void readBackup(); }, { own: 'both' });
     return readBackup();
 }

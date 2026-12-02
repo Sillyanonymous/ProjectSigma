@@ -260,6 +260,7 @@ function createDatacatCard(hit) {
                 ${nsfwBadge}
                 ${sourceBadges.length > 0 ? `<div class="browse-feature-badges browse-feature-badges-tl">${sourceBadges.join('')}</div>` : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -308,6 +309,13 @@ function advanceDatacatPage() {
     }
 }
 
+// a first page: the browse load, and a load queued behind the session that an earlier one's top-ups may have advanced
+function resetDatacatPaging() {
+    datacatCurrentOffset = 0;
+    if (isHampterSortMode(datacatSortMode)) hampterCurrentPage = 1;
+    if (isJannySortMode(datacatSortMode)) meiliCurrentPage = 1;
+}
+
 function renderGrid(characters, append = false) {
     const grid = document.getElementById('datacatGrid');
     if (!grid) return;
@@ -348,6 +356,12 @@ function renderGrid(characters, append = false) {
 
     observeNewCards();
     updateLoadMore();
+}
+
+// a render-time filter repaints what is listed: with nothing listed the grid is its message's or the lookup's, and stays
+function repaintForFilters() {
+    if (datacatViewMode === 'following') renderFollowing();
+    else if (datacatCharacters.length > 0) renderGrid(datacatCharacters, false);
 }
 
 function updateLoadMore() {
@@ -517,6 +531,7 @@ async function loadCharacters(append = false) {
 
         const renderedBefore = append ? datacatGridRenderedCount : 0;
         await datacatBrowseView.probeHits(datacatCharacters);
+        if (thisToken !== datacatLoadToken || !delegatesInitialized) return;
         renderGrid(datacatCharacters, append);
         visibleNew = datacatGridRenderedCount - renderedBefore;
 
@@ -568,6 +583,14 @@ async function loadCharacters(append = false) {
             // Cloudflare block; roll the page back so the next Load More refetches it.
             hampterCurrentPage = Math.max(1, hampterCurrentPage - 1);
             showToast('Cloudflare blocked this page load. These JanitorAI sorts are unreliable now; use the MeiliSearch sort orders, which always work.', 'warning', 6000);
+            datacatBrowseView.pageFailed();
+            return;
+        }
+        if (append) {
+            // the page that failed is the next one asked; a top-up is this view's own fetch, so it says the failure itself
+            if (isJannySortMode(datacatSortMode)) meiliCurrentPage = Math.max(1, meiliCurrentPage - 1);
+            else if (isHampterSortMode(datacatSortMode)) hampterCurrentPage = Math.max(1, hampterCurrentPage - 1);
+            datacatBrowseView.pageFailed();
             return;
         }
         if (!append && grid) {
@@ -1255,8 +1278,12 @@ async function lookupExternalCharacter(charId, originalUrl, source = 'janitor') 
 
     // the lookup replaces the grid, so a scope ends here; the preview or the panel owns what follows
     if (datacatBrowseMode === 'creator') view.clearCreatorScope({ reload: false });
-    const loadMoreEl = document.getElementById('datacatLoadMore');
-    if (loadMoreEl) loadMoreEl.hidden = true;
+    // the list goes with the grid, its load in flight dropped: nothing pages or lands under the lookup, and the next entry loads afresh
+    datacatLoadToken++;
+    datacatIsLoading = false;
+    datacatCharacters = [];
+    datacatHasMore = false;
+    datacatBrowseView.updateLoadMoreVisibility('datacatLoadMore', false, false);
 
     try {
         const character = await fetchDatacatCharacter(charId, source);
@@ -1745,8 +1772,11 @@ async function bootstrapDcSession() {
     const g = document.getElementById('datacatGrid');
     if (g) renderSkeletonGrid(g);
     const token = await primeDcSession();
+    // a list shown while the session is set up takes the grid
+    if (datacatBrowseView.showsList) { if (token) dcSessionPrimed = true; return; }
     if (token) {
         dcSessionPrimed = true;
+        resetDatacatPaging();
         loadCharacters(false);
     } else {
         renderBrowseError(document.getElementById('datacatGrid'), {
@@ -2012,16 +2042,15 @@ function stampDatacatImport(hit, character) {
 function openPreviewModal(hit) {
     datacatSelectedChar = hit;
     datacatSelectedDetail = null;
+    // the modal may open from outside the Online tab (Open on DataCat from the link modal), so inject and wire it
+    view.injectModals();
+    ensureModalEventsAttached();
     // the import button tracks the library while open: from the detail once it lands, In Library alone before
     view.trackPreview(() => {
         if (datacatSelectedChar !== hit) return;
         if (datacatSelectedDetail) return stampDatacatImport(hit, datacatSelectedDetail);
         if (view.isHitInLibrary(hit)) view.stampImportButton(document.getElementById('datacatImportBtn'), { inLibrary: true });
     }, hit);
-
-    // the modal may open from outside the Online tab (Open on DataCat from the link modal), so inject and wire it
-    view.injectModals();
-    ensureModalEventsAttached();
 
     const modal = document.getElementById('datacatCharModal');
     if (!modal) return;
@@ -2223,7 +2252,7 @@ async function fetchAndPopulateDetails(hit, token) {
 
         // janitor variants mirror the row blurb in description, so it never paints as the body
         const recoveredVariant = pickRecoveryVariant(character);
-        const v2Data = character?.chara_card_v2_json?.data || null;
+        const v2Data = character.chara_card_v2_json?.data || null;
         const personality = character.personality || recoveredVariant?.personality || stripDatacatMarkers(v2Data?.description) || '';
         const scenario = recoveredVariant?.scenario || character.scenario || v2Data?.scenario || '';
         const firstMessage = recoveredVariant?.first_message || character.first_message || v2Data?.first_mes || '';
@@ -2630,11 +2659,7 @@ function initDatacatView() {
         datacatNsfwEnabled = !datacatNsfwEnabled;
         setSetting('datacatNsfw', datacatNsfwEnabled);
         updateNsfwToggleButton('datacatNsfwToggle', datacatNsfwEnabled);
-        if (datacatViewMode === 'following') {
-            renderFollowing();
-        } else {
-            renderGrid(datacatCharacters, false);
-        }
+        repaintForFilters();
     });
     updateNsfwToggleButton('datacatNsfwToggle', datacatNsfwEnabled);
 
@@ -2649,13 +2674,7 @@ function initDatacatView() {
     });
 
     // Filter checkboxes (render-time filters, both modes)
-    datacatBrowseView.wireFeatureFilters(DATACAT_FEATURE_FILTERS, datacatFeatureState, () => {
-        if (datacatViewMode === 'following') {
-            renderFollowing();
-        } else {
-            renderGrid(datacatCharacters, false);
-        }
-    }, { badge: updateDatacatFiltersButtonState });
+    datacatBrowseView.wireFeatureFilters(DATACAT_FEATURE_FILTERS, datacatFeatureState, repaintForFilters, { badge: updateDatacatFiltersButtonState });
 
     // Sort mode
     on('datacatSortSelect', 'change', () => {
@@ -3416,9 +3435,7 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                             advanceDatacatPage();
                             return loadCharacters(true);
                         }
-                        datacatCurrentOffset = 0;
-                        if (isHampterSortMode(datacatSortMode)) hampterCurrentPage = 1;
-                        if (isJannySortMode(datacatSortMode)) meiliCurrentPage = 1;
+                        resetDatacatPaging();
                         if (o?.force) {
                             datacatFreshLimit24 = 80;
                             datacatFreshLimitWeek = 20;
@@ -3449,6 +3466,15 @@ const datacatBrowseView = new (class DatacatBrowseView extends BrowseView {
                 },
             },
         };
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        datacatLoadToken++;
+        datacatIsLoading = false;
+        datacatCharacters = rows;
+        datacatHasMore = false;
+        renderGrid(datacatCharacters, false);
     }
 
     // both creator sources ride the browse load; the main select swapping to creator sorts is the scope's chrome

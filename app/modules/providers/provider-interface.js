@@ -423,7 +423,7 @@ export class ProviderBase {
      * @property {string} [error]          - error message if !success
      * @property {string} [id]             - the character's uuid (for a skip, the one it matched)
      * @property {boolean} [alreadyPresent] - the server skipped it as a duplicate
- * @property {boolean} [replaced]     - the card was written onto an existing character (onExisting { replace: id })
+     * @property {boolean} [replaced]      - the card was written onto an existing character (onExisting { replace: id })
      * @property {string|null} [skippedReason] - identical, diverged-uuid or diverged-provenance
      * @property {string} [characterName]  - display name
      * @property {boolean} [hasGallery]    - whether gallery images are available
@@ -458,7 +458,8 @@ export class ProviderBase {
      * @param {function} [options.onLogUpdate] - (entry, message, status)
      * @param {function} [options.shouldAbort] - () → boolean
      * @param {AbortSignal} [options.abortSignal]
-     * @returns {Promise<{success: number, skipped: number, errors: number, aborted: boolean}>}
+     * @param {Object} [options.dedupState] - what the caller has already seen of this character's media, shared across its downloads
+     * @returns {Promise<{success: number, skipped: number, errors: number, filenameSkipped: number, aborted: boolean}>}
      */
     async downloadGallery(linkInfo, options = {}) {
         const api = this._coreAPI;
@@ -596,12 +597,25 @@ export class ProviderBase {
     }
 
     /**
-     * Claim a locally imported card with no link here, by a name and creator search; null leaves it alone.
+     * Claim a locally imported card with no link here, by a name and creator search; null leaves it alone. Ask hasRealCreator before linking.
      * @param {Object} cardData
      * @param {string} fileName
      * @returns {Promise<{cardData: Object, providerInfo: Object}|null>}
      */
     async enrichUnlinkedImport(cardData, fileName) { return null; }
+
+    /**
+     * Whether an unlinked card file's creator is a real author: a placeholder such as Anonymous is nobody, and no rule here says which.
+     * @param {Object} cardData
+     * @returns {Promise<boolean>}
+     * @throws {Error} the server's refusal; a caller leaves the card unlinked
+     */
+    async hasRealCreator(cardData) {
+        const data = cardData?.data || {};
+        // the creator against itself: the same real creator on both sides exactly when it is one
+        const asked = await CoreAPI.rankLinkHitsForCard(cardData, [{ name: data.name, creator: data.creator }]);
+        return asked.verdicts[0]?.sameCreator === true;
+    }
 
 }
 

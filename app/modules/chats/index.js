@@ -18,8 +18,8 @@ import RegexPanel from './regex-panel.js';
 import Assistant from './assistant.js';
 import ExtensionWindows from './extension-windows.js';
 import HeaderLayout from './header-layout.js';
-import { EXT_ACTION_EVENT, actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, chatCardContext, getActions as extGetActions, actionShows as extActionShows } from '../extension-host.js';
-import { hasHook, runFilter, runFilterAsync, runActions, watchHooks, fireEvent } from '../ext-registry.js';
+import { EXT_ACTION_EVENT, EXT_REPAINT_EVENT, actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, chatCardContext, getActions as extGetActions, actionShows as extActionShows } from '../extension-host.js';
+import { hasHook, runFilter, runFilterAsync, runActions, watchHooks, fireEvent, hasListeners } from '../ext-registry.js';
 import { registerFeedPatcher, movesChatPick } from '../feed.js';
 import Keymap from '../keymap.js';
 import { createLivePainter, createLiveReveal, repaintLive, readerState, restoreReaderState, scrollPin, createPictureTray, picturesHtml, openPictures, wirePictureInputs, attachToChat, followPictureRemovals } from '../ai-panel.js';
@@ -500,7 +500,7 @@ async function fetchCharacterChats(char, { background = false } = {}) {
                 icon: 'fa-solid fa-comments',
                 title: 'No chats yet',
                 hint: `Start your first conversation with ${char.name || 'this character'}.`,
-                actionLabel: 'Start a chat',
+                actionLabel: 'Start a Chat',
                 actionIcon: 'fa-solid fa-comment-dots',
                 onAction: () => createNewChat(char),
             });
@@ -670,7 +670,7 @@ function initChatsView() {
     CoreAPI.onViewEnter('chats', () => {
         if (!_viewDefaultsSeeded) seedFromControls();
         syncChatLayout();
-        // A parked conversation RESUMES on re-entry (owner-specified); renderChats' conversation
+        // A parked conversation RESUMES on re-entry; renderChats' conversation
         // guard is what keeps the grid from ever painting under the pane here.
         if (isConversationOpen()) { resumeConversation(); return; }
         void loadAllChats();
@@ -974,7 +974,7 @@ async function fetchChatsPage(params, { gen, background = false, after = null } 
                     icon: 'fa-solid fa-ghost',
                     title: 'No chats yet',
                     hint: 'Start a conversation with any character to see it here. Open a character from the Characters tab and send your first message.',
-                    actionLabel: 'Browse characters',
+                    actionLabel: 'Browse Characters',
                     actionIcon: 'fa-solid fa-users',
                     onAction: () => CoreAPI.goToView('characters'),
                 });
@@ -1560,10 +1560,12 @@ let _convPersonaAvatarId = null;
 // the resolved persona's pronoun forms, which the greeting row answers as every build does; null shows it as stored
 let _convPersonaPronouns = null;
 let _convAbort = null;
-// true while an extension's composer.send filter holds the text
+// true while a send is on its way: its composer.send filter holds the text, or its line is being stored
 let _convSending = false;
-// that wait, scoped to its chat ({ chatId, abandoned }): a Stop, a switch or a close abandons it
+// the filter's wait, scoped to its chat ({ chatId, abandoned }): a Stop, a switch or a close abandons it
 let _convSendWait = null;
+// the send whose line is being stored: its hold on the gate, which a switch or a close drops
+let _convSendPost = null;
 let _convProfileId = null;
 // the answering connection's sight: only true offers attaching, and only true is sent pictures
 let _convSees = null;
@@ -1698,14 +1700,16 @@ let _draftTimer = null;
 let _draftPending = null;          // { chatId, text } waiting for the debounce
 let _draftChain = Promise.resolve(); // writes land in order, even across chats
 
-// the draft is a column on the chat (PATCH {draft}); a failed write keeps the text in the composer
+// the draft is a column on the chat (PATCH {draft}); a failed write keeps the text in the composer. Answers whether it landed
 function writeDraft(chatId, text) {
     _draftChain = _draftChain.then(async () => {
         try {
             const resp = await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}`, 'PATCH', { draft: text || null });
             if (!resp.ok) throw new Error(`server returned ${resp.status}`);
+            return true;
         } catch {
             CoreAPI.showToast('Could not save your draft', 'error');
+            return false;
         }
     });
     return _draftChain;
@@ -2134,6 +2138,8 @@ function convAbortGeneration() {
     convRevealLiveAll();
     // a send waiting on its filter is abandoned too: nothing posts, the line stays in the box
     if (_convSendWait) { _convSendWait.abandoned = true; convReleaseSendWait(); }
+    // a line being stored goes on, but lets the gate go: a request that never answers would hold every chat opened after
+    if (_convSendPost) { _convSendPost = null; _convSending = false; }
 }
 
 // An error that names a fix OFFERS it; the action is optional.
@@ -2412,7 +2418,7 @@ function convMidOf(el) {
     return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-// every row verb mutates history: none mid-stream or while a send waits on its filter; every door asks this gate
+// every row verb mutates history: none mid-stream or while a send is on its way; every door asks this gate
 function convRowActionsLocked() {
     return !!_convAbort || _convSending;
 }
@@ -2566,7 +2572,7 @@ function convApplySettingKeys(keys, { written = false } = {}) {
     if (has('chatBodyLayout', 'chatMessageFill', 'chatDisplayMode', 'chatShowAvatars', 'chatShowTimestamps', 'chatShowMeta', 'chatExpandActions')) convApplyDisplayOptions();
     // after the stamp, since a patch reads it (the clock skips a pane whose stamps are off)
     for (const key of keys) TOGGLE_PATCHES[key]?.(convSwitchOn(key));
-    // reading the effect while you drag is why this moved here, so it applies on the spot
+    // applied on the spot, so the effect reads while you drag
     if (has('chatMeasureCh')) convApplyMeasure();
     // on fills every shut thinking in place; off leaves the filled ones, and the next rows build shut
     if (has('chatRenderClosedThinking')) {
@@ -2810,6 +2816,8 @@ async function convDeleteDraft(seq, messageId = null) {
         const stored = await convStoredAnswer(resp, chatId, 'nothing was removed');
         if (stored === CONV_LEFT) return false;
         await convRereadOrOwe();
+        // the draft is gone and the message stands on another of its alternates
+        if (stored && _convChatId === chatId) convSaySwiped(stored);
         return true;
     } catch (err) {
         convShowError(`Could not delete the draft: ${err.message}`);
@@ -2832,8 +2840,8 @@ async function convDeleteMessage(seq, messageId = null) {
         const choice = await CoreAPI.showConfirm({
             title: 'Delete what?',
             message: `This message carries ${swipes.length} drafts. Deleting just this draft keeps the other ${swipes.length - 1}.`,
-            confirmLabel: 'Whole message',
-            extraLabel: 'This draft',
+            confirmLabel: 'Whole Message',
+            extraLabel: 'This Draft',
             danger: true,
             content: [{ type: 'note', text: preview }],
         });
@@ -2892,6 +2900,20 @@ const CONV_GENERATION_KEYS = Object.freeze(['reasoning', 'usage', 'interrupted',
 // a greeting pick still waiting on its answer, per message id: { target, chain }; emptied on open and close
 const _convPickPending = new Map();
 
+// extensions are told once the reader's pick of another alternate is stored and shown; a generated one is generation.ended's
+function convSaySwiped(entry) {
+    const { index, count } = convShownOf(entry.raw);
+    fireEvent('message.swiped', { chatId: _convChatId, seq: entry.seq, messageId: entry.id ?? null, index, count });
+}
+
+// a row taking its stored answer onto another alternate: where it opens, then the word of it
+function convAdoptAlternate(entry, stored) {
+    const shown = convAdoptStored(entry.seq, stored, entry);
+    if (shown === entry) return;
+    convLandAlternate(entry.seq);
+    convSaySwiped(shown);
+}
+
 /** Make one alternate the active one; the write is the SELECTION alone, and the local mes follows it. */
 async function convSelectSwipe(seq, i, target) {
     const entry = _convMessages[i];
@@ -2928,13 +2950,15 @@ async function convSelectSwipe(seq, i, target) {
         if (_convPickPending.get(key) !== pick) return;
         _convPickPending.delete(key);
         // a pick answered after the reader left the chat paints nothing, and lands nowhere
-        if (convAdoptStored(entry.seq, stored ?? next, entry) !== entry) convLandAlternate(entry.seq);
+        convAdoptAlternate(entry, stored ?? next);
         return;
     }
     _convMessages[i] = next;
     convReplaceMessage(next);
     convLandAlternate(entry.seq);
-    convAdoptStored(entry.seq, await convPersistMessage(entry.seq, { swipe_id: target }, entry.id), next);
+    const stored = await convPersistMessage(entry.seq, { swipe_id: target }, entry.id);
+    const shown = convAdoptStored(entry.seq, stored, next);
+    if (stored !== CONV_LEFT) convSaySwiped(shown);
 }
 
 // a failed pick: a reply's alternate shows unsaved, a greeting's doesnt; a stale refusal re-read the transcript
@@ -2996,7 +3020,7 @@ async function convAddSwipe(seq, text, messageId = null) {
             { text, count, messageId: entry.id });
         const stored = await convStoredAnswer(resp, chatId, 'nothing was added');
         if (stored === null) await convRereadOrOwe();
-        else if (convAdoptStored(entry.seq, stored, entry) !== entry) convLandAlternate(entry.seq);
+        else convAdoptAlternate(entry, stored);
         return stored !== CONV_LEFT;
     } catch (err) {
         CoreAPI.showToast(`Could not add the swipe: ${err.message}`, 'error');
@@ -3143,6 +3167,22 @@ function convRebuildRows() {
 function convOnHooksChanged(name) {
     if (name !== 'message.render' && name !== 'message.enhance') return;
     convRebuildRows();
+}
+
+// an extension says what its message hooks show changed with no write to say so: that row is drawn again, or every row
+function convRepaint(seq = null) {
+    if (!isConversationOpen() || _convInHooks) return;
+    if (seq === null) { convRebuildRows(); return; }
+    const row = convRowEl(seq);
+    const entry = row ? convEntryAtSeq(seq) : null;
+    // a row still being written is built from its stored message when the reply ends, and the hooks run on it then
+    if (!entry || row.getAttribute('data-live') === '1') return;
+    // an editor open in the row would go with it: the gated rebuild owes the rows to its close
+    if (row.querySelector('.chat-conv-edit')) { convRebuildRows(); return; }
+    const opened = convOpenState(row);
+    convReplaceMessage(entry, { carry: (next) => convRestoreOpenState(next, opened) });
+    // a follower keeps the end a grown row moved; the pill reads it for a reader who left
+    convScrollToEnd({ quiet: true, now: true });
 }
 
 // The one seam where row markup becomes elements.
@@ -3593,6 +3633,15 @@ function convEnhanceRows(root) {
     if (hasHook('message.enhance')) convEnhanceHooked(roots);
 }
 
+// true while an extension's message hooks run: a repaint asked from inside one is dropped, or a row would draw itself for ever
+let _convInHooks = false;
+
+function convInHooks(run) {
+    const was = _convInHooks;
+    _convInHooks = true;
+    try { return run(); } finally { _convInHooks = was; }
+}
+
 // An extension's message.enhance hears each stored row put in the DOM; a streaming row waits
 // for the stored one that replaces it
 function convEnhanceHooked(root) {
@@ -3600,21 +3649,23 @@ function convEnhanceHooked(root) {
     if (!rows.length) return;
     // one seq-to-entry map per pass: per-row lookups made a full rebuild quadratic in the chat's length
     const entryAt = new Map(_convMessages.map(e => [e.seq, e]));
-    for (const el of rows) {
-        if (el.getAttribute('data-live') === '1') continue;
-        const seq = Number(el.dataset.seq);
-        const entry = entryAt.get(seq);
-        if (entry === undefined) continue;
-        runActions('message.enhance', Object.freeze({ chatId: _convChatId, seq, messageId: entry.id, el, message: Object.freeze({ ...entry.raw }) }));
-    }
+    convInHooks(() => {
+        for (const el of rows) {
+            if (el.getAttribute('data-live') === '1') continue;
+            const seq = Number(el.dataset.seq);
+            const entry = entryAt.get(seq);
+            if (entry === undefined) continue;
+            runActions('message.enhance', Object.freeze({ chatId: _convChatId, seq, messageId: entry.id, el, message: Object.freeze({ ...entry.raw }) }));
+        }
+    });
 }
 
 // message.render dresses the purified body and its answer is purified again; format is the row's producer
 function convRenderHooked(html, entry, charName) {
-    const out = runFilter('message.render', html, Object.freeze({
+    const out = convInHooks(() => runFilter('message.render', html, Object.freeze({
         chatId: _convChatId, charId: _convChar?.id ?? null, seq: entry.seq, messageId: entry.id ?? null, message: Object.freeze({ ...entry.raw }),
         format: (text) => convRenderText(String(text ?? ''), charName, { localize: true }),
-    }));
+    })));
     return out === html ? html : CoreAPI.safePurify(out, CHAT_MESSAGE_PURIFY_CONFIG);
 }
 
@@ -4669,6 +4720,20 @@ function convGenHint(on, label = 'Generating...') {
         `<span id="chatConvGenHint" class="chat-conv-gen-hint"><i class="fa-solid fa-circle-notch fa-spin"></i>${CoreAPI.escapeHtml(label)}</span>`);
 }
 
+// each piece of a reply as it arrives, with the whole so far; dozens come a second, so nothing is built while nobody listens
+function convSayText(chatId, mode, delta, text) {
+    if (hasListeners('generation.text')) fireEvent('generation.text', { chatId, mode, delta, text });
+}
+
+// true while a generation's end is being said: a reply one listener asks for starts once every listener has heard that end
+let _convSayingEnd = false;
+
+// a reply's or a draft's end, said last in its finally: the conversation is free, so a listener may ask for the next reply
+function convSayEnd(end) {
+    _convSayingEnd = true;
+    try { fireEvent(...end); } finally { _convSayingEnd = false; }
+}
+
 async function convImpersonate() {
     if (!isConversationOpen() || _convAbort || _convSending) return;
     const { input } = convEls();
@@ -4689,6 +4754,8 @@ async function convImpersonate() {
     const writeBox = (text) => { if (_convChatId === chatId) { input.value = text; convAutosize(input); } };
     const painter = createLivePainter({ paint: () => writeBox(draft), held: () => _convSuspended || document.hidden });
     const landBox = (text) => { painter.stop(); writeBox(text); };
+    // a draft is never stored, so its end names no seq and no id
+    let end = ['generation.ended', { chatId, mode: 'impersonate', seq: null, messageId: null }];
     try {
         await CoreAPI.streamChatGeneration(chatId, {
             mode: 'impersonate',
@@ -4702,14 +4769,13 @@ async function convImpersonate() {
                 draft += ev.text;
                 // parked or hidden, nothing is written and the last write lands it whole
                 painter.mark();
+                convSayText(chatId, 'impersonate', ev.text, draft);
             }
             if (typeof ev?.done?.draft === 'string') finished = ev.done.draft;
         });
         landBox(finished ?? draft);
-        // a draft is never stored, so there is no seq or id to name
-        fireEvent('generation.ended', { chatId, mode: 'impersonate', seq: null, messageId: null });
     } catch (e) {
-        fireEvent('generation.failed', { chatId, mode: 'impersonate', cancelled: !!e?.isCancelled, error: e?.isCancelled ? null : (e?.message || 'Could not write a message') });
+        end = ['generation.failed', { chatId, mode: 'impersonate', cancelled: !!e?.isCancelled, error: e?.isCancelled ? null : (e?.message || 'Could not write a message') }];
         if (!e?.isCancelled) convShowError(e.message || 'Could not write a message');
         // Whatever arrived is still a draft worth keeping; only a total failure restores.
         landBox(draft || existing);
@@ -4718,6 +4784,7 @@ async function convImpersonate() {
         _convAbort = null;
         convSetBusy(false);
         input.focus();
+        convSayEnd(end);
     }
 }
 
@@ -4756,6 +4823,7 @@ async function convSend() {
     }
 
     const chatId = _convChatId;
+    const to = _convChar?.name || 'another chat';
     // an extension may rewrite or take the line and take its time: the box is read-only meanwhile, Stop abandons
     if (hasHook('composer.send')) {
         const wait = { chatId, abandoned: false };
@@ -4790,6 +4858,10 @@ async function convSend() {
 
     // the pictures go with this send; a failed one gives them back with the text
     const pictures = _convTray.take();
+    // the gate stays up while the line is stored: a reply asked for meanwhile would take this send's own
+    const post = {};
+    _convSendPost = post;
+    _convSending = true;
     try {
         const stored = await convPostMessage(chatId, text, pictures.map(p => p.id));
         if (stored?.message) {
@@ -4798,12 +4870,20 @@ async function convSend() {
         }
         clearDraft(chatId);
     } catch (e) {
-        convShowError(`Could not send: ${e.message}`);
-        // Give the text back rather than losing it. The stored draft was never cleared,
-        // so it also survives a reload from here.
-        if (input) { input.value = text; convAutosize(input); }
-        if (_convChatId === chatId) _convTray.giveBack(pictures);
+        // the text goes back into its own chat's box; a reader who left finds it as that chat's draft, never cleared
+        if (_convChatId === chatId) {
+            convShowError(`Could not send: ${e.message}`);
+            if (input) { input.value = text; convAutosize(input); }
+            _convTray.giveBack(pictures);
+        } else {
+            // the chat on screen is another one: its error line is not this send's to write, and the sent text becomes that chat's draft
+            const kept = !!text && await writeDraft(chatId, text);
+            CoreAPI.showToast(`Your message to ${to} could not be sent: ${String(e.message).replace(/\.+$/, '')}.${kept ? ' Its text is kept as that chat\'s draft.' : ''}`, 'error', 8000);
+        }
         return false;
+    } finally {
+        // a chat opened or closed meanwhile let this hold go, and another send may hold the gate by now
+        if (_convSendPost === post) { _convSendPost = null; _convSending = false; }
     }
 
     // the line is stored in its chat; a reader who moved to another one asks that one for no reply
@@ -4830,10 +4910,36 @@ function convComposeText(text, mode = 'replace') {
     return true;
 }
 
-/** chat.send: the text sent through Send's own path; false with none open, a reply on its way, or no text. */
+/** chat.send: the text sent through Send's own path; false with none open, a reply or another send on its way, or no text. */
 async function convSendText(text) {
     if (_convAbort || !text.trim() || !convComposeText(text, 'replace')) return false;
     return convSend();
+}
+
+// a reply asked for by an extension: true once it ran to its end; refused from inside a message hook, and with no conversation open
+async function convAskReply(ask) {
+    // read before the wait: a hook that asks during an end's telling would be gone by the time its reply started
+    const inHook = _convInHooks;
+    // asked by a listener of a reply's end: every listener hears that end before the next reply starts
+    if (_convSayingEnd) await null;
+    return !inHook && isConversationOpen() && (await ask()) === true;
+}
+
+/** chat.regenerate: the last reply written again, as the reader's Regenerate does it. */
+function convRegenerateReply() {
+    return convAskReply(() => convGenerate({ regenerate: true }));
+}
+
+/** chat.continue: the last reply carried on, as the reader's Continue does it (which tells the reader when there is none). */
+function convContinueReply() {
+    return convAskReply(convContinue);
+}
+
+/** chat.stop: what the Stop button stops, a reply being written or a send waiting on its filter; false with neither. */
+function convStopReply() {
+    if (!_convAbort && !_convSendWait) return false;
+    convAbortGeneration();
+    return true;
 }
 
 // the first message the transcript shows, which {{firstDisplayedMessageId}} answers
@@ -4903,8 +5009,10 @@ function convOpenPicture(btn) {
     openPictures(_convMessages.find(m => m.id === mid)?.attachments, btn.dataset.index, _convChar?.name || 'Pictures');
 }
 
+/** Asks for a reply and follows it to its end; answers true only once it ended as generation.ended says. */
 async function convGenerate({ regenerate = false, mode = null, targetSeq = null, targetId = null, guidance = null } = {}) {
-    if (!isConversationOpen() || _convAbort || _convSending) return;
+    // a message hook draws a row; a reply started from inside one would take the rows mid-draw
+    if (!isConversationOpen() || _convAbort || _convSending || _convInHooks) return;
     const chatId = _convChatId;
     // every path asks for a reply, so re-pin; both rewrites stream into the last reply; the named message wins
     const rewrites = mode === 'regenerate' || mode === 'swipe' || regenerate === true;
@@ -4971,9 +5079,13 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     let doneSeq = null;
     let doneId = null;
     // the generation's end belongs to its chat: the stored reply's seq and id, or a failure for a stream cut without a final frame
-    const tellEnded = () => (sawText && !sawDone
-        ? fireEvent('generation.failed', { chatId, mode: wireMode, cancelled: false, error: 'The connection dropped before the reply finished' })
-        : fireEvent('generation.ended', { chatId, mode: wireMode, seq: doneSeq, messageId: doneId }));
+    let end = null;
+    const endsWell = () => {
+        const cut = sawText && !sawDone;
+        end = cut ? ['generation.failed', { chatId, mode: wireMode, cancelled: false, error: 'The connection dropped before the reply finished' }]
+            : ['generation.ended', { chatId, mode: wireMode, seq: doneSeq, messageId: doneId }];
+        return !cut;
+    };
     try {
         await CoreAPI.streamChatGeneration(chatId, {
             ...(wireMode !== 'append' ? { mode: wireMode } : {}),
@@ -4993,6 +5105,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
                 sawText = true;
                 _convLiveText += ev.text;
                 convPaintLive();
+                convSayText(chatId, wireMode, ev.text, _convLiveText);
             } else if (typeof ev?.reasoning === 'string') {
                 // On a reasoning model this is the only thing arriving for the first
                 // thirty seconds. Without it the reader watches a caret blink.
@@ -5015,7 +5128,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
                 }
             }
         });
-        if (_convChatId !== chatId) { tellEnded(); return; }
+        if (_convChatId !== chatId) return endsWell();
         // a stream that just STOPS (no final frame, a proxy idle-cut) is a failure: ask the server what survived and say so
         if (sawText && !sawDone) {
             const seen = convLandFrom();
@@ -5023,7 +5136,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
             convStopLive();
             document.querySelector('[data-live="1"]')?.removeAttribute('data-live');
             convShowError('The connection dropped before the reply finished. Showing what the server kept.');
-            tellEnded();
+            endsWell();
             await convReloadMessages();
             if (_convChatId === chatId) convLandReread(seen, true, away);
             return;
@@ -5032,7 +5145,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
         const caughtUp = convLiveCatchUp();
         if (caughtUp) {
             await caughtUp;
-            if (_convChatId !== chatId) { tellEnded(); return; }
+            if (_convChatId !== chatId) return endsWell();
         }
         // where the reader picks the reply up, read before the settle replaces what they saw
         const seen = convLandFrom();
@@ -5043,12 +5156,12 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
         if (seen === null) convScrollToEnd();
         else convLandReplyStart(Number.isInteger(doneSeq) ? doneSeq : _convMessages[_convMessages.length - 1]?.seq, seen);
         convSignalComplete();
-        tellEnded();
+        return endsWell();
     } catch (e) {
+        end = ['generation.failed', { chatId, mode: wireMode, cancelled: !!e?.isCancelled, error: e?.isCancelled ? null : (e?.message || 'Generation failed') }];
         // read before the stop below drops what the reader saw, and before a re-read can clamp the reader's place
         const seen = convLandFrom();
         const away = convPlaceAway();
-        fireEvent('generation.failed', { chatId, mode: wireMode, cancelled: !!e?.isCancelled, error: e?.isCancelled ? null : (e?.message || 'Generation failed') });
         // the server may still store the reply once the hang-up reaches it, as this tab's write: its echo is heard
         if (e?.isCancelled && !sawDone) _convStopEcho = chatId;
         if (_convChatId !== chatId) return;
@@ -5093,6 +5206,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     } finally {
         _convAbort = null;
         convSetBusy(false, { replied: true });
+        convSayEnd(end);
     }
 }
 
@@ -5423,8 +5537,7 @@ const repaintChatSurfacesDebounced = CoreAPI.debounce(() => {
  * @returns {Promise<boolean>} success
  */
 async function applyChatWorlds(chatId, { add = [], remove = [], source = 'chats' } = {}) {
-    // Chat names are not unique, not even within one character, so the old
-    // resolve-by-name path could bind a different chat than the one clicked.
+    // Chat names are not unique, not even within one character: a name could bind a different chat than the one clicked.
     if (!chatId) {
         console.error('[ChatLore] applyChatWorlds needs a chat id:', { add, remove }, new Error().stack);
         return false;
@@ -5690,6 +5803,7 @@ function init() {
     // the strip asks each when() again as a conversation opens, its character lands, or it closes
     document.addEventListener('cl-chat-changed', convRenderComposerActions);
     watchHooks(convOnHooksChanged);
+    document.addEventListener(EXT_REPAINT_EVENT, (e) => convRepaint(e.detail?.seq ?? null));
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', initChatsView);
@@ -5734,6 +5848,13 @@ export default {
     // chat.compose and chat.send: the composer's own verbs, never a second send
     composeText: convComposeText,
     sendText: convSendText,
+    // chat.regenerate, chat.continue and chat.stop: the reader's own three, run for an extension
+    regenerateReply: convRegenerateReply,
+    continueReply: convContinueReply,
+    stopReply: convStopReply,
+    // assistant.compose and assistant.send: the Assistant panel's own two
+    assistantComposeText: Assistant.composeText,
+    assistantSendText: Assistant.sendText,
 
     // the gallery window's Attach to next message, and whether this chat's connection takes pictures (false hides it)
     attachPicture: convAttachPicture,

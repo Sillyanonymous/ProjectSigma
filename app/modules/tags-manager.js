@@ -652,7 +652,7 @@ async function applyRulesToLibrary() {
 
     const ok = await CoreAPI.showConfirm({
         title: 'Apply rules to library',
-        confirmLabel: 'Rewrite tags',
+        confirmLabel: 'Rewrite Tags',
         danger: true,
         content: [
             { type: 'list', items: shown },

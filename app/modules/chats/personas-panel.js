@@ -31,8 +31,6 @@ let _error = null;
 let _loading = false;
 let _editing = null;     // persona id being edited inline, or 'new'
 let _onChange = null;
-let _shelf = null;       // every world name on disk, for the lorebook picker; null = unread
-let _shelfFailed = false; // the last read of the shelf failed, which is not an empty shelf
 
 // the open editor across a redraw: its fields as drawn, and what the reader had typed, opened and focused in it
 let _editorOpened = null;
@@ -121,17 +119,10 @@ function bookRowHtml(p) {
         <button type="button" class="cpp-book-x" data-cpp-act="book-remove" data-id="${esc(p.id)}" data-world="${esc(w)}"
             title="Unbind ${esc(w)} from this persona" aria-label="Unbind ${esc(w)}"><i class="fa-solid fa-xmark"></i></button>
     </span>`).join('');
-    const options = (_shelf || [])
-        .filter(n => !bound.includes(n))
-        .map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
     return `<div class="cpp-books">
-        <label class="cl-cwin-label" for="cppBooks_${esc(p.id)}">Lorebooks</label>
+        <div class="cl-cwin-label">Lorebooks</div>
         <div class="cpp-book-pills">${pills || '<span class="cpp-book-none">None bound</span>'}</div>
-        <select id="cppBooks_${esc(p.id)}" class="cl-select-fluid cpp-book-add" data-id="${esc(p.id)}">
-            <option value="">${_shelfFailed ? 'Could not load your lorebooks' : _shelf === null ? 'Reading the shelf' : options ? 'Add a lorebook' : 'No other lorebooks on the shelf'}</option>
-            ${options}
-        </select>
-        ${_shelfFailed ? '<button type="button" class="cl-cwin-btn-text cpp-btn" data-cpp-act="shelf-retry"><i class="fa-solid fa-rotate-right"></i> Retry</button>' : ''}
+        <button type="button" class="cl-cwin-btn-text cpp-btn cpp-book-add" data-cpp-act="book-add" data-id="${esc(p.id)}"><i class="fa-solid fa-plus"></i> Add a Lorebook</button>
         <p class="cl-cwin-hint">Active in any chat where this persona is in force, alongside the
             character's own books and the global list.</p>
     </div>`;
@@ -380,14 +371,14 @@ async function removePersonaBook(id, book) {
     await refresh();
 }
 
-// the shelf (every world on disk), read once per panel session when an editor first opens; a failed read stays unread
-async function loadShelf() {
-    if (_shelf !== null) return;
-    let files = null;
-    try { files = await CoreAPI.listWorldInfoFiles(); } catch { files = null; }
-    _shelfFailed = !Array.isArray(files);
-    _shelf = _shelfFailed ? null : files.map(f => (typeof f === 'string' ? f : f?.name)).filter(Boolean).sort((a, b) => a.localeCompare(b));
-    render();
+// one more book for a persona, asked of the palette's lorebook picker; the bound ones are marked there
+async function pickPersonaBook(id) {
+    const bound = _list?.find(p => p.id === id)?.worlds || [];
+    const book = await CoreAPI.pickFromPalette({ kind: 'lorebook', title: 'Bind a lorebook', mark: (w) => (bound.includes(w.name) ? 'Bound' : '') });
+    // the window closed, or the editor moved, while it asked
+    if (!book?.name || !panelOpen || _editing !== id) return;
+    if (bound.includes(book.name)) { CoreAPI.showToast(`"${book.name}" is already bound.`, 'info'); return; }
+    await addPersonaBook(id, book.name);
 }
 
 // Reload: the editor drawn from the stored persona, the reader's typing and the band dropped
@@ -471,7 +462,7 @@ function injectPanel() {
             case 'pick-avatar': return document.getElementById(`cppFile_${id}`)?.click();
             case 'drop-avatar': return dropAvatar(id);
             case 'book-remove': return removePersonaBook(id, btn.dataset.world);
-            case 'shelf-retry': return loadShelf();
+            case 'book-add': return pickPersonaBook(id);
             case 'use-global': return setGlobal(id);
             case 'use-chat': return setChatOverride(id);
             case 'clear-override': return setChatOverride(null);
@@ -480,15 +471,6 @@ function injectPanel() {
     });
 
     sheet?.addEventListener('change', async (e) => {
-        if (e.target?.matches?.('.cpp-book-add')) {
-            const book = e.target.value;
-            const id = e.target.dataset.id;
-            e.target.value = '';
-            // A programmatic write never reaches the custom trigger on its own.
-            e.target._customSelect?.update?.();
-            if (book && id) await addPersonaBook(id, book);
-            return;
-        }
         if (!e.target?.matches?.('.cpp-file')) return;
         const file = e.target.files?.[0];
         const id = e.target.id.replace('cppFile_', '');
@@ -531,7 +513,6 @@ async function editPersona(id) {
     if (!panelOpen || _editing !== was) return;
     _editing = _editing === id ? null : id;
     _editorStale = false;
-    if (_editing) void loadShelf();
     render({ keep: false });
 }
 

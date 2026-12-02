@@ -1,0 +1,34 @@
+{
+    "id": "breeze-tts",
+    "name": "Breeze TTS",
+    "version": "1.0.0",
+    "author": "Project Σ",
+    "description": "Reads the story aloud with Breeze TTS 2 running in your ComfyUI: a voice for each character, described from its card by your model, auditioned and kept on its Voice tab, and a narrator's voice for the rest. Speech rules you set decide who reads what. A template for your own voice engine: its engine is one file. Ships off; switch it on to use it.",
+    "requires": {
+        "api": "2.12"
+    },
+    "defaultOff": true,
+    "contributes": [
+        "character.details.tab",
+        "chat.window",
+        "message.action",
+        "composer.action"
+    ],
+    "client": "client/index.js",
+    "style": "client/style.css",
+    "server": "server/index.js",
+    "settings": {
+        "comfyUrl": "http://127.0.0.1:8188",
+        "model": "bf16 (best quality)",
+        "decode": "cuda_graphs",
+        "profileId": "",
+        "autoRead": false,
+        "tone": false,
+        "toneDetail": "quote",
+        "autoVoices": true,
+        "autoFind": true,
+        "storyPrompt": "",
+        "findPrompt": "",
+        "describePrompt": ""
+    }
+}

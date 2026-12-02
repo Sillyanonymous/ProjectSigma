@@ -585,3 +585,17 @@ html.cl-mobile .pl-picker-search-wrap {
 
 .pl-picker-content { max-width: calc(420px * var(--modal-scale, 1)); }
 .pl-manage-content { max-width: calc(500px * var(--modal-scale, 1)); }
+
+/* each list's fixed height is its unsized dialog's; sized by its edges, the list takes the room and the search stays put */
+html:not(.cl-mobile) :is(.pl-picker-content, .pl-manage-content).fw-sized .cl-modal-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) :is(.pl-picker-content, .pl-manage-content).fw-sized :is(.pl-picker-search-wrap, .pl-manage-search-wrap) { flex-shrink: 0; }
+html:not(.cl-mobile) :is(.pl-picker-content, .pl-manage-content).fw-sized :is(.pl-picker-list, .pl-manage-list) {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+}

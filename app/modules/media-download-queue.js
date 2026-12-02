@@ -13,6 +13,8 @@ import { registerFeedPatcher } from './feed.js';
 let jobs = [];              // rich in-memory jobs, FIFO by enqueue order
 let working = false;
 let abortController = null;
+// the hosts that stopped answering, for as long as a job is waiting behind the running one
+const hostStrikes = new Map();
 
 const listeners = new Set();
 let _lastNotify = 0;
@@ -229,6 +231,7 @@ async function runNext() {
     const job = jobs.find(j => j.state === 'pending');
     if (!job) {
         // the jobs drained: the queue's next page, when resume has not read to its end
+        hostStrikes.clear();
         if (_resumeCursor) resumeNextPage();
         return;
     }
@@ -260,6 +263,7 @@ async function runNext() {
             providerOverride: job.providerOverride,
             phases: job.phases,
             signal: abortController.signal,
+            hostStrikes,
             onPhaseStart: (phase, ctx) => {
                 job.progress.phase = phase;
                 job.progress.done = 0;

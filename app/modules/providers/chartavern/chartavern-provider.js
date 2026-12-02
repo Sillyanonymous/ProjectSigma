@@ -210,6 +210,8 @@ class ChartavernProvider extends ProviderBase {
                 return seg && seg === creatorLower;
             });
             if (!match) return null;
+            // the creator both sides share counts only when it is no placeholder: the server holds that list
+            if (!(await this.hasRealCreator(cardData))) return null;
 
             // Fetch details for tag/tagline enrichment
             const parts = match.fullPath.split('/');

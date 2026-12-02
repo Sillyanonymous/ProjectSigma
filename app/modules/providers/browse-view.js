@@ -3,6 +3,7 @@
 import CoreAPI from '../core-api.js';
 import { isMobileMode, scrollBrowseListTop, deferRender, BROWSE_PURIFY_CONFIG, importThroughCommand, finishBrowseImport, PROBE_PAGE } from './provider-utils.js';
 import { findImport, importsOf, enqueueImport, importingBadge } from './import-lane.js';
+import { resultActionsHtml, paintPreviewActions, paintListRows, listShowing, leaveList, LIST_SHOWN_ATTR } from './browse-extensions.js';
 
 // ========================================
 // SHARED IN-LIBRARY LOOKUP BASE
@@ -408,6 +409,11 @@ export function syncSortStandIn(sortEl, fixed, every) {
  */
 export function setFilterCount(btn, label, count, active = !!count) {
     if (!btn) return;
+    // an extension's list showing counts as one more and lights the button
+    if (btn.hasAttribute(LIST_SHOWN_ATTR)) {
+        if (typeof count === 'number' || !count) count = (Number(count) || 0) + 1;
+        active = true;
+    }
     btn.classList.toggle('has-filters', !!active);
     const text = count ? String(count) : '';
     let badge = btn.querySelector('.browse-count-badge');
@@ -548,6 +554,8 @@ export class BrowseView {
             // the link probe cache is DOM-scoped: the pages it answered for went with the grid
             this._lookup.byProviderId.clear();
             this._lookup.probed.clear();
+            // nor a page the old rows reported
+            this._pageReports?.clear();
         }
         // re-entry asks the probe again: a link made while the tab was parked shows on the next load
         this._lookup.probed.clear();
@@ -566,6 +574,7 @@ export class BrowseView {
             this._registerDropdownDismiss(this._dropdownDismissPairs);
         }
         this._attachScrollListener();
+        if (isReEntry) this._syncLoadMoreRows();
         if (this.creatorDownloadEnabled()) {
             this._injectCreatorDownloadButton(container);
         }
@@ -613,6 +622,8 @@ export class BrowseView {
     }
 
     _applyModeChrome(vm, mode, m) {
+        // a mode set with no load of its own (a snap) changes the grid too
+        this._resetPaging();
         vm.set(mode);
         document.querySelectorAll(`.browse-view-btn[${vm.modeAttr}]`).forEach(btn => {
             btn.classList.toggle('active', btn.getAttribute(vm.modeAttr) === mode);
@@ -630,6 +641,10 @@ export class BrowseView {
         if (!m || vm.current() === mode) return;
         // a deliberate mode pick ends any pending return-to-mode a scope entry recorded
         this._creatorScopeReturnMode = null;
+        if (listShowing(this)) {
+            leaveList(this);
+            this._listLeftMode = this.listMode;
+        }
         // a toggle during an awaited enter() abandons the stale run: only the
         // newest switch may dispatch its load/render
         const gen = this._viewModeGen = (this._viewModeGen || 0) + 1;
@@ -641,7 +656,15 @@ export class BrowseView {
 
     // one dispatch for activation, switching and reload: no data loads, unpainted or stale repaints, a painted grid is left alone
     _dispatchMode(name, m, { forceLoad = false, ...loadOpts } = {}) {
+        if (!loadOpts.append) this._resetPaging();
         const stale = !!this._staleModes?.delete(name);
+        // the list's rows sit in the mode's state after a switch left it: the site loads afresh
+        if (this._listLeftMode === name) { this._listLeftMode = null; forceLoad = true; }
+        // an extension's list holds the grid: a next page or a re-entry leaves it be, a site load ends it
+        if (listShowing(this)) {
+            if (loadOpts.append || (!forceLoad && (!this.viewModes || name === this.listMode))) return;
+            leaveList(this);
+        }
         if (forceLoad || !m.hasData()) {
             // the load's promise (when the hook returns one) lets _triggerLoadMore hold its
             // prefetch gate for the real round trip instead of a fixed 300ms
@@ -739,6 +762,26 @@ export class BrowseView {
         this.reload();
     }
 
+    /** Whether an extension's list holds the grid: a load queued behind a login check is skipped then. */
+    get showsList() { return listShowing(this); }
+
+    /** The mode an extension's list draws in; a view whose browsing mode has another name overrides it. */
+    get listMode() { return 'browse'; }
+
+    /** The grid an extension's list draws in: its mode's, or the single grid. */
+    get listGridId() {
+        return (this.viewModes ? this.viewModes.modes[this.listMode]?.gridId : this.gridElementId) || null;
+    }
+
+    /** An extension's list is about to show: the creator scope ends, a switch in flight is dropped, the list's mode snapped to; no load. */
+    enterListScope() {
+        this._resetPaging();
+        if (this.creatorScope?.isActive()) this.clearCreatorScope({ reload: false });
+        this._listLeftMode = null;
+        this._viewModeGen = (this._viewModeGen || 0) + 1;
+        if (this.viewModes) this.snapViewMode(this.listMode);
+    }
+
     // The current mode's slice of the contract, or null for single-mode views.
     _currentViewMode() {
         const vm = this.viewModes;
@@ -777,6 +820,19 @@ export class BrowseView {
             return result;
         }, { beforeChange });
         badge?.();
+        paintListRows(this, document.getElementById(table[0]?.id)?.closest('.browse-features-dropdown'));
+    }
+
+    /** Repaint the Features button's count and light, as the view's own badge draws them. */
+    refreshFeatureBadge() {
+        this._featureBadge?.();
+    }
+
+    // an opened Features menu fits the window (extension lists can grow it); a phone's bottom sheet has its own cap
+    _fitFeaturesMenu(dropdown) {
+        if (!dropdown.classList.contains('browse-features-dropdown')) return;
+        if (!isMobileMode()) CoreAPI.fitListToViewport(dropdown);
+        else dropdown.style.removeProperty('max-height');
     }
 
     /**
@@ -1213,6 +1269,9 @@ export class BrowseView {
         return this._flushAsks();
     }
 
+    /** The row the open preview shows, null while none is open. */
+    get previewHit() { return this._previewHit ?? null; }
+
     /**
      * Register the open preview's restamp (null at close); the base reruns it after every heal and lane move.
      * @param {Function|null} restamp
@@ -1221,6 +1280,8 @@ export class BrowseView {
     trackPreview(restamp, hit = null) {
         this._previewRestamp = typeof restamp === 'function' ? restamp : null;
         this._previewHit = this._previewRestamp ? hit : null;
+        // a preview closed, or one that failed to fill, keeps no buttons for the row it showed before
+        paintPreviewActions(this, this._previewHit);
         // a stamp that ran before the row was known read the previous preview's row (a view
         // stamps, then registers): stamped again, it reads this one
         this._previewRestamp?.();
@@ -1296,6 +1357,11 @@ export class BrowseView {
     /** The spinner badge for a card template: '' unless the row is on its way. */
     importingBadge(hit) {
         return hit ? importingBadge(this, this.hitLinkKey(hit)) : '';
+    }
+
+    /** An extension's buttons for a card template, inside its image: '' while no extension adds one. */
+    resultActionsHtml(hit) {
+        return resultActionsHtml(this, hit);
     }
 
     /**
@@ -1730,14 +1796,66 @@ export class BrowseView {
     }
 
     _triggerLoadMore() {
+        // a list holds the grid: there is no next page to fetch
+        if (listShowing(this)) return;
         this._prefetching = true;
+        this._pageReported = false;
+        const gen = this._pagingGen;
         this._setScrollIndicator('loading');
         const result = this.loadMore();
         if (result && typeof result.then === 'function') {
-            result.then(() => { this._prefetching = false; }, () => { this._prefetching = false; });
+            const landed = () => {
+                this._prefetching = false;
+                if (this._pageReported) return;
+                // another load or mode took the grid meanwhile: no failure of its own, but this round's spinner goes
+                if (gen !== this._pagingGen) this._setScrollIndicator('hidden');
+                else this.pageFailed();
+            };
+            result.then(landed, landed);
         } else {
             setTimeout(() => { this._prefetching = false; }, 300);
         }
+    }
+
+    /**
+     * A next page failed: paging stops and a retry row shows until a page lands. A view calls it for its own fetches.
+     */
+    pageFailed() {
+        // a view left meanwhile shows nothing; with infinite scroll off the Load More button is the retry
+        if (!this._scrollHandler || !this.isInfiniteScrollEnabled()) return;
+        this._pagingFailed = true;
+        this._setScrollIndicator('hidden');
+        const row = this._ensureRetryRow();
+        if (row) row.hidden = false;
+    }
+
+    _clearPageFailure() {
+        this._pagingFailed = false;
+        if (this._retryRow) this._retryRow.hidden = true;
+    }
+
+    // the grid changed hands (a fresh load, another mode, a list): a page on its way and a retry row are the old one's
+    _resetPaging() {
+        this._pagingGen = (this._pagingGen || 0) + 1;
+        this._clearPageFailure();
+    }
+
+    _ensureRetryRow() {
+        if (this._retryRow?.isConnected) return this._retryRow;
+        const container = this._container || document.getElementById('onlineView');
+        if (!container) return null;
+        const row = document.createElement('div');
+        row.className = 'browse-load-more browse-page-failed';
+        row.innerHTML = '<span class="browse-page-failed-text">Could not load more</span><button type="button" class="glass-btn"><i class="fa-solid fa-rotate-right"></i> Try Again</button>';
+        row.querySelector('button').addEventListener('click', () => {
+            // a view loading by itself would drop the ask after its page had moved on
+            if (this._prefetching || !this.canLoadMore()) return;
+            this._clearPageFailure();
+            this._triggerLoadMore();
+        });
+        container.appendChild(row);
+        this._retryRow = row;
+        return row;
     }
 
     /**
@@ -1772,6 +1890,7 @@ export class BrowseView {
 
         this._scrollHandler = () => {
             if (!this.isInfiniteScrollEnabled()) return;
+            if (this._pagingFailed) return;
             if (this._prefetching || !this.canLoadMore()) return;
 
             const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
@@ -1794,6 +1913,9 @@ export class BrowseView {
             this._scrollHandler = null;
         }
         this._prefetching = false;
+        this._pagingFailed = false;
+        this._retryRow?.remove();
+        this._retryRow = null;
         this._removeScrollIndicator();
     }
 
@@ -1806,6 +1928,9 @@ export class BrowseView {
      * @param {boolean} hasResults - whether any results exist
      */
     updateLoadMoreVisibility(loadMoreContainerId, hasMore, hasResults) {
+        this._pageReported = true;
+        this._clearPageFailure();
+        (this._pageReports ??= new Map()).set(loadMoreContainerId, { hasMore, hasResults });
         const el = document.getElementById(loadMoreContainerId);
         if (!el) return;
         if (this.isInfiniteScrollEnabled()) {
@@ -1815,6 +1940,21 @@ export class BrowseView {
         } else {
             el.hidden = !(hasMore && hasResults);
         }
+    }
+
+    // a re-entry leaves a painted grid alone: each Load More row follows the setting as it stands now
+    _syncLoadMoreRows() {
+        if (listShowing(this)) return;
+        const auto = this.isInfiniteScrollEnabled();
+        let tookRow = false;
+        for (const [id, said] of this._pageReports || []) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            if (auto && !el.hidden) tookRow = true;
+            el.hidden = auto || !(said.hasMore && said.hasResults);
+        }
+        // the button was the only way on for a list shorter than the pane: the fill check takes over
+        if (tookRow) this._deferredScrollCheck();
     }
 
     _deferredScrollCheck() {
@@ -1902,6 +2042,7 @@ export class BrowseView {
                 requestAnimationFrame(() => {
                     if (!dropdown.classList.contains('hidden')) {
                         window.pushOverlayGuard?.();
+                        this._fitFeaturesMenu(dropdown);
                     }
                 });
             };

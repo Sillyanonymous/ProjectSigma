@@ -8,6 +8,9 @@ import { httpError } from './http-error.js';
 
 const FROM_URL_MAX_BYTES = 200 * 1024 * 1024;
 const FROM_URL_TIMEOUT_MS = 60_000;
+// the least a caller may give a host to start answering
+const MIN_ANSWER_MS = 1000;
+const GATEWAY_STATUS = new Set([502, 503, 504]);
 const MEDIA_CT_RE = /^(image|video|audio)\//i;
 export const IMAGE_CT_RE = /^image\//i;
 // labels that say only "bytes", whatever they hold
@@ -44,18 +47,37 @@ export function displayNameForUrl(url, contentType, bytes = null) {
 }
 
 /**
- * Fetch remote bytes and validate them as media. Throws with `statusCode` set, so callers
- * map the failure to a status instead of flattening everything to 502.
+ * Fetch remote bytes and validate them as media. Throws with `statusCode` set, and with
+ * `noAnswer` when the host itself gave no answer.
  * @param {string} url
- * @param {RegExp} accept content-type gate; IMAGE_CT_RE for image-only surfaces
+ * @param {object} [opts]
+ * @param {RegExp} [opts.accept] content-type gate; IMAGE_CT_RE for image-only surfaces
+ * @param {number} [opts.answerMs] how long the host gets to start answering; the whole download keeps its own limit
+ * @param {AbortSignal} [opts.signal] the caller leaving
  */
-export async function fetchMediaBytes(url, accept = MEDIA_CT_RE) {
-    // card authors control these URLs, so every hop is guarded off the server's own network
-    const resp = await guardedFetch(url, {
-        signal: AbortSignal.timeout(FROM_URL_TIMEOUT_MS),
-        headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'image/*,video/*,audio/*,*/*' },
-    });
-    if (!resp.ok) throw httpError(502, `upstream ${resp.status}`);
+export async function fetchMediaBytes(url, { accept = MEDIA_CT_RE, answerMs, signal } = {}) {
+    // a wait that is no positive number is the default one
+    const wait = Number.isFinite(answerMs) && answerMs > 0 ? Math.min(Math.max(answerMs, MIN_ANSWER_MS), FROM_URL_TIMEOUT_MS) : FROM_URL_TIMEOUT_MS;
+    const silent = new AbortController();
+    const waiting = wait < FROM_URL_TIMEOUT_MS ? setTimeout(() => silent.abort(), wait) : null;
+    const signals = [AbortSignal.timeout(FROM_URL_TIMEOUT_MS), silent.signal];
+    if (signal) signals.push(signal);
+    let resp;
+    try {
+        // card authors control these URLs, so every hop is guarded off the server's own network
+        resp = await guardedFetch(url, {
+            signal: AbortSignal.any(signals),
+            headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'image/*,video/*,audio/*,*/*' },
+        });
+    } catch (err) {
+        // the guard's refusal, the caller leaving and a url that names no host say nothing about one
+        if (err.statusCode || signal?.aborted || err.code === 'ERR_INVALID_URL') throw err;
+        const timedOut = silent.signal.aborted || err.name === 'TimeoutError';
+        throw httpError(502, timedOut ? 'download timed out' : err.message, { noAnswer: true });
+    } finally {
+        clearTimeout(waiting);
+    }
+    if (!resp.ok) throw httpError(502, `upstream ${resp.status}`, GATEWAY_STATUS.has(resp.status) ? { noAnswer: true } : undefined);
 
     // a generic binary label rides through (CDNs send octet-stream, Dropbox application/binary for good pngs); any other refused type is refused on its word
     const contentType = resp.headers.get('content-type') || '';
@@ -69,8 +91,8 @@ export async function fetchMediaBytes(url, accept = MEDIA_CT_RE) {
     return { bytes, contentType };
 }
 
-/** The status a caught intake error should answer with, preserving the timeout wording. */
+/** The status and body a caught intake error answers with, preserving the timeout wording; `kind: 'no-answer'` when the host gave none. */
 export function intakeErrorResponse(err) {
-    if (err.name === 'TimeoutError') return { status: 502, error: 'download timed out' };
-    return { status: err.statusCode || 502, error: err.message };
+    if (err.name === 'TimeoutError') return { status: 502, body: { error: 'download timed out' } };
+    return { status: err.statusCode || 502, body: err.noAnswer ? { error: err.message, kind: 'no-answer' } : { error: err.message } };
 }

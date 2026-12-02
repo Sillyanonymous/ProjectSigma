@@ -3,6 +3,8 @@ import {
     listSessions, getSession, createSession, patchSession, deleteSession,
     appendMessage, patchMessage, truncateFrom, deleteMessage,
 } from '../db/studio-store.js';
+import { personalityOf } from '../llm/assistant.js';
+import { getActivePersona } from '../db/personas-store.js';
 import { buildCreatorPrompt, buildTagsPrompt, parseTagList, normalizeDraft, DEFAULT_CREATOR_ROLE, DRAFT_FIELDS, TAG_VOCAB_MAX, STUDIO_WORDS } from '../llm/creator.js';
 import { listTagCounts } from '../db/tags-store.js';
 import { checkCardProposal, applyCardProposals, mergeOverrides, selfAnchorsFromApplied, laterAnchorsForReply } from '../llm/assistant-edits.js';
@@ -15,7 +17,7 @@ import { namedProfileId } from '../db/llm-profiles-store.js';
 import { characterExists } from '../db/characters-store.js';
 import { runHook } from '../db/hook-seat.js';
 import { intOf } from '../lib/query-params.js';
-import { sessionLookup, transcriptHandlers, proposalExtra, sessionPictures, modelTranscript } from '../lib/session-routes.js';
+import { sessionLookup, transcriptHandlers, proposalExtra, sessionPictures, modelTranscript, applyAskOf, staleApply } from '../lib/session-routes.js';
 import { closeSignal } from '../lib/request-guard.js';
 
 // The creator studio over an unsaved draft: every request posts it, and the apply is computed here and handed back
@@ -43,8 +45,12 @@ function draftOf(body) {
 }
 
 function builderSettings(db) {
+    const personalityId = String(settingValue(db, 'creatorStudioPersonalityId', '') || '');
     return {
         systemPrompt: String(settingValue(db, 'creatorStudioSystemPrompt', '') || ''),
+        // the author's name in the voice's texts is the persona they have active
+        voice: personalityId ? personalityOf(db, personalityId, getActivePersona(db)?.name || 'User') : null,
+        voiceChosen: !!personalityId,
         maxContext: Number(settingValue(db, 'creatorStudioMaxContext', 0)) || 0,
         // the same reserve the chat's generate budgets with, or the preview shows turns
         // the real send would trim
@@ -258,14 +264,15 @@ creatorRouter.post('/sessions/:sid/judge', (req, res) => {
 
 /** Apply chosen proposals over the posted draft and answer the result; the session keeps it. */
 creatorRouter.post('/sessions/:sid/apply', (req, res) => {
-    const seq = intOf(req.body?.seq);
-    if (!Number.isInteger(seq) || seq < 0) return res.status(400).json({ error: 'seq must be a non-negative integer' });
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : null;
-    if (!ids || !ids.length) return res.status(400).json({ error: 'ids array required' });
+    const ask = applyAskOf(req.body);
+    if (ask.error) return res.status(ask.status).json({ error: ask.error });
+    const { seq, ids } = ask;
     const session = sessionOr404(req, res);
     if (!session) return undefined;
     const msg = session.messages[seq];
     if (!msg) return res.status(404).json({ error: 'no such message' });
+    const stale = staleApply(msg, ask);
+    if (stale) return res.status(stale.status).json({ error: stale.error });
     let draft;
     ({ draft } = draftOf(req.body));
     const already = msg.extra?.applied || {};

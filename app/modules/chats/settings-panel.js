@@ -3,7 +3,7 @@
 
 import CoreAPI from '../core-api.js';
 import { mountChatWindow, syncRangeFill, selectFieldHtml, syncFieldAvailability, openChatWindow, closeChatWindow, registerChatWindow } from './window.js';
-import { registerFeedPatcher } from '../feed.js';
+import { registerFeedPatcher, settingsTouched } from '../feed.js';
 import ExtensionWindows, { isHidden, liveSpecs, onDoorsSynced, phoneHidden } from './extension-windows.js';
 import HeaderLayout from './header-layout.js';
 
@@ -496,7 +496,7 @@ function held() {
 // a setting written in another tab, after the shell adopted it: the open window paints it, never under the reader's hands
 function patchSettingsFromFeed(records) {
     if (!panelOpen) return;
-    if (records && !records.some(r => r.all || (r.ids || []).some(k => SHOWN_KEYS.has(k) || k === 'chatHeaderLayout'))) return;
+    if (!settingsTouched(records, (k) => SHOWN_KEYS.has(k) || k === 'chatHeaderLayout')) return;
     if (held()) { _owed = true; return; }
     render();
 }

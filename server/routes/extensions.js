@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { requireAdmin } from '../auth.js';
 import { config } from '../config.js';
-import { listExtensions, installFromGit, installFromZip, ZIP_INSTALL_LIMITS, updateExtension, removeExtension, extensionEnabledFor, setExtensionEnabledFor, forgetExtensionEverywhere, extensionUpdates, checkExtensionUpdates } from '../lib/extensions.js';
+import { listExtensions, installFromGit, installFromZip, ZIP_INSTALL_LIMITS, updateExtension, removeExtension, extensionEnabledFor, switchExtensionFor, forgetExtensionEverywhere, extensionUpdates, checkExtensionUpdates } from '../lib/extensions.js';
 import { serverStateOf, markServerHalf, readyHalfFor, browserConsumerRegistrations } from '../lib/extensions-server.js';
 import { serverHookRegistrations, serverHookStats } from '../lib/ext-hooks.js';
 import { forEachOpenLibrary } from '../db/database.js';
@@ -88,13 +88,13 @@ extensionsRouter.put('/:id/enabled', (req, res) => {
     if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be true or false' });
     const row = listExtensions().find(r => r.id === req.params.id);
     if (!row) return res.status(404).json({ error: `no such extension: ${req.params.id}` });
-    setExtensionEnabledFor(req.db, row, req.body.enabled);
+    const displaced = switchExtensionFor(req.db, row, req.body.enabled);
     // switched on, its server half's tables and doors are readied in this account's library now;
     // one that cannot be answers its failure in the row
     if (req.body.enabled) readyHalfFor(req.db, row.id);
-    // switched off, what it queued or runs for this account stops
-    else cancelExtensionJobs(row.id, req.userHandle);
-    res.json(inventoryRow(req, row));
+    // switched off, what it queued or runs for this account stops; so for the ones it displaced
+    for (const off of req.body.enabled ? displaced : [row]) cancelExtensionJobs(off.id, req.userHandle);
+    res.json({ ...inventoryRow(req, row), switchedOff: displaced.map(other => inventoryRow(req, other)) });
 });
 
 // one verb, two sources: a git url as JSON, or the extension's folder as a zip body

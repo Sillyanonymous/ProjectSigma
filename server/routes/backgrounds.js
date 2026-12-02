@@ -148,10 +148,10 @@ backgroundsRouter.post('/from-url', express.json(), async (req, res) => {
     // only the fetch's own failures map through the intake's answer; a disk or store failure is a logged 500
     let fetched;
     try {
-        fetched = await fetchMediaBytes(url, IMAGE_CT_RE);
+        fetched = await fetchMediaBytes(url, { accept: IMAGE_CT_RE });
     } catch (err) {
-        const { status, error } = intakeErrorResponse(err);
-        return res.status(status).json({ error });
+        const { status, body } = intakeErrorResponse(err);
+        return res.status(status).json(body);
     }
     const { bytes, contentType } = fetched;
     const dupe = findByContent(db, contentHashFor(bytes));

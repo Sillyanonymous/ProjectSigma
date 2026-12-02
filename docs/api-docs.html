@@ -236,7 +236,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
             <td><code>specVersion</code></td>
             <td class="dim">query</td>
             <td>string</td>
-            <td>exact card spec version, eg. '3.0' or '2.0'</td>
+            <td>exact card spec version, for example '3.0' or '2.0'</td>
         </tr>
         <tr>
             <td><code>tokensMin</code></td>
@@ -739,7 +739,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <tr>
             <td><code>fields</code></td>
             <td>object</td>
-            <td>dot-path updates, eg. {'name': 'X', 'extensions.chub.tagline': 'Y'}; the root key must be a V2 or V3 card field or extensions (anything else is refused 400 naming the path, so a mistyped path never mints a junk key; custom data belongs under extensions); extensions.fav and extensions.update_locked set the favourite and update-lock flags (never stored in the card); an extensions.{provider} write sets the character's provider link (one link per character: a whole-namespace object REPLACES any existing link, null unlinks, and a nested write requires that namespace's link to exist), and tags sets its tags</td>
+            <td>dot-path updates, for example {'name': 'X', 'extensions.chub.tagline': 'Y'}; the root key must be a V2 or V3 card field or extensions (anything else is refused 400 naming the path, so a mistyped path never mints a junk key; custom data belongs under extensions); extensions.fav and extensions.update_locked set the favourite and update-lock flags (never stored in the card); an extensions.{provider} write sets the character's provider link (one link per character: a whole-namespace object REPLACES any existing link, null unlinks, and a nested write requires that namespace's link to exist), and tags sets its tags</td>
         </tr>
         <tr>
             <td><code>fav</code></td>
@@ -860,11 +860,49 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </div>
     </details>
 
+    <details class="op" id="op-post--api-characters-link-match">
+        <summary>
+            <span class="method m-post">POST</span>
+            <span class="path">/api/characters/link-match</span>
+            <span class="summary-text">The ranking of /api/characters/{id}/link-match for a card that is not in the library, such as a card file about to be imported: the site's search hits (max 500) are judged against the card sent, by the same rule and with the same answer. Nothing is stored</span>
+        </summary>
+        <div class="op-body">
+
+
+
+
+            <div class="sect"><span class="sect-label">Request body</span> <code class="ctype">application/json</code><div><table><thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead><tbody>
+        <tr>
+            <td><code>card</code> <span class="req">required</span></td>
+            <td>object</td>
+            <td>the card's name and the texts the rule scores; anything else on it is ignored</td>
+        </tr>
+        <tr>
+            <td><code>hits</code> <span class="req">required</span></td>
+            <td>array&lt;object&gt;</td>
+            <td></td>
+        </tr></tbody></table></div></div>
+            <div class="sect"><span class="sect-label">Responses</span><table><tbody><tr>
+            <td><span class="code code-2xx">200</span></td>
+            <td>object</td>
+            <td>every hit once, best first</td>
+        </tr><tr>
+            <td><span class="code code-4xx">400</span></td>
+            <td><a class="ref" href="#schema-Error">Error</a></td>
+            <td>no card or a card with no name; no hits, more than the maximum, or not an array</td>
+        </tr><tr>
+            <td><span class="code code-5xx">503</span></td>
+            <td><a class="ref" href="#schema-Error">Error</a></td>
+            <td>the library closed while the ranking ran</td>
+        </tr></tbody></table></div>
+        </div>
+    </details>
+
     <details class="op" id="op-post--api-characters-id-link-match">
         <summary>
             <span class="method m-post">POST</span>
             <span class="path">/api/characters/{id}/link-match</span>
-            <span class="summary-text">A provider site's search hits (max 500) ranked against this character by the duplicate check's rule, for linking it to a listing: each hit is read as a card with its name, its creator and its public text as creator notes, its listing title a name of it too, and scored as Find Duplicates scores a pair. A hit is confident, sure enough to link without asking, when its name or listing title is the character's exact name (version and edit suffixes folded) and either both carry the same real creator, or one side has no real creator (none, or a placeholder such as anonymous) and the hit's text is word for word the character's creator notes, description or first message over its length. Ranked confident first, then by score, then in the order sent</span>
+            <span class="summary-text">A provider site's search hits (max 500) ranked against this character by the duplicate check's rule, for linking it to a listing: each hit is read as a card with its name, its creator and its public text as creator notes, its listing title a name of it too, and scored as Find Duplicates scores a pair. A hit is confident, sure enough to link without asking, when its name or listing title is the character's exact name (version and edit suffixes folded) and either both carry the same real creator, or one side has no real creator (none, or a placeholder such as anonymous) and the hit's text reads as the character's creator notes, description or first message over its length (four in ten of their distinct words shared, or more). Ranked confident first, then a hit by the character's own creator, then a name as written before a suffixed one, then by score, then in the order sent. Text shows whose words a listing holds and not which listing it is, so two hits that are confident by text alone are both ranked confident and neither is the one to link</span>
         </summary>
         <div class="op-body">
 
@@ -1328,7 +1366,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <summary>
             <span class="method m-post">POST</span>
             <span class="path">/api/characters/{id}/media/from-url</span>
-            <span class="summary-text">Server-side media download (no CORS, no proxy chain); dedupes by url hash, then by content hash. A content duplicate with no sourceUrl takes this url ({adopted:true} in the skip), so the next download of it is a url-hash skip; one already naming a different url keeps it</span>
+            <span class="summary-text">Server-side media download (no CORS, no proxy chain); dedupes by url hash, then by content hash. A content duplicate with no sourceUrl takes this url ({adopted:true} in the skip), so the next download of it is a url-hash skip; one already naming a different url keeps it. The download stops when the request is dropped</span>
         </summary>
         <div class="op-body">
 
@@ -1348,9 +1386,9 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
             <td></td>
         </tr>
         <tr>
-            <td><code>name</code></td>
-            <td>string</td>
-            <td></td>
+            <td><code>answerMs</code></td>
+            <td>integer</td>
+            <td>how long the host gets to start answering, 1000 to 60000 (the default); the whole download keeps its 60 second limit</td>
         </tr></tbody></table></div></div>
             <div class="sect"><span class="sect-label">Responses</span><table><tbody><tr>
             <td><span class="code code-2xx">200</span></td>
@@ -1379,7 +1417,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr><tr>
             <td><span class="code code-5xx">502</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
-            <td>upstream failed, answered empty, or timed out</td>
+            <td>upstream failed, answered empty, or timed out; kind &quot;no-answer&quot; rides along when the host itself gave no answer (silence, a dropped connection, or a 502, 503 or 504)</td>
         </tr></tbody></table></div>
         </div>
     </details>
@@ -1848,7 +1886,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr><tr>
             <td><span class="code code-5xx">502</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
-            <td>upstream failed or timed out</td>
+            <td>upstream failed or timed out; kind &quot;no-answer&quot; when the host itself gave none</td>
         </tr></tbody></table></div>
         </div>
     </details>
@@ -2693,7 +2731,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr><tr>
             <td><span class="code code-4xx">400</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
-            <td>a firstShown that is not a message seq ({error}); or a build the server refuses ({error, kind: bad_request}), eg. the over-budget refusal</td>
+            <td>a firstShown that is not a message seq ({error}); or a build the server refuses ({error, kind: bad_request}), for example the over-budget refusal</td>
         </tr><tr>
             <td><span class="code code-4xx">404</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
@@ -3786,6 +3824,16 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
             <td>proposal ids from the proposals route</td>
         </tr>
         <tr>
+            <td><code>at</code></td>
+            <td>integer</td>
+            <td>optional: the reply's stamp as the client showed it; a reply at seq carrying another stamp answers 409</td>
+        </tr>
+        <tr>
+            <td><code>shown</code></td>
+            <td>array&lt;object&gt;</td>
+            <td>optional: each change as the client showed it, aligned with ids; one the reply now holds otherwise under that id answers 409</td>
+        </tr>
+        <tr>
             <td><code>overrides</code></td>
             <td>object</td>
             <td>reviewer touch-ups keyed by proposal id, merged before apply and never stored: a key is accepted only where the change already carries it with the same shape (amend, never widen), plus world on a CREATE to redirect the entry to another book</td>
@@ -3797,11 +3845,15 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr><tr>
             <td><span class="code code-4xx">400</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
-            <td>bad seq / no ids / nothing left to apply</td>
+            <td>bad seq / no ids / an at that is no number / a shown list of another length than ids / nothing left to apply</td>
         </tr><tr>
             <td><span class="code code-4xx">404</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
             <td>session or message not found</td>
+        </tr><tr>
+            <td><span class="code code-4xx">409</span></td>
+            <td><a class="ref" href="#schema-Error">Error</a></td>
+            <td>the reply changed since it was shown: its stamp, or a change under one of the ids</td>
         </tr><tr>
             <td><span class="code code-5xx">500</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
@@ -4591,6 +4643,16 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
             <td></td>
         </tr>
         <tr>
+            <td><code>at</code></td>
+            <td>integer</td>
+            <td>optional: the reply's stamp as the client showed it; a reply at seq carrying another stamp answers 409</td>
+        </tr>
+        <tr>
+            <td><code>shown</code></td>
+            <td>array&lt;object&gt;</td>
+            <td>optional: each change as the client showed it, aligned with ids; one the reply now holds otherwise under that id answers 409</td>
+        </tr>
+        <tr>
             <td><code>draft</code> <span class="req">required</span></td>
             <td>object</td>
             <td>the unsaved card as the form holds it: name, tagline, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes as strings; tags and alternate_greetings as lists of strings</td>
@@ -4607,11 +4669,15 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr><tr>
             <td><span class="code code-4xx">400</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
-            <td>bad seq / no ids / nothing left to apply / a draft field of the wrong shape</td>
+            <td>bad seq / no ids / an at that is no number / a shown list of another length than ids / nothing left to apply / a draft field of the wrong shape</td>
         </tr><tr>
             <td><span class="code code-4xx">404</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
             <td>session or message not found</td>
+        </tr><tr>
+            <td><span class="code code-4xx">409</span></td>
+            <td><a class="ref" href="#schema-Error">Error</a></td>
+            <td>the reply changed since it was shown: its stamp, or a change under one of the ids</td>
         </tr><tr>
             <td><span class="code code-5xx">500</span></td>
             <td><a class="ref" href="#schema-Error">Error</a></td>
@@ -6113,7 +6179,27 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <summary>
             <span class="method m-get">GET</span>
             <span class="path">/api/maintenance</span>
-            <span class="summary-text">What this library's background upkeep is doing now. searchIndex names the search index being tidied and when the tidy-up began, null while none is: it runs beside the server once the library sits idle and an index is in pieces, or when asked, and searches may be slower and the disk busy until it ends. Every change to it is also a maintenance record on the change feed</span>
+            <span class="summary-text">What this library's background upkeep is doing now. searchIndex names the search index being tidied and when the tidy-up began, null while none is: it runs beside the server once the library sits idle and an index is in pieces, or when asked, and searches may be slower and the disk busy until it ends. memoryHint says the library was found on a slow disk and not in memory, so a search may read it off the disk: offered while the preloadLibrary setting is off and until declined, null otherwise. Every change to either is also a maintenance record on the change feed</span>
+        </summary>
+        <div class="op-body">
+
+
+
+
+
+            <div class="sect"><span class="sect-label">Responses</span><table><tbody><tr>
+            <td><span class="code code-2xx">200</span></td>
+            <td>object</td>
+            <td>OK</td>
+        </tr></tbody></table></div>
+        </div>
+    </details>
+
+    <details class="op" id="op-delete--api-maintenance-memory-hint">
+        <summary>
+            <span class="method m-delete">DELETE</span>
+            <span class="path">/api/maintenance/memory-hint</span>
+            <span class="summary-text">No thanks to the memory hint: recorded in the library, so it is not offered again, here or after a restart. Answers the state GET /api/maintenance answers, with a maintenance record on the change feed</span>
         </summary>
         <div class="op-body">
 
@@ -6133,7 +6219,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <summary>
             <span class="method m-post">POST</span>
             <span class="path">/api/maintenance/activity</span>
-            <span class="summary-text">The reader is using this library: a client sends it on its user's own input (a click, a key, a scroll, a touch), at most once every few seconds, never from a background poll. Background upkeep holds off: an automatic search index tidy-up running for this library pauses, its work kept, and the next one waits until the library has had neither this nor a write for two minutes. A script that wants the upkeep to hold off while it works can send it too</span>
+            <span class="summary-text">The reader is using this library: a client sends it on its user's own input (a click, a key, a scroll, a touch), at most once every few seconds, never from a background poll. Background upkeep holds off: an automatic search index tidy-up running for this library pauses, its work kept, and the next one waits until the library has had neither this nor a write for two minutes. With the preloadLibrary and keepLibraryWarm settings on, the first one after a minute without any also has the server check that the library is still in the system's file cache, and read it in again in the background when it is not. It is also what counts as the library being in use for the keepLibraryWarmIdleHours pause: the timed cache checks rest once that many hours have passed with none (counted from the library's opening when none was ever sent), so a client of its own sends it on its user's input to keep them going. A script that wants the upkeep to hold off while it works can send it too</span>
         </summary>
         <div class="op-body">
 
@@ -6153,7 +6239,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <summary>
             <span class="method m-get">GET</span>
             <span class="path">/api/maintenance/search-index</span>
-            <span class="summary-text">The library's search indexes for a settings panel: for each, how many segments it holds, its size, and its drift, how many times the disk pages a word lookup reads against the same index tidied into one segment, rounded down to hundredths (null where it cannot be read). Also the drift at which an index is tidied on its own (once the library sits idle), the last tidy-up (when it ended, how long it took, the indexes it tidied and whether it was asked for), the last failure since (when, the index, why, whether asked; null once a later tidy-up ends well), the one running as GET /api/maintenance answers it, what this library's asked tidy-up waits for (its backup, or another library's asked tidy-up; null when none waits), and whether automatic tidy-ups are on (the autoTidySearchIndex setting). A tidy-up that stopped is tried again in full the next time the library sits idle while automatic tidy-ups are on</span>
+            <span class="summary-text">The library's search indexes for a settings panel: for each, how many segments it holds, its size, and its drift, how many times the disk pages a word lookup reads against the same index tidied into one segment, rounded down to hundredths (null where it cannot be read). Also the drift at which an index is tidied on its own (once the library sits idle), the last tidy-up (when it ended, how long it took, the indexes it tidied and whether it was asked for), the last failure since (when, the index, why, whether asked; null once a later tidy-up ends well), the one running as GET /api/maintenance answers it, what this library's asked tidy-up waits for (its backup, or another library's asked tidy-up; null when none waits), whether automatic tidy-ups are on (the autoTidySearchIndex setting), and whether this server lets a library be loaded into memory at all (libraryMemory). A tidy-up that stopped is tried again in full the next time the library sits idle while automatic tidy-ups are on</span>
         </summary>
         <div class="op-body">
 
@@ -9039,7 +9125,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <summary>
             <span class="method m-put">PUT</span>
             <span class="path">/api/extensions/{id}/enabled</span>
-            <span class="summary-text">Switch an extension on or off for your own account. The server keeps the rule: a bundled extension runs until an account switches it off (unless it ships defaultOff), any other runs once switched on. Answers the row as it now stands; a server half answers, guards and listens for the accounts it is on for</span>
+            <span class="summary-text">Switch an extension on or off for your own account. The server keeps the rule: a bundled extension runs until an account switches it off (unless it ships defaultOff), any other runs once switched on, and switching on one that names an exclusive group switches off the group's others that ran for the account. Answers the row as it now stands, with switchedOff, the rows switched off to make room (empty for most); a server half answers, guards and listens for the accounts it is on for</span>
         </summary>
         <div class="op-body">
 
@@ -9060,7 +9146,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         </tr></tbody></table></div></div>
             <div class="sect"><span class="sect-label">Responses</span><table><tbody><tr>
             <td><span class="code code-2xx">200</span></td>
-            <td><a class="ref" href="#schema-ExtensionRow">ExtensionRow</a></td>
+            <td><a class="ref" href="#schema-ExtensionRow">ExtensionRow</a> + object</td>
             <td>OK</td>
         </tr><tr>
             <td><span class="code code-4xx">400</span></td>
@@ -11338,7 +11424,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <tr>
             <td><code>notes</code></td>
             <td>array&lt;string&gt;</td>
-            <td>anything matched that is not sent, and why: eg. an entry at the author's note while the note is not due, an outlet nothing writes</td>
+            <td>anything matched that is not sent, and why: for example an entry at the author's note while the note is not due, an outlet nothing writes</td>
         </tr>
         <tr>
             <td><code>worlds</code></td>
@@ -11464,7 +11550,7 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
         <tr>
             <td><code>suppressedReason</code></td>
             <td>string | null</td>
-            <td>why a matching entry was held back, eg. 'trigger', 'probability', 'characterFilter', 'cooldown', 'budget' (every matched entry the lore budget left out says budget)</td>
+            <td>why a matching entry was held back, for example 'trigger', 'probability', 'characterFilter', 'cooldown', 'budget' (every matched entry the lore budget left out says budget)</td>
         </tr>
         <tr>
             <td><code>advanced</code></td>
@@ -12000,6 +12086,11 @@ code { background: var(--panel-2); border: 1px solid var(--border); border-radiu
             <td><code>defaultOff</code></td>
             <td>boolean</td>
             <td>a bundled extension that is off until an account switches it on</td>
+        </tr>
+        <tr>
+            <td><code>exclusive</code></td>
+            <td>string | null</td>
+            <td>the group it shares one seat with, such as theme: switching a member on switches off the others that ran for the account</td>
         </tr>
         <tr>
             <td><code>git</code></td>

@@ -1,7 +1,7 @@
 // JanitorAI account session (Supabase GoTrue).
 // JANITORAI_ANON_KEY is JanitorAI's public publishable key, safe to ship in client code.
 
-import CoreAPI from '../core-api.js';
+import CoreAPI from '../../core-api.js';
 
 const JANITORAI_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1jbXp4dHpvbW1wbnhreW5kZGJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3MjgzNzA3NDAsImV4cCI6MjA0Mzk0Njc0MH0.UfRPni4ga9Lmin8j0JjV5ouuK9bXp8tsqPJ8pMTDDAI';
 const JANITORAI_AUTH_BASE = 'https://mcmzxtzommpnxkynddbo.supabase.co/auth/v1';

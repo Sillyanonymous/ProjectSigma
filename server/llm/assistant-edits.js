@@ -17,7 +17,7 @@ const FENCE = /^[ \t]*(?:```|~~~)([A-Za-z0-9-]*)[ \t]*$/;
 
 const BLOCK_ENGINE = Object.fromEntries(Object.entries(BLOCK_NAME).map(([engine, fence]) => [fence, engine]));
 
-const LORE_OPS = new Set(['create', 'update', 'delete']);
+const LORE_OPS = new Set(['create', 'update', 'replace', 'delete']);
 const CHAT_OPS = new Set(['edit', 'replace', 'hide', 'delete']);
 // the card engine (the studio's draft): no delete op, an empty set clears and a delete would renumber greetings
 const CARD_OPS = new Set(['set', 'replace', 'tags', 'greeting']);
@@ -292,6 +292,9 @@ export function withheldContent(text, extra, surface = DEFAULT_PROPOSALS, { who 
     return out.join('\n');
 }
 
+// a replace quotes a passage and says what takes its place, in every engine alike
+const replaceShape = (c) => (!isStr(c.find) || !c.find ? 'replace needs find text' : !isStr(c.with) ? 'replace needs replacement text' : null);
+
 /** Shape check only. Whether it is SAFE is a separate question, answered by checkProposal. */
 function validate(engine, c, fields) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) return 'not an object';
@@ -304,6 +307,7 @@ function validate(engine, c, fields) {
         if (op === 'create') return isStr(c.content) && c.content.trim() ? null : 'create needs content';
         if (!isInt(c.uid) && !(isStr(c.entry) && c.entry.trim())) return `${op} needs the entry's title (or its number)`;
         if (op === 'delete') return null;
+        if (op === 'replace') return replaceShape(c);
         const set = c.set;
         if (!set || typeof set !== 'object' || Array.isArray(set)) return 'update needs a set object';
         const keys = Object.keys(set);
@@ -333,19 +337,13 @@ function validate(engine, c, fields) {
         }
         if (!isStr(c.field) || !fields.includes(c.field)) return `${op} needs a field, one of ${fields.join(', ')}`;
         if (op === 'set') return isStr(c.content) ? null : 'set needs content';
-        if (!isStr(c.find) || !c.find) return 'replace needs find text';
-        if (!isStr(c.with)) return 'replace needs replacement text';
-        return null;
+        return replaceShape(c);
     }
 
     if (!CHAT_OPS.has(op)) return `unknown chat op "${op}"`;
     if (!isInt(c.seq) || c.seq < 0) return `${op} needs a message number`;
     if (op === 'edit') return isStr(c.text) ? null : 'edit needs text';
-    if (op === 'replace') {
-        if (!isStr(c.find) || !c.find) return 'replace needs find text';
-        if (!isStr(c.with)) return 'replace needs replacement text';
-        return null;
-    }
+    if (op === 'replace') return replaceShape(c);
     if (op === 'hide') return typeof c.hidden === 'boolean' ? null : 'hide needs hidden true or false';
     return null;
 }
@@ -567,6 +565,12 @@ function spliceAt(text, span, withText) {
     return text.slice(0, span.start) + w + text.slice(span.end);
 }
 
+/** What a replace placed once answers with: the text with the passage swapped, flagged when it was placed approximately. */
+const placedAt = (live, span, c) => ({ ...(span.approximate ? { approximate: true } : {}), before: live, after: spliceAt(live, span, c.with) });
+
+/** Why a replace was not placed: the passage is not in the text, or is there more than once. */
+const unplaced = (span, what, where, shownBy) => (span.hits === 0 ? `that ${what} is not in the ${where}; quote it as ${shownBy} shows it` : `that ${what} appears ${span.hits} times in the ${where}`);
+
 /** Where `find` sits in `live`: exact, then folded, then an `approximate` word window; two places refuse. */
 function placeQuote(live, find) {
     if (!find) return { hits: 0 };
@@ -678,15 +682,15 @@ export function checkProposal(db, chatId, snapshot, p, self = null, later = null
         const live = String(entry.content || '');
         const liveAnchor = anchorOf(live);
         // where it goes, what it is called, and which fields other than content the set moves
-        const found = { ...res, title: entryTitle(entry), ...(c.op === 'delete' ? {} : { fields: fieldChanges(entry, c.set) }) };
+        const found = { ...res, title: entryTitle(entry), ...(c.op === 'update' ? { fields: fieldChanges(entry, c.set) } : {}) };
         // a later reply's applied change outranks this one, the reviewer already chose the newer text
         if (later?.[selfKeyLore(world, uid)]) {
             return { status: 'superseded', reason: "rewritten since by a later reply's change", before: live, ...found };
         }
         // an outside change stays applicable, flagged `changed`, the diff decides; rewriting this reply's own apply refuses
         let changed = false;
+        const selfMade = liveAnchor !== readAnchor && (self?.[selfKeyLore(world, uid)] || []).includes(liveAnchor);
         if (liveAnchor !== readAnchor) {
-            const selfMade = (self?.[selfKeyLore(world, uid)] || []).includes(liveAnchor);
             if (!selfMade) {
                 changed = true;
             } else if (c.op !== 'delete' && 'content' in (c.set || {})) {
@@ -695,6 +699,17 @@ export function checkProposal(db, chatId, snapshot, p, self = null, later = null
         }
         const note = { ...(changed ? { changed: true } : {}), ...found };
         if (c.op === 'delete') return { status: 'ready', ...note, before: live, after: '' };
+        if (c.op === 'replace') {
+            // replace, as a message's and a field's: placed in the entry as it stands now, so the rest of it is kept
+            const span = findSpan(live, String(c.find));
+            if (span.hits !== 1) {
+                if (span.hits === 0 && selfMade) {
+                    return { status: 'superseded', reason: 'this text was already changed by an applied proposal from this reply', before: live, ...found };
+                }
+                return { status: 'ambiguous', reason: unplaced(span, 'text', 'entry', 'the material'), before: live, ...found };
+            }
+            return { status: 'ready', ...note, ...placedAt(live, span, c) };
+        }
         return {
             status: 'ready',
             ...note,
@@ -758,13 +773,9 @@ function judgeChatAt(db, chatId, snapshot, c, shown, self, later, given) {
                     return { status: 'ambiguous', reason: `that text is in draft ${draft + 1} of the message, not the active draft ${active + 1}; quote the active draft as the excerpt shows it`, before: live, ...res };
                 }
             }
-            return {
-                status: 'ambiguous',
-                reason: span.hits === 0 ? 'that text is not in the message; quote it as the excerpt shows it' : `that text appears ${span.hits} times in the message`,
-                before: live, ...res,
-            };
+            return { status: 'ambiguous', reason: unplaced(span, 'text', 'message', 'the excerpt'), before: live, ...res };
         }
-        return { status: 'ready', ...note, ...(span.approximate ? { approximate: true } : {}), before: live, after: spliceAt(live, span, c.with) };
+        return { status: 'ready', ...note, ...placedAt(live, span, c) };
     }
     if (c.op === 'edit') return { status: 'ready', ...note, before: live, after: String(c.text) };
     if (c.op === 'hide') return { status: 'ready', ...note, before: live, after: live };
@@ -883,7 +894,7 @@ export function checkCardProposal(snapshot, draft, p, self = null, prior = [], l
         if (selfMade) return { status: 'superseded', reason: 'an applied change from this reply already rewrote this field', before: live, target };
         return { status: 'ready', ...note, before: live, after: String(c.content), target };
     }
-    // replace: the find must sit in the CURRENT text exactly once (the chat rule, same folds)
+    // replace: the find must sit in the CURRENT text exactly once (the rule of every engine, same folds)
     const span = findSpan(live, String(c.find));
     if (span.hits !== 1) {
         if (span.hits === 0 && selfMade) {
@@ -897,13 +908,9 @@ export function checkCardProposal(snapshot, draft, p, self = null, prior = [], l
                 return { status: 'ready', ...note, before: live, after: spliceAt(live, at, r.change.with), target, via: r.via };
             }
         }
-        return {
-            status: 'ambiguous',
-            reason: span.hits === 0 ? `that passage is not in the field; quote it as the ${subject} shows it` : `that passage appears ${span.hits} times in the field`,
-            before: live, target,
-        };
+        return { status: 'ambiguous', reason: unplaced(span, 'passage', 'field', `the ${subject}`), before: live, target };
     }
-    return { status: 'ready', ...note, ...(span.approximate ? { approximate: true } : {}), before: live, after: spliceAt(live, span, c.with), target };
+    return { status: 'ready', ...note, ...placedAt(live, span, c), target };
 }
 
 /**
@@ -1192,6 +1199,11 @@ function applyLore(db, p, chatId, verdict) {
     if (c.op === 'delete') {
         deleteWorldEntry(db, world, uid);
         return { world, uid, ...known };
+    }
+    if (c.op === 'replace') {
+        // the judge placed the passage just before this write: the text it computed is the text stored
+        upsertWorldEntry(db, world, uid, { content: verdict.after });
+        return { world, uid, ...known, newAnchor: anchorOf(verdict.after) };
     }
     // upsertWorldEntry MERGES, so naming only what changes leaves every field this path
     // never sees (probability, sticky, cooldown, the recursion flags) exactly as it was.

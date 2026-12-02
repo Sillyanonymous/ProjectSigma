@@ -532,7 +532,7 @@ export function decodeHtmlEntities(s) {
  */
 export function stripHtml(html) {
     if (!html) return '';
-    // only what parses as a tag or a comment: a bare "<" in prose ("I <3 you") is text, and ate up to the next ">"
+    // only what parses as a tag or a comment: a bare "<" in prose ("I <3 you") is text
     return decodeHtmlEntities(html.replace(/<!--[\s\S]*?-->|<\/?[a-zA-Z][^>]*>/g, '')).trim();
 }
 

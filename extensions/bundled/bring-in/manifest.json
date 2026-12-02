@@ -1,0 +1,14 @@
+{
+    "id": "bring-in",
+    "name": "Bring In a Character",
+    "version": "1.0.0",
+    "author": "Project Σ",
+    "description": "Ask a chat's Assistant to bring in another character from your library (\"bring in Mira\", or \"bring in Luna season 2\"). It shows who it found for your words, searched the way your library search is set, and once you confirm, that character's own card text goes into a lorebook for this chat, or for every chat with this character, and the Assistant can fit them to the chat. Settings choose a shorter entry written by the Assistant instead, and one lorebook for all of a chat's guests. Ships off; switch it on to use it.",
+    "requires": { "api": "2.12" },
+    "defaultOff": true,
+    "settings": { "how": "written", "books": "each" },
+    "contributes": ["assistant.block"],
+    "client": "client/index.js",
+    "style": "client/style.css",
+    "server": "server/index.js"
+}

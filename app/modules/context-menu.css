@@ -189,3 +189,17 @@ html.cl-mobile .mobile-sheet .cl-context-menu-item.danger {
 html.cl-mobile .mobile-sheet .cl-context-menu-item.is-current {
     color: var(--accent);
 }
+/* a preview's import, first in its Actions sheet: green and bold, set apart by the line under it; a possible match orange, In Library faint */
+html.cl-mobile .mobile-sheet .cl-context-menu-item.is-primary {
+    color: var(--cl-success);
+    font-weight: 600;
+}
+html.cl-mobile .mobile-sheet .cl-context-menu-item.is-primary i {
+    opacity: 1;
+}
+html.cl-mobile .mobile-sheet .cl-context-menu-item.is-primary.is-warning {
+    color: var(--cl-warning-bright);
+}
+html.cl-mobile .mobile-sheet .cl-context-menu-item.is-primary.is-done {
+    color: var(--text-faint);
+}

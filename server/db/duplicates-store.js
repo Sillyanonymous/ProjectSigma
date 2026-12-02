@@ -398,6 +398,26 @@ export function* matchNamesForHintSteps(db, hits) {
 export function* matchLinkHitsSteps(db, id, hits) {
     const local = pairJudge(db).card(id);
     if (!local) return null;
+    return yield* rankLinkHitsSteps(local, hits);
+}
+
+// the texts of a card the rule scores, which is all a probe carries of it
+const PROBE_CARD_FIELDS = ['name', 'creator', 'description', 'first_mes', 'personality', 'scenario', 'creator_notes'];
+
+/**
+ * A site's search hits against a card that is not in the library (POST /characters/link-match): a file being imported.
+ * @param {{ name: string, creator?: string, description?: string, first_mes?: string, personality?: string, scenario?: string, creator_notes?: string }} card
+ * @param {Array<{ name: string, creator?: string, text?: string, listingName?: string }>} hits
+ * @returns {{ ranked: Array<object>, best: number|null }} matchLinkHitsSteps' answer
+ */
+export function* matchProbeLinkHitsSteps(card, hits) {
+    const fields = {};
+    for (const k of PROBE_CARD_FIELDS) fields[k] = typeof card?.[k] === 'string' ? card[k] : '';
+    return yield* rankLinkHitsSteps(prepareCard(fields), hits);
+}
+
+// one prepared card against the hits: the order the link picker, auto-link and an import's claim all read
+function* rankLinkHitsSteps(local, hits) {
     const ranked = [];
     for (let i = 0; i < hits.length; i++) {
         ranked.push({ index: i, ...linkVerdict(local, hits[i]) });
@@ -405,5 +425,8 @@ export function* matchLinkHitsSteps(db, id, hits) {
     }
     // confident first, the author's own listing before a repost, the name as written before a suffixed one, then the score, then the site's order
     ranked.sort((a, b) => (b.confident - a.confident) || (b.sameAuthor - a.sameAuthor) || (b.literalName - a.literalName) || (b.score - a.score) || (a.index - b.index));
-    return { ranked, best: ranked[0]?.confident ? ranked[0].index : null };
+    // text says whose words a listing holds, never which listing: two that pass on it alone wait for the reader
+    const [top, next] = ranked;
+    const tied = !!top?.confident && !top.sameAuthor && !!next?.confident;
+    return { ranked, best: top?.confident && !tied ? top.index : null };
 }

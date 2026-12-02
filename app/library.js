@@ -71,8 +71,8 @@ async function askServerSwitch() {
     const yes = await showConfirm({
         title: 'Use another server?',
         message: `This page wants to use the server at ${address} for your library, your sign-in and the extension code it runs. Continue only if you trust that server.`,
-        confirmLabel: 'Use this server',
-        cancelLabel: 'Stay here',
+        confirmLabel: 'Use This Server',
+        cancelLabel: 'Stay Here',
         danger: true,
     });
     const here = new URL(window.location.href);
@@ -1079,11 +1079,14 @@ const DEFAULT_SETTINGS = {
     // The reader's description of the assistant (blank = built-in); the quarantine note and capability
     // directives are always appended.
     assistantSystemPrompt: '',
+    // a library character whose voice the assistant speaks in, by id; blank is none
+    assistantPersonalityId: '',
     // How much roleplay the assistant sees, and the ceiling on the assembly; 0 is no ceiling, as in the chat.
     assistantChatTurns: 20,
     assistantMaxContext: 0,
     // the creator studio's panel (creator-studio.js); the connection rides aiProfile.creator
     creatorStudioSystemPrompt: '',
+    creatorStudioPersonalityId: '',
     creatorStudioMaxContext: 0,
     creatorStudioPromptsOpen: false,
     creatorStudioLiveFormatting: 'chat',
@@ -1194,7 +1197,8 @@ const DEFAULT_SETTINGS = {
     providerOrder: null,
     providerDefaults: {},
     infiniteScroll: {},
-    disabledProviders: Object.keys(PROVIDER_MANIFEST).filter(id => PROVIDER_MANIFEST[id].disabledByDefault),
+    // read live: an extension's provider joins the manifest when it registers, so Restore Defaults switches it off too
+    get disabledProviders() { return Object.keys(PROVIDER_MANIFEST).filter(id => PROVIDER_MANIFEST[id].disabledByDefault); },
     datacatFollowedCreators: [],
     providerExcludeTags: {},
     tagAliasRules: [],
@@ -1214,8 +1218,13 @@ const DEFAULT_SETTINGS = {
     backupWindowEnd: 6,
     // the search index tidied in the background while the library sits idle, once its lookups have slowed
     autoTidySearchIndex: true,
-    // the server reads the library file once after it starts, so the first search reads memory, not the disk
-    preloadLibrary: true,
+    // opted into, as an SSD gains little: the server reads the library file once after it starts, so the first search reads memory
+    preloadLibrary: false,
+    // and checks every few minutes that it is still cached, reading it again when the system dropped it
+    keepLibraryWarm: false,
+    keepLibraryWarmMinutes: 10,
+    // the timer's checks rest once the library has had no input for this many hours; 0 never rests
+    keepLibraryWarmIdleHours: 24,
     // an admin hears when an installed extension has a newer version; off, nothing asks a repository unasked
     notifyExtensionUpdates: false,
     // an admin hears when a newer Project Σ is out; off, GitHub is asked only by Check Now
@@ -1464,7 +1473,7 @@ function mountEffortPicker(block, { inheritLabel, rememberAs = '' }) {
  * the profile. Persists under aiProfile.<surface>.
  * @param {Element} host container to render into
  * @param {Object} opts surface (required), onChange(profile|null), onStreamingChange(on), showOverrides, showSelect (false = overrides only), layout ('column' | 'row'), panelHost
- * @returns {Object|null} { refresh, getProfile, getParams, getSettings, setProfile }
+ * @returns {Promise<Object|null>} { refresh, getProfile, getParams, getSettings, setProfile }
  */
 async function mountAiConnectionBlock(host, { surface, onChange = null, onStreamingChange = null, showOverrides = true, showSelect = true, layout = 'column', panelHost = null } = {}) {
     if (!host || !surface) return null;
@@ -1651,7 +1660,7 @@ async function callLLM(messages, opts = {}) {
     if (profile?.id) body.profileId = profile.id;
     if (profile?.model || activeModel) body.model = profile?.model || activeModel;
 
-    debugLog?.(`[${debugTag}] Sending request:`, {
+    debugLog(`[${debugTag}] Sending request:`, {
         profileId: body.profileId || '(first)', model: body.model || '(profile default)',
         profileName: profile?.name, messageCount: clean.length,
     });
@@ -1685,7 +1694,7 @@ async function callLLMStream(messages, opts = {}, onEvent = null) {
     if (params) body.params = params;
 
     const content = await readLlmStream(await openLlmRequest('/llm/chat', 'POST', body, signal), { signal, onEvent });
-    debugLog?.(`[${debugTag}] stream complete:`, { chars: content.length });
+    debugLog(`[${debugTag}] stream complete:`, { chars: content.length });
     return content;
 }
 
@@ -1888,12 +1897,20 @@ async function loadGallerySettings() {
             return;
         }
         console.error('[Settings] Server load failed:', response.status, '- running on defaults this session');
+        // a sign-in or a password change asked for: its overlay is up, nothing saves without it, and the reload after it reads again
+        const signIn = response.status === 401 && response.headers.get('X-CL-Auth') === 'required';
+        if (signIn || (response.status === 403 && (await response.json().catch(() => ({}))).mustChangePassword === true)) {
+            gallerySettings = { ...DEFAULT_SETTINGS };
+            return;
+        }
     } catch (e) {
         console.error('[Settings] Server load failed:', e, '- running on defaults this session');
     }
-    // No fallback store to read: defaults stand until the server answers. Saves stay
-    // key-scoped PATCHes, so a failed load cannot overwrite what is stored server-side.
+    // No fallback store to read: defaults stand until the server answers, and nothing is sent over the stored values meanwhile
     gallerySettings = { ...DEFAULT_SETTINGS };
+    _settingsUnread = true;
+    showToast('Your settings could not be read, so this tab runs on the defaults and saves no change until it can read them; it keeps trying', 'error', 12000, { group: SETTINGS_UNREAD_TOAST });
+    rereadSettingsLater(0);
 }
 
 let _settingsSaveTimer = null;
@@ -1901,27 +1918,72 @@ let _settingsPatchKeys = new Set();
 // The request in flight, so a caller reading back what it just wrote waits for it instead of
 // the pre-write value.
 let _settingsSavePromise = null;
+// a boot read that failed: the tab holds the defaults, which a save would write over the stored values
+let _settingsUnread = false;
+let _settingsRereadTimer = null;
+const SETTINGS_REREAD_MS = [2000, 5000, 15000, 30000];
+const SETTINGS_UNREAD_TOAST = 'settings-unread';
+const SETTINGS_HELD_TOAST = 'settings-held';
+// a gateway with no server behind it, and the server's own answer while it updates
+const SETTINGS_AWAY_STATUS = new Set([502, 503, 504]);
+const SETTINGS_AWAY_TOAST = 'settings-away';
+// sends in a row the server was away for; they pace the next try
+let _settingsAwayTries = 0;
+
+/** Whether the boot read failed and no read has landed since: nothing is saved meanwhile. */
+function settingsUnread() {
+    return _settingsUnread;
+}
+
+// a save refused while unread: the warning saying why pulses while up (one toast, never cut short), else this says it alone
+function saySettingsNotSaved() {
+    if (toastGroups.has(SETTINGS_UNREAD_TOAST)) showToast('', 'error', 12000, { group: SETTINGS_UNREAD_TOAST });
+    else showToast('Settings not saved: they could not be read from the server yet', 'warning', 6000, { group: SETTINGS_HELD_TOAST });
+}
+
+// the full re-read the feed's resync runs; its first success ends the unread state
+function rereadSettingsLater(attempt) {
+    clearTimeout(_settingsRereadTimer);
+    _settingsRereadTimer = setTimeout(async () => {
+        _settingsRereadTimer = null;
+        await patchSettingsFromFeed(null);
+        if (_settingsUnread) rereadSettingsLater(attempt + 1);
+    }, SETTINGS_REREAD_MS[Math.min(attempt, SETTINGS_REREAD_MS.length - 1)]);
+}
 
 // every save names its keys: a PATCH of those alone never sends a key another tab wrote back over it
 function saveGallerySettings(changedKeys) {
     for (const k of changedKeys) _settingsPatchKeys.add(k);
+    armSettingsSave(500);
+}
 
+// quiet: a kept save's own next try, which says nothing when the server is still away
+function armSettingsSave(ms, quiet = false) {
     clearTimeout(_settingsSaveTimer);
     _settingsSaveTimer = setTimeout(() => {
         // a fired timer is no pending save: a later flush that still saw its id sent an empty PATCH
         _settingsSaveTimer = null;
         const keys = _settingsPatchKeys;
         _settingsPatchKeys = new Set();
-        if (keys.size) sendSettingsNow(keys);
-    }, 500);
+        if (keys.size) sendSettingsNow(keys, { quiet });
+    }, ms);
 }
 
 // only the send that set the in-flight promise clears it, so a flush waits on every save still out
-function sendSettingsNow(keys) {
+function sendSettingsNow(keys, { keepalive = false, quiet = false } = {}) {
+    if (_settingsUnread) {
+        if (!keepalive) saySettingsNotSaved();
+        return Promise.resolve(false);
+    }
     const body = Object.fromEntries([...keys].map(k => [k, gallerySettings[k]]));
-    const sent = apiRequest('/settings', 'PATCH', body)
-        .then(r => r.ok || settingsSaveFailed(keys, `server returned ${r.status}`).then(() => false))
-        .catch(e => settingsSaveFailed(keys, e?.message || String(e)).then(() => false));
+    // a keepalive request outlives the page but is refused past 64 KB (bytes, not characters), so a big value goes plain
+    const small = keepalive && new TextEncoder().encode(JSON.stringify(body)).length < 60000;
+    const sent = apiRequest('/settings', 'PATCH', body, small ? { keepalive: true } : {})
+        .then(r => {
+            if (!r.ok && SETTINGS_AWAY_STATUS.has(r.status)) return settingsSaveWaits(keys, `server returned ${r.status}`, quiet);
+            settingsAwayOver();
+            return r.ok || settingsSaveFailed(keys, `server returned ${r.status}`).then(() => false);
+        }, e => settingsSaveWaits(keys, e?.message || String(e), quiet));
     const before = _settingsSavePromise;
     const p = before ? Promise.all([before, sent]).then(([, took]) => took) : sent;
     _settingsSavePromise = p;
@@ -1930,7 +1992,27 @@ function sendSettingsNow(keys) {
 }
 
 /**
- * A save that did not land is said out loud and undone on screen: its keys go back to what the
+ * A save the server was away for is kept: its keys wait with any newer change and are sent again
+ * until one lands.
+ */
+function settingsSaveWaits(keys, why, quiet) {
+    console.warn('[Settings] Server away, the save is kept:', why);
+    for (const k of keys) _settingsPatchKeys.add(k);
+    // said for a change or a flush the reader made, never for the tries in between
+    if (!quiet) showToast('The server is not answering. Your change is kept and saved as soon as it is back.', 'warning', 8000, { group: SETTINGS_AWAY_TOAST });
+    armSettingsSave(SETTINGS_REREAD_MS[Math.min(_settingsAwayTries++, SETTINGS_REREAD_MS.length - 1)], true);
+    return false;
+}
+
+// the server answered a save, taken or refused: nothing waits for it any more
+function settingsAwayOver() {
+    if (!_settingsAwayTries) return;
+    _settingsAwayTries = 0;
+    dismissToastGroup(SETTINGS_AWAY_TOAST);
+}
+
+/**
+ * A save the server refused is said out loud and undone on screen: its keys go back to what the
  * server holds.
  */
 async function settingsSaveFailed(keys, why) {
@@ -1956,17 +2038,22 @@ function adoptStoredSettings(keys, stored) {
  * Send any pending settings write now: for a caller asking the server to recompute from what it
  * just changed.
  */
-function flushSettings() {
+function flushSettings(options) {
     if (_settingsSaveTimer) {
         clearTimeout(_settingsSaveTimer);
         _settingsSaveTimer = null;
         const keys = _settingsPatchKeys;
         _settingsPatchKeys = new Set();
-        if (keys.size) sendSettingsNow(keys);
+        if (keys.size) sendSettingsNow(keys, options);
     }
+    if (_settingsUnread) return Promise.resolve(false);
     // resolves whether the server took the last save (true when nothing was waiting)
     return _settingsSavePromise || Promise.resolve(true);
 }
+
+// a change still in its debounce when the page closes or hides is sent at once, kept alive past an unload
+window.addEventListener('pagehide', () => flushSettings({ keepalive: true }));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSettings({ keepalive: true }); });
 
 function getSetting(key) {
     return gallerySettings[key];
@@ -2763,7 +2850,8 @@ function wireDragReorder(list, { item, handle, key = 'id', onReorder = null }) {
     list.addEventListener('drop', (e) => {
         e.preventDefault();
         const target = e.target.closest(item);
-        if (!target || !dragItem || target === dragItem) return;
+        // a row the list was redrawn without (a read landing mid-drag) moves nothing, or the list would hold it twice
+        if (!target || !dragItem || target === dragItem || !list.contains(dragItem)) { clearOver(); return; }
         target.classList.remove('drag-over', 'drag-after');
         // going down, the row lands after the one it is dropped on; going up, before it
         const all = items();
@@ -2797,7 +2885,7 @@ function wireDragReorder(list, { item, handle, key = 'id', onReorder = null }) {
     list.addEventListener('touchend', () => {
         if (!touchItem) return;
         const over = list.querySelector(`${item}.drag-over`);
-        const moved = !!over && over !== touchItem;
+        const moved = !!over && over !== touchItem && list.contains(touchItem);
         const all = items();
         if (moved) list.insertBefore(touchItem, all.indexOf(touchItem) < all.indexOf(over) ? over.nextSibling : over);
         endTouch();
@@ -3727,6 +3815,8 @@ function patchWorldsFromFeed(records) {
  * value, being the newer write.
  */
 async function patchSettingsFromFeed(records) {
+    // the server is back: a save it was away for goes ahead of this read
+    if (_settingsAwayTries) flushSettings({ quiet: true });
     await (_settingsSavePromise || Promise.resolve());
     let stored;
     try {
@@ -3734,6 +3824,20 @@ async function patchSettingsFromFeed(records) {
         if (!resp.ok) return;
         stored = await resp.json();
     } catch { return; }
+    const recovered = _settingsUnread;
+    if (recovered) {
+        // the first read to land after a failed boot read: every stored value replaces the session's defaults, and saves resume
+        _settingsUnread = false;
+        clearTimeout(_settingsRereadTimer);
+        _settingsRereadTimer = null;
+        clearTimeout(_settingsSaveTimer);
+        _settingsSaveTimer = null;
+        _settingsPatchKeys = new Set();
+        records = null;
+        dismissToastGroup(SETTINGS_UNREAD_TOAST);
+        dismissToastGroup(SETTINGS_HELD_TOAST);
+        showToast('Your settings were read, and this tab now uses them; changes made while they could not be read were not kept', 'success', 7000);
+    }
     const pending = _settingsPatchKeys;
     const wholesale = !records || records.some(r => r.all);
     const keys = wholesale
@@ -3742,6 +3846,8 @@ async function patchSettingsFromFeed(records) {
     adoptStoredSettings([...keys].filter(k => !pending.has(k)), stored);
     applySettingsToPage(keys);
     if (keys.has('activePersonaId')) syncActivePersonaName({ source: 'feed' });
+    // an open Settings dialog was drawn from the defaults, and its Save would send them
+    if (recovered) document.dispatchEvent(new CustomEvent('cl-settings-read'));
 }
 
 // The localization cache maps a character's remote media to its local copies.
@@ -4373,13 +4479,15 @@ function showToast(message, type = 'info', duration = 3000, { group, item, many 
     const hide = () => {
         forget();
         toast.classList.add('hiding');
-        toast.addEventListener('animationend', leave);
+        // the icon's pulse bubbles an animationend of its own, which would cut the fade short
+        toast.addEventListener('animationend', (e) => { if (e.target === toast) leave(); });
     };
     let timer = setTimeout(hide, duration);
     if (key) {
         const items = [item];
         toastGroups.set(key, {
             toast,
+            hide,
             fold(next, ms) {
                 items.push(next);
                 if (typeof many === 'function') msg.textContent = many(items);
@@ -4404,6 +4512,14 @@ function showToast(message, type = 'info', duration = 3000, { group, item, many 
         const live = [...container.querySelectorAll('.toast:not(.hiding):not(.evicting)')];
         for (const old of live.slice(0, Math.max(0, live.length - TOAST_MAX_MOBILE))) toastEvictors.get(old)?.();
     }
+}
+
+// a group's live toast leaves early when what it said stops being true: a phone's collapses in place, a desktop's fades out
+function dismissToastGroup(group) {
+    const live = toastGroups.get(String(group));
+    if (!live) return;
+    if (isMobileMode()) toastEvictors.get(live.toast)?.();
+    else live.hide();
 }
 
 // showConfirm's typed blocks to HTML: the component owns all markup and escapes every field;
@@ -6145,7 +6261,7 @@ function renderGrid(chars) {
                 icon: 'fa-solid fa-ghost',
                 title: 'No characters match',
                 hint: 'Try clearing your filters or adjusting the search. Tag and creator filters may be too narrow.',
-                actionLabel: 'Clear filters',
+                actionLabel: 'Clear Filters',
                 actionIcon: 'fa-solid fa-xmark',
                 onAction: () => {
                     const searchInput = document.getElementById('searchInput');
@@ -8204,8 +8320,10 @@ function populateInfoTab(char) {
     const charName = char.name || char.data?.name || 'Unknown';
     const listingName = getListingNameFromExtensions(char);
     const providerResult = window.ProviderRegistry?.getCharacterProvider(char) || null;
+    // the providers land after the grid: a tab drawn before them is drawn again once they are known, as the link chip is
+    if (!window.ProviderRegistry) whenProvidersReady().then(() => { if (activeChar?.id === char.id) populateInfoTab(activeChar); });
     const isFavorite = isCharacterFavorite(char);
-    
+
     const tokenEstimate = estimateTokens(char);
     
     const { embeddedUrls: sidebarEmbeddedUrls, lorebookUrls: sidebarLorebookUrls } = findCharacterMediaUrls(char, { split: true });
@@ -10356,112 +10474,29 @@ function initSectionExpandButtons() {
         e.stopPropagation();
         removeAuxLorebookFromCharacter(x.dataset.auxRemove);
     });
-
-    // Link-lorebook picker modal: static modal, listeners attach once (this init runs once at boot).
-    const linkLbModal = document.getElementById('linkLorebookModal');
-    if (linkLbModal) {
-        document.getElementById('linkLorebookCloseBtn')?.addEventListener('click', closeLinkLorebookPicker);
-        linkLbModal.addEventListener('click', (e) => { if (e.target === linkLbModal) closeLinkLorebookPicker(); });
-        document.getElementById('linkLorebookSearch')?.addEventListener('input', renderLinkLorebookList);
-        document.getElementById('linkLorebookList')?.addEventListener('click', (e) => {
-            if (e.target.closest('[data-shelf-retry]')) { void retryLinkLorebookShelf(); return; }
-            const row = e.target.closest('[data-world]');
-            if (!row) return;
-            if (_linkLorebookMode === 'insert') { closeLinkLorebookPicker(); void insertWorldIntoEmbeddedLorebook(row.dataset.world); }
-            else addAuxLorebookToCharacter(row.dataset.world);
-        });
-        window.registerOverlay?.({
-            id: 'linkLorebookModal',
-            tier: 4,
-            close: () => closeLinkLorebookPicker(),
-            visible: (el) => el.classList.contains('visible'),
-        });
-    }
 }
 
-// Near-copy of the chat-lore picker (openChatLorePicker); a third world-picker would justify one
-// shared helper.
-let _linkLorebookWorlds = [];
-let _linkLorebookLinkedBooks = [];
-
-// One picker, two jobs: 'link' binds a library book, 'insert' copies its entries into the
-// embedded editor; set per open.
-let _linkLorebookMode = 'link';
-
 /**
- * Opens the picker to link a lorebook to the active character: an immediate write, outside the
- * field-edit save (like the pill X).
+ * One library lorebook, asked of the palette's picker: 'link' binds it at once, 'insert' copies its entries into the embedded editor.
  */
 async function openLinkLorebookPicker({ mode = 'link' } = {}) {
     if (!activeChar) return;
     const gen = _modalOpenGen;
-    _linkLorebookMode = mode;
-    const linked = await getCharLinkedLorebooks(activeChar.id);
-    // the checkmarks are the server's list: one that could not be read opens no picker
+    const insert = mode === 'insert';
+    // linked-ness is the link job's state, and the server's: a list that could not be read opens no picker
+    const linked = insert ? [] : await getCharLinkedLorebooks(activeChar.id);
     if (!linked) { showToast('The character\'s lorebooks could not be read', 'error'); return; }
-    _linkLorebookLinkedBooks = linked;
-    _linkLorebookWorlds = await listWorldInfoFiles();
-    // Modal swapped or closed during the fetches: do not open a picker whose
-    // checkmarks belong to the previous character.
+    // the details swapped or closed meanwhile: no pick for the previous character
     if (gen !== _modalOpenGen) return;
-    renderLinkLorebookPicker();
-    document.getElementById('linkLorebookModal')?.classList.add('visible');
-    setTimeout(() => document.getElementById('linkLorebookSearch')?.focus(), 60);
-}
-
-// the shelf the picker could not read, read again on the reader's word
-async function retryLinkLorebookShelf() {
-    const gen = _modalOpenGen;
-    _linkLorebookWorlds = await listWorldInfoFiles();
-    if (gen !== _modalOpenGen) return;
-    renderLinkLorebookList();
-}
-
-function closeLinkLorebookPicker() {
-    document.getElementById('linkLorebookModal')?.classList.remove('visible');
-}
-
-function renderLinkLorebookPicker() {
-    const who = escapeHtml(getCharacterName(activeChar) || 'this character');
-    const insert = _linkLorebookMode === 'insert';
-    const title = document.querySelector('#linkLorebookModal .cl-modal-header h3');
-    if (title) title.innerHTML = `<i class="fa-solid fa-book-atlas cl-modal-header-icon"></i> ${insert ? 'Insert Lorebook' : 'Link Lorebook'}`;
-    const sub = document.getElementById('linkLorebookSubhead');
-    if (sub) {
-        sub.innerHTML = insert
-            ? `Copy a lorebook's entries into ${who}'s embedded book. The library book stays as it is.`
-            : `Link a lorebook to ${who}. Already-linked books are checked.`;
-    }
-    const searchEl = document.getElementById('linkLorebookSearch');
-    if (searchEl) searchEl.value = '';
-    renderLinkLorebookList();
-}
-
-function renderLinkLorebookList() {
-    const listEl = document.getElementById('linkLorebookList');
-    if (!listEl) return;
-    // a shelf that could not be read says so, never "no lorebooks"
-    if (_linkLorebookWorlds === null) {
-        listEl.innerHTML = `<div class="lorebook-link-empty">Could not load your lorebooks.<br><button type="button" class="cl-btn cl-btn-secondary cl-btn-sm u-mt-sm" data-shelf-retry><i class="fa-solid fa-rotate-right"></i> Retry</button></div>`;
-        return;
-    }
-    const q = (document.getElementById('linkLorebookSearch')?.value || '').trim().toLowerCase();
-    // Match + show by file_id (filename): thats what cards reference in extensions.world, not the internal JSON name.
-    const worlds = _linkLorebookWorlds.filter(w => !q || w.file_id.toLowerCase().includes(q));
-    if (!worlds.length) {
-        listEl.innerHTML = `<div class="lorebook-link-empty">${_linkLorebookWorlds.length ? 'No matches.' : 'No lorebooks found. Create one in the Lorebook Manager first.'}</div>`;
-        return;
-    }
-    listEl.innerHTML = worlds.map(w => {
-        // linked-ness is the link job's state; an insert copies entries and does not care
-        const isCurrent = _linkLorebookMode === 'link' && _linkLorebookLinkedBooks.includes(w.file_id);
-        return `
-            <button class="lorebook-link-row${isCurrent ? ' current' : ''}" data-world="${escapeHtml(w.file_id)}">
-                <i class="fa-solid fa-book"></i>
-                <span class="lorebook-link-row-name">${escapeHtml(w.file_id)}</span>
-                ${isCurrent ? '<i class="fa-solid fa-check lorebook-link-row-check"></i>' : ''}
-            </button>`;
-    }).join('');
+    const book = await window.pickFromPalette({
+        kind: 'lorebook',
+        title: insert ? 'Insert a lorebook' : 'Link a lorebook',
+        mark: (w) => (linked.includes(w.name) ? 'Linked' : ''),
+    });
+    if (!book?.name || gen !== _modalOpenGen) return;
+    if (insert) void insertWorldIntoEmbeddedLorebook(book.name);
+    else if (linked.includes(book.name)) showToast(`"${book.name}" is already linked.`, 'info');
+    else void addAuxLorebookToCharacter(book.name);
 }
 
 let _auxRowRunId = 0;
@@ -10502,7 +10537,6 @@ async function addAuxLorebookToCharacter(fileId) {
     const charId = activeChar.id;
     const ok = await applyCharWorlds(charId, { add: [fileId] });
     if (!ok) { showToast('Failed to link lorebook', 'error'); return; }
-    closeLinkLorebookPicker();
     populateAuxLorebooksRow();
     populateLinkedLorebookBox(activeChar);
     showToast(`Linked "${fileId}".`, 'success', 5000);
@@ -12439,7 +12473,7 @@ function refreshNotificationsUI() {
     const anyVisible = statuses.some(s => s.visible);
     const warning = statuses.find(s => s.visible && s.level === 'warning');
     const activity = statuses.find(s => s.visible && s.level === 'activity');
-    // something to read, nothing running or wrong: the bell looks as at rest, the phone's More shows a dot
+    // something to read, nothing running or wrong: an accent dot on the bell, as on the phone's More
     const notice = statuses.find(s => s.visible && s.level === 'notice');
     // Other chrome (the phone's More button and its sheet row) reads the level from here
     // rather than re-deriving it from the sections.
@@ -12459,6 +12493,7 @@ function refreshNotificationsUI() {
     const badge = btn.querySelector('.warning-badge');
     btn.classList.toggle('has-issues', !!warning);
     btn.classList.toggle('notif-activity', !warning && !!activity);
+    btn.classList.toggle('notif-notice', !warning && !activity && !!notice);
     if (warning) {
         if (icon) icon.className = warning.icon || 'fa-solid fa-triangle-exclamation';
         if (badge) {
@@ -13040,7 +13075,7 @@ function setupEventListeners() {
         };
     }
 
-    // Insert from library: the link picker in its insert job
+    // Insert from library: the lorebook picker in its insert job
     const insertLorebookBtn = document.getElementById('insertLorebookBtn');
     if (insertLorebookBtn) {
         insertLorebookBtn.onclick = (e) => {
@@ -13871,8 +13906,7 @@ function notifyWorldsChanged(worldName = null, source = '') {
 async function getRenderedWorldCached(worldName) {
     const cached = _linkedWorldRenderCache.get(worldName);
     if (cached) return cached;
-    let data = null;
-    try { data = await getWorldInfoData(worldName); } catch (_) { /* missing or unreadable */ }
+    const data = await getWorldInfoData(worldName);
     const entries = data?.entries ? Object.values(data.entries).filter(e => e && typeof e === 'object') : [];
     const out = { count: entries.length, html: entries.length ? renderLorebookEntriesHtml(entries) : '' };
     _linkedWorldRenderCache.set(worldName, out);
@@ -13899,8 +13933,8 @@ async function populateLinkedLorebookBox(char) {
     const gen = _modalOpenGen;
     const run = ++_linkedBoxRunId;
     const stale = () => gen !== _modalOpenGen || run !== _linkedBoxRunId;
-    let auxBooks = [];
-    try { auxBooks = await getCharLinkedLorebooks(char?.id) || []; } catch (_) { /* shown without aux */ }
+    // an unread list shows the box without its other books
+    let auxBooks = await getCharLinkedLorebooks(char?.id) || [];
     if (stale()) return;
     // The head renders as the main content; the rest of the list renders once each.
     auxBooks = auxBooks.filter(b => b && b !== worldName);
@@ -15845,6 +15879,7 @@ startImportBtn?.addEventListener('click', async () => {
     isImporting = true;
     resetImportAbortState();
     importAbortState.controller = new AbortController();
+    const hostStrikes = new Map();
     
     setRunVerb(startImportBtn, 'running');
     if (importSourceMode === 'url') {
@@ -16045,7 +16080,7 @@ startImportBtn?.addEventListener('click', async () => {
                 successCount++;
                 if (item.provider) batchImportedIds.add(`${item.provider.id}:${String(item.identifier).toLowerCase()}`);
                 updateStats();
-                updateLogEntry(logEntry, `${displayName} imported successfully`, 'success');
+                updateLogEntry(logEntry, `${displayName} imported`, 'success');
             }
             wasCancelled = true;
             break;
@@ -16068,7 +16103,7 @@ startImportBtn?.addEventListener('click', async () => {
             // a card file's own gallery files are media this import added, beside any it downloads
             mediaDownloadCount += result.mediaCount || 0;
             updateStats();
-            updateLogEntry(logEntry, `${displayName} imported successfully${fromCard}${unchecked ? ' (not checked for duplicates)' : ''}`, 'success');
+            updateLogEntry(logEntry, `${displayName} imported${fromCard}${unchecked ? ' (not checked for duplicates)' : ''}`, 'success');
             
             let galleryProvider = null;
             let galleryLinkInfo = null;
@@ -16124,6 +16159,7 @@ startImportBtn?.addEventListener('click', async () => {
                     phases: importPhases,
                     signal: importAbortState.controller.signal,
                     shouldAbort: shouldStop,
+                    hostStrikes,
                     onPhaseStart: (phase, ctx) => {
                         if (importMediaProgress) {
                             importMediaProgress.classList.remove('hidden');
@@ -16461,6 +16497,7 @@ on('importSummaryDownloadAllBtn', 'click', async () => {
     importSummaryDownloadState.abort = false;
     importSummaryDownloadState.controller?.abort();
     importSummaryDownloadState.controller = new AbortController();
+    const hostStrikes = new Map();
     
     let totalGallerySuccess = 0;
     let totalMediaSuccess = 0;
@@ -16494,6 +16531,7 @@ on('importSummaryDownloadAllBtn', 'click', async () => {
             phases,
             signal: importSummaryDownloadState.controller.signal,
             shouldAbort: () => importSummaryDownloadState.abort,
+            hostStrikes,
             onProgress: (phase, current, total) => {
                 const phaseLabel = { embedded: 'Embedded media', providerGallery: `${charInfo.provider?.name || 'Provider'} gallery`, extGallery: 'External galleries' }[phase] || phase;
                 setProgress(`${phaseLabel}: ${charInfo.name || 'files'}`, current, total);
@@ -16567,7 +16605,8 @@ function ensureLinkNamespaces() {
 // Link rows whose provider isnt registered now: the data is intact and diverts server-side, so
 // they get the greyed indicator, never vanish.
 function getOrphanedLinkNamespaces(char) {
-    if (!_linkNamespaces) return [];
+    // providers not known yet orphan nothing
+    if (!_linkNamespaces || !window.ProviderRegistry) return [];
     const ext = char?.data?.extensions;
     if (!ext) return [];
     return _linkNamespaces.filter(ns => ext[ns] != null && !isNamespaceServed(ns));
@@ -16596,6 +16635,11 @@ function updateProviderLinkIndicator(char) {
     indicator.style.pointerEvents = '';
 
     const result = window.ProviderRegistry?.getCharacterProvider(char) || null;
+    // the providers land after the grid: a card opened before them waits inert, and is painted again once they are known
+    if (!window.ProviderRegistry) {
+        indicator.style.pointerEvents = 'none';
+        whenProvidersReady().then(() => { if (activeChar?.id === char?.id) updateProviderLinkIndicator(char); });
+    }
     const textSpan = indicator.querySelector('.provider-link-text');
     const locked = isUpdateLocked(char);
     delete indicator.dataset.orphanNs;
@@ -16624,7 +16668,7 @@ function updateProviderLinkIndicator(char) {
                 textSpan.innerHTML = `<i class="provider-link-icon fa-solid fa-plug-circle-xmark"></i><span class="provider-link-name">${escapeHtml(label)}</span>`;
             }
         } else {
-            indicator.title = 'Click to link to a provider';
+            indicator.title = window.ProviderRegistry ? 'Click to link to a provider' : '';
             if (textSpan) {
                 textSpan.innerHTML = '<span class="provider-link-name">Link</span>';
             }
@@ -16924,7 +16968,7 @@ async function searchProvidersForLink(name, creator) {
                     <img class="provider-link-search-result-avatar" src="${avatarUrl}" alt="" onerror="this.src='${AVATAR_FALLBACK_SVG}'">
                     <div class="provider-link-search-result-info">
                         <div class="provider-link-search-result-name">${escapeHtml(result.name || result.fullPath.split('/').pop())}</div>
-                        <div class="provider-link-search-result-creator">by ${escapeHtml(creator)} · ${escapeHtml(result.providerName)}</div>
+                        <div class="provider-link-search-result-creator">${creator ? `by ${escapeHtml(creator)} · ` : ''}${escapeHtml(result.providerName)}</div>
                         <div class="provider-link-search-result-stats">${statsHtml}</div>
                     </div>
                     <button class="cl-btn cl-btn-primary cl-btn-sm provider-link-search-result-btn">
@@ -17617,30 +17661,49 @@ async function runBulkAutoLinkScan() {
 // the server ranks at most this many hits a request (PROBE_MAX_KEYS); any past it follow in the sites order
 const LINK_HITS_MAX = 500;
 
-// a bulk-link result's creator: its own field, else the path's first segment (a bare-id path has none)
+// a bulk-link result's creator: its own field when it carries one, else the first part of a creator/slug path (an id is no creator)
 function linkHitCreator(result) {
-    return String(result.creator || (result.fullPath || '').split('/')[0]);
+    if ('creator' in result) return String(result.creator || '');
+    const path = String(result.fullPath || '');
+    return path.includes('/') ? path.split('/')[0] : '';
+}
+
+// one ranking: the hits as the rule reads them, sent by the caller's request, the answer laid back over them
+async function linkRanking(hits, send) {
+    const asked = hits.slice(0, LINK_HITS_MAX);
+    const answer = await readAnswer(await send(asked.map(r => ({
+        name: String(r.name || ''),
+        creator: linkHitCreator(r),
+        text: String(r.description || r.tagline || ''),
+        ...(r.listingName ? { listingName: String(r.listingName) } : {}),
+    }))));
+    const ordered = [...answer.ranked.map(r => asked[r.index]), ...hits.slice(asked.length)];
+    return { ordered, best: answer.best === null ? null : asked[answer.best], verdicts: answer.ranked };
 }
 
 /**
  * Provider search hits ranked against one library card by the server's duplicate rule.
  * @param {string} charId
  * @param {Object[]} hits searchForBulkLink results
- * @returns {Promise<{ ordered: Object[], best: Object|null }>} the hits best first; best is the one to link unasked
+ * @returns {Promise<{ ordered: Object[], best: Object|null, verdicts: Object[] }>} the hits best first; best is the one to link unasked; verdicts: the server's word on each ranked hit, in that order
  * @throws {Error} the server's refusal in its words; a caller shows the hits unranked, never confident
  */
 async function rankLinkHits(charId, hits) {
-    const asked = hits.slice(0, LINK_HITS_MAX);
-    const answer = await readAnswer(await apiRequest(`/characters/${encodeURIComponent(charId)}/link-match`, 'POST', {
-        hits: asked.map(r => ({
-            name: String(r.name || ''),
-            creator: linkHitCreator(r),
-            text: String(r.description || r.tagline || ''),
-            ...(r.listingName ? { listingName: String(r.listingName) } : {}),
-        })),
-    }));
-    const ordered = [...answer.ranked.map(r => asked[r.index]), ...hits.slice(asked.length)];
-    return { ordered, best: answer.best === null ? null : asked[answer.best] };
+    return linkRanking(hits, (asked) => apiRequest(`/characters/${encodeURIComponent(charId)}/link-match`, 'POST', { hits: asked }));
+}
+
+/**
+ * The same ranking for a card that is not in the library yet: a file being imported.
+ * @param {Object} cardData the card, { data }
+ * @param {Object[]} hits searchForBulkLink results
+ * @returns {Promise<{ ordered: Object[], best: Object|null, verdicts: Object[] }>} rankLinkHits' answer
+ * @throws {Error} the server's refusal in its words
+ */
+async function rankLinkHitsForCard(cardData, hits) {
+    const data = cardData?.data || {};
+    // the texts the rule scores, and nothing else of the card
+    const card = Object.fromEntries(['name', 'creator', 'description', 'first_mes', 'personality', 'scenario', 'creator_notes'].map(k => [k, String(data[k] || '')]));
+    return linkRanking(hits, (asked) => apiRequest('/characters/link-match', 'POST', { card, hits: asked }));
 }
 
 // a scan's unranked characters in one line, as summarizeCardRefusals folds a batch's refusals
@@ -18112,6 +18175,8 @@ document.getElementById('lorebooksBtn')?.addEventListener('click', () => runShel
 // The command palette: its key from the keymap, and the menu's first item
 const toggleCommandPalette = () => window.ModuleLoader?.get('command-palette')?.toggle?.();
 document.getElementById('commandPaletteMenuBtn')?.addEventListener('click', toggleCommandPalette);
+// the palette's own pickers for another screen: the pick, null when the reader left it
+window.pickFromPalette = async (spec) => (await window.ModuleLoader?.ensureLoaded?.('command-palette'))?.pick?.(spec) ?? null;
 // the key under Esc by default, never while typing in a field
 document.addEventListener('keydown', (e) => {
     if (e.repeat || !window.Keymap?.is(e, 'palette.toggle')) return;
@@ -18404,14 +18469,28 @@ function mediaNameFromUrl(url) {
     }
 }
 
+// A host that kept this many files running waiting with no answer gets the short wait per file, until one of its files answers.
+const MEDIA_HOST_STRIKES = 3;
+const MEDIA_HOST_SHORT_WAIT_MS = 3000;
+
+// null for a url that names no host, which is then never counted
+function mediaHostOf(url) {
+    try {
+        return new URL(url).host.toLowerCase() || null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Download embedded media for a character (core function used by both localize button and import summary)
  * @param {string[]} mediaUrls - Array of URLs to download
- * @param {Object} options - callbacks for progress/logging; options.charId is required
+ * @param {Object} options - callbacks for progress/logging; options.charId is required; options.hostStrikes (Map) carries the silent hosts across calls of one run
  * @returns {Promise<{success: number, skipped: number, errors: number}>}
  */
 async function downloadEmbeddedMediaForCharacter(mediaUrls, options = {}) {
     const { onProgress, onLog, onLogUpdate, shouldAbort, abortSignal, charId, downloadFnMap } = options;
+    const hostStrikes = options.hostStrikes || new Map();
 
     let successCount = 0;
     let errorCount = 0;
@@ -18428,11 +18507,17 @@ async function downloadEmbeddedMediaForCharacter(mediaUrls, options = {}) {
     // Pre-skip through the same map the display uses: legacy imported rows carry no
     // url_hash, but their filename-encoded identity resolves here, so re-runs dont refetch.
     const urlMap = await buildMediaLocalizationMap(charId, true);
+    const stopped = () => ({ success: successCount, skipped: skippedCount, errors: errorCount, filenameSkipped: 0, aborted: true });
+    // what a file's outcome says of its host: silence counts toward the short wait, any answer ends it
+    const hostAnswered = (host, silent) => {
+        if (!silent) { hostStrikes.delete(host); return; }
+        const strikes = (hostStrikes.get(host) || 0) + 1;
+        hostStrikes.set(host, strikes);
+        if (strikes === MEDIA_HOST_STRIKES) onLog?.(`${host} is not answering: its other files get ${MEDIA_HOST_SHORT_WAIT_MS / 1000} seconds each until one answers`, 'info');
+    };
 
     for (let i = 0; i < mediaUrls.length; i++) {
-        if ((shouldAbort && shouldAbort()) || abortSignal?.aborted) {
-            return { success: successCount, skipped: skippedCount, errors: errorCount, filenameSkipped: 0, aborted: true };
-        }
+        if ((shouldAbort && shouldAbort()) || abortSignal?.aborted) return stopped();
         const url = mediaUrls[i];
         onProgress?.(i + 1, mediaUrls.length);
         if (lookupLocalizedMedia(urlMap, url)) {
@@ -18444,6 +18529,9 @@ async function downloadEmbeddedMediaForCharacter(mediaUrls, options = {}) {
             // Some hosts cant be fetched server-side (i.pximg.net is Referer-gated): the extractor's downloadFn
             // fetches, posted raw with sourceUrl so dedup matches.
             const downloadFn = downloadFnMap?.get?.(url);
+            // the host the server asks; null when the file comes through the extractor's own fetch
+            let host = null;
+            let waited = false;
             let resp;
             if (typeof downloadFn === 'function') {
                 const got = await downloadFn(abortSignal);
@@ -18460,18 +18548,29 @@ async function downloadEmbeddedMediaForCharacter(mediaUrls, options = {}) {
             } else {
                 // Server-side fetch: no CORS, no proxy chain; dedup is the url_hash
                 // constraint, so a re-run skips everything it already has for free.
-                resp = await apiRequest(`/characters/${encodeURIComponent(charId)}/media/from-url`, 'POST', { url });
+                host = mediaHostOf(url);
+                const body = (hostStrikes.get(host) || 0) >= MEDIA_HOST_STRIKES ? { url, answerMs: MEDIA_HOST_SHORT_WAIT_MS } : { url };
+                const asked = Date.now();
+                resp = await apiRequest(`/characters/${encodeURIComponent(charId)}/media/from-url`, 'POST', body, { signal: abortSignal });
+                waited = Date.now() - asked >= MEDIA_HOST_SHORT_WAIT_MS;
             }
             if (resp.ok) {
                 const item = await resp.json();
+                // a url the server already held was never asked of its host
+                if (host !== null && !(item.skipped && item.reason === 'url')) hostAnswered(host, false);
                 if (item.skipped) skippedCount++;
                 else { successCount++; onLog?.(`Downloaded: ${item.displayName}`, 'success'); }
             } else {
                 const err = await resp.json().catch(() => ({}));
                 errorCount++;
                 onLog?.(`Failed: ${url} (${err.error || resp.status})`, 'error');
+                // only a wait earns the short one: no answer that came at once counts for nothing either way
+                if (host !== null && err.kind !== 'no-answer') hostAnswered(host, false);
+                else if (host !== null && waited) hostAnswered(host, true);
             }
         } catch (e) {
+            // a cancel takes the file in flight with it, and that file is no failure
+            if (abortSignal?.aborted) return stopped();
             errorCount++;
             onLog?.(`Failed: ${url} (${e.message})`, 'error');
         }
@@ -19010,7 +19109,7 @@ async function downloadMediaToMemory(url, timeoutMs = 30000, abortSignal = null)
  * @returns {Promise<{success: number, skipped: number, errors: number, aborted: boolean}>}
  */
 async function downloadExternalGalleryForCharacter(character, options = {}) {
-    const { onLog, onLogUpdate, onProgress, shouldAbort, abortSignal, galleryPageUrls: overrideUrls } = options;
+    const { onLog, onLogUpdate, onProgress, shouldAbort, abortSignal, hostStrikes, galleryPageUrls: overrideUrls } = options;
 
     const result = { success: 0, skipped: 0, errors: 0, aborted: false };
 
@@ -19072,6 +19171,7 @@ async function downloadExternalGalleryForCharacter(character, options = {}) {
         onLogUpdate,
         shouldAbort,
         abortSignal,
+        hostStrikes,
         downloadFnMap
     });
 
@@ -19089,7 +19189,7 @@ async function downloadExternalGalleryForCharacter(character, options = {}) {
 // ========================================================================
 
 /**
- * @param {Object} character
+ * @param {Object|string} charOrId
  * @param {Object} [options]
  * @param {AbortSignal} [options.signal]
  * @param {function} [options.shouldAbort]
@@ -19101,6 +19201,7 @@ async function downloadExternalGalleryForCharacter(character, options = {}) {
  * @param {string[]} [options.lorebookUrls] - Pre-resolved lorebook media URLs (skip scanning)
  * @param {string[]} [options.galleryPageUrls] - Pre-resolved gallery page URLs for extraction
  * @param {string[]} [options.phases] - Restrict to these phases. Default: all applicable
+ * @param {Map<string, number>} [options.hostStrikes] - the silent hosts of a run over several characters; one call keeps its own
  * @returns {Promise<Object>} PipelineResult
  */
 async function downloadCharacterMedia(charOrId, options = {}) {
@@ -19203,7 +19304,7 @@ async function downloadCharacterMedia(charOrId, options = {}) {
         return result;
     }
 
-    const sharedOpts = { shouldAbort, abortSignal: signal, charId };
+    const sharedOpts = { shouldAbort, abortSignal: signal, charId, hostStrikes: options.hostStrikes || new Map() };
 
     // Phase 1: Embedded media
     if (hasEmbedded && !isAborted()) {
@@ -19320,7 +19421,6 @@ const localizeLog = document.getElementById('localizeLog');
 const localizeMediaBtn = document.getElementById('localizeMediaBtn');
 let localizeAbortController = null;
 
-// Close localize modal handlers
 function closeLocalizeModalHandler() {
     localizeAbortController?.abort();
     localizeAbortController = null;
@@ -19531,7 +19631,7 @@ document.getElementById('downloadAllMediaBtn')?.addEventListener('click', async 
     if (!(await window.closeSettingsDialog?.() ?? true)) return;
     const doneCount = await countCharactersWhere({ mediaLocalized: 'true' });
     const message = `Every character with remote media or a provider link is queued for a media download${doneCount ? `, leaving out the ${doneCount.toLocaleString()} processed before` : ''}. The downloads run in the background, one character at a time, in the notifications.`;
-    if (await showConfirm({ title: 'Download Media for All Characters', message, confirmLabel: 'Queue downloads' })) await queueMediaDownloads({ all: true });
+    if (await showConfirm({ title: 'Download Media for All Characters', message, confirmLabel: 'Queue Downloads' })) await queueMediaDownloads({ all: true });
 });
 
 // Completion is the media_localized column, on every list row: a sweep's skip is a read, a mark one
@@ -22819,8 +22919,8 @@ async function importThemeFile(file) {
             message: theme.css
                 ? 'This theme carries custom CSS. Taking it replaces your own custom CSS when you save the theme.'
                 : 'This theme carries no custom CSS. Taking that clears your own custom CSS when you save the theme.',
-            confirmLabel: 'Take its CSS',
-            cancelLabel: 'Keep mine',
+            confirmLabel: 'Take Its CSS',
+            cancelLabel: 'Keep Mine',
         });
         if (take !== true) theme.css = null;
     } else theme.css = null;
@@ -23217,7 +23317,7 @@ async function closeThemeCustomizer() {
     const el = document.getElementById('themeCustomizerModal');
     if (!el || !el.classList.contains('visible')) return true;
     if (themeDirty()) {
-        const answer = await showConfirm({ title: 'Unsaved theme changes', message: 'Save them, or put the saved theme back?', icon: 'fa-solid fa-palette', confirmLabel: 'Discard', cancelLabel: 'Keep editing', extraLabel: 'Save' });
+        const answer = await showConfirm({ title: 'Unsaved theme changes', message: 'Save them, or put the saved theme back?', icon: 'fa-solid fa-palette', confirmLabel: 'Discard', cancelLabel: 'Keep Editing', extraLabel: 'Save' });
         if (answer === 'extra') saveTheme();
         else if (answer === true) restoreTheme();
         else return false;
@@ -23380,6 +23480,7 @@ window.lockMinWidth = lockMinWidth;
 window.unavailableReason = unavailableReason;
 window.fitRow = fitRow;
 window.refitRow = refitRow;
+window.fitListToViewport = fitListToViewport;
 window.closeAllTopbarDropdowns = closeAllTopbarDropdowns;
 window.TOPBAR_DROPDOWN_IDS = TOPBAR_DROPDOWN_IDS;
 window.renderExtensionAppActions = renderExtensionAppActions;
@@ -23457,6 +23558,7 @@ window.navigateModal = navigateModal;
 window.openProviderLinkModal = openProviderLinkModal;
 window.hideModal = hideModal;
 window.checkCharacterForDuplicatesAsync = checkCharacterForDuplicatesAsync;
+window.rankLinkHitsForCard = rankLinkHitsForCard;
 window.showPreImportDuplicateWarning = showPreImportDuplicateWarning;
 window.showImportSummaryModal = showImportSummaryModal;
 window.queueImportMediaJobs = queueImportMediaJobs;

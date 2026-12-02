@@ -447,7 +447,7 @@ export function runActions(name, ctx) {
 // SLOTS
 // ========================================
 
-export const SLOT_KINDS = Object.freeze(['action', 'window', 'section', 'badge', 'tab', 'field', 'view']);
+export const SLOT_KINDS = Object.freeze(['action', 'window', 'section', 'badge', 'tab', 'field', 'view', 'list', 'block']);
 const PHONE_MODES = Object.freeze(['same', 'mirror', 'none']);
 // id -> { id, kind, context, types, spec, phone, reason, title }
 const _slots = new Map();

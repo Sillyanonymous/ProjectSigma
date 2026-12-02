@@ -323,6 +323,15 @@ export function showConfirm(opts) {
 }
 
 /**
+ * The command palette opened on one of its pickers, for a screen that needs one of the library's own picked.
+ * @param {{kind: 'character'|'lorebook'|'tag', title: string, mark?: (value: object|string) => string}} spec mark: a word for a listed row, given what picking it would answer
+ * @returns {Promise<object|string|null>} the row or the name picked; null when the reader left it
+ */
+export function pickFromPalette(spec) {
+    return window.pickFromPalette?.(spec) ?? Promise.resolve(null);
+}
+
+/**
  * The house's discard confirm over typing not saved yet ("Discard unsaved edits?", Keep Editing); never rejects.
  * @param {string} subject what the typing changes, as the sentence names it
  * @returns {Promise<boolean>} true when the reader lets it go
@@ -862,6 +871,15 @@ export function refitRow(row) {
     window.refitRow?.(row);
 }
 
+/**
+ * Keep a list inside the viewport: taller than the room under it, it scrolls (120px at least).
+ * @param {HTMLElement} el
+ * @param {number} [pad] the gap kept below it, in css pixels
+ */
+export function fitListToViewport(el, pad) {
+    window.fitListToViewport?.(el, pad);
+}
+
 // ========================================
 // RENDERING HELPERS
 // ========================================
@@ -1187,9 +1205,8 @@ export function fetchCharactersWhere(...args) {
 }
 
 /**
- * Cache-or-fetch one character by uuid; {force: true} re-reads the server.
+ * Cache-or-fetch one character by uuid; a row already held is answered as it is.
  * @param {string} id
- * @param {{force?: boolean}} [opts]
  * @returns {Promise<Object|null>}
  */
 export function ensureCharacterById(...args) {
@@ -1315,6 +1332,16 @@ export async function autoSnapshotBeforeChange(char, reason, opts) {
  */
 export function checkCharacterForDuplicatesAsync(...args) {
     return window.checkCharacterForDuplicatesAsync?.(...args) || Promise.resolve([]);
+}
+
+/**
+ * A site's search hits ranked against a card that is not in the library yet, by the server's link ranking
+ * @param {Object} cardData - the card, { data }
+ * @param {Object[]} hits - searchForBulkLink results
+ * @returns {Promise<{ordered: Object[], best: Object|null, verdicts: Object[]}>} best is the hit to link unasked, null when none is sure; verdicts: the server's word on each ranked hit
+ */
+export function rankLinkHitsForCard(...args) {
+    return window.rankLinkHitsForCard(...args);
 }
 
 /**
@@ -1754,7 +1781,7 @@ export function getAllProviders() {
 
 /**
  * Get a specific provider by ID.
- * @param {string} id
+ * @param {string} providerId
  * @returns {import('./providers/provider-interface.js').ProviderBase|undefined}
  */
 export function getProvider(providerId) {
@@ -1873,6 +1900,7 @@ export default {
     showToast,
     summarizeImportActivity,
     showConfirm,
+    pickFromPalette,
     confirmDiscardEdits,
     setRunVerb,
     openSettingsToSection,
@@ -1950,6 +1978,7 @@ export default {
     lockMinWidth,
     fitRow,
     refitRow,
+    fitListToViewport,
 
     // Rendering
     renderLoadingState,
@@ -2018,6 +2047,7 @@ export default {
     
     // Import / Download Pipeline
     checkCharacterForDuplicatesAsync,
+    rankLinkHitsForCard,
     showPreImportDuplicateWarning,
     findCharacterMediaUrls,
     collectCardTextChunks,

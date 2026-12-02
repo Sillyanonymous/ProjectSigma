@@ -553,6 +553,9 @@ function setupSettingsModal() {
     const backupWindowEndSelect = document.getElementById('settingsBackupWindowEnd');
     const autoTidySearchIndexCheckbox = document.getElementById('settingsSearchIndexAutoTidy');
     const preloadLibraryCheckbox = document.getElementById('settingsPreloadLibrary');
+    const keepLibraryWarmCheckbox = document.getElementById('settingsKeepLibraryWarm');
+    const keepLibraryWarmMinutesInput = document.getElementById('settingsKeepLibraryWarmMinutes');
+    const keepLibraryWarmIdleHoursInput = document.getElementById('settingsKeepLibraryWarmIdleHours');
     const extNotifyUpdatesCheckbox = document.getElementById('settingsExtNotifyUpdates');
     const appNotifyUpdatesCheckbox = document.getElementById('settingsNotifyAppUpdates');
 
@@ -582,7 +585,7 @@ function setupSettingsModal() {
                         title: `${prov.name} is deprecated`,
                         message: `${prov.name} is no longer maintained and may be removed in a later release. Browsing and importing from it can fail, and a failure will not be fixed. You can still switch it on.`,
                         icon: 'fa-solid fa-circle-exclamation',
-                        confirmLabel: 'Enable anyway',
+                        confirmLabel: 'Enable Anyway',
                     }).then(ok => { if (ok) applyProviderToggle(btn, false); });
                     return;
                 }
@@ -799,6 +802,7 @@ function setupSettingsModal() {
         } catch { /* handled by the unknown state in the band */ }
         if (seq !== sixReadSeq) return;
         sixStatus = st;
+        syncKeepLibraryWarmRow();
         paintSearchIndexBand();
         // a tidy-up the reader asked for that stopped is told once, where they asked for it
         if (sixAskedAt && st && !st.running && !st.queued) {
@@ -820,6 +824,18 @@ function setupSettingsModal() {
                     </div>`;
                 }).join('');
         }
+    }
+
+    // the rows under the startup load rest while it is off, and every row once the server switched memory off
+    function syncKeepLibraryWarmRow() {
+        const serverOff = sixStatus?.libraryMemory === false;
+        const off = serverOff || (!!preloadLibraryCheckbox && !preloadLibraryCheckbox.checked);
+        document.getElementById('preloadLibraryRow')?.classList.toggle('is-off', serverOff);
+        const note = document.getElementById('libraryMemoryOffNote');
+        if (note) note.hidden = !serverOff;
+        if (preloadLibraryCheckbox) preloadLibraryCheckbox.disabled = serverOff;
+        for (const id of ['keepLibraryWarmRow', 'keepLibraryWarmIdleRow']) document.getElementById(id)?.classList.toggle('is-off', off);
+        for (const el of [keepLibraryWarmCheckbox, keepLibraryWarmMinutesInput, keepLibraryWarmIdleHoursInput]) if (el) el.disabled = off;
     }
 
     function buildProviderOrderUI() {
@@ -1035,6 +1051,8 @@ function setupSettingsModal() {
             maxAutoBackups: count('settingsMaxAutoBackups', 0, 100, 'maxAutoBackups'),
             maxAssistantBackups: count('settingsMaxAssistantBackups', 0, 100, 'maxAssistantBackups'),
             backupKeep: count('settingsBackupKeep', 1, 50, 'backupKeep'),
+            keepLibraryWarmMinutes: count('settingsKeepLibraryWarmMinutes', 1, 1440, 'keepLibraryWarmMinutes'),
+            keepLibraryWarmIdleHours: count('settingsKeepLibraryWarmIdleHours', 0, 8760, 'keepLibraryWarmIdleHours'),
         };
     }
 
@@ -1217,6 +1235,8 @@ function setupSettingsModal() {
             await refreshSearchIndexPanel();
         }
     });
+
+    preloadLibraryCheckbox?.addEventListener('change', syncKeepLibraryWarmRow);
 
     // each maintenance record re-reads the panel: its progress while a tidy-up runs, its figures once it ends
     document.addEventListener('cl-maintenance-changed', () => {
@@ -2108,7 +2128,11 @@ function setupSettingsModal() {
         if (backupWindowEndSelect) backupWindowEndSelect.value = String(getSetting('backupWindowEnd') ?? 6);
         refreshBackupPanel();
         if (autoTidySearchIndexCheckbox) autoTidySearchIndexCheckbox.checked = getSetting('autoTidySearchIndex') !== false;
-        if (preloadLibraryCheckbox) preloadLibraryCheckbox.checked = getSetting('preloadLibrary') !== false;
+        if (preloadLibraryCheckbox) preloadLibraryCheckbox.checked = getSetting('preloadLibrary') === true;
+        if (keepLibraryWarmCheckbox) keepLibraryWarmCheckbox.checked = getSetting('keepLibraryWarm') === true;
+        if (keepLibraryWarmMinutesInput) keepLibraryWarmMinutesInput.value = getSetting('keepLibraryWarmMinutes') ?? 10;
+        if (keepLibraryWarmIdleHoursInput) keepLibraryWarmIdleHoursInput.value = getSetting('keepLibraryWarmIdleHours') ?? 24;
+        syncKeepLibraryWarmRow();
         refreshSearchIndexPanel();
         if (extNotifyUpdatesCheckbox) extNotifyUpdatesCheckbox.checked = getSetting('notifyExtensionUpdates') === true;
         if (appNotifyUpdatesCheckbox) appNotifyUpdatesCheckbox.checked = getSetting('notifyAppUpdates') !== false;
@@ -2133,6 +2157,23 @@ function setupSettingsModal() {
         openedSaveModel = readSaveModel();
         settingsModal.classList.add('visible');
     };
+
+    // a read after a refused one redraws an open dialog from the stored values, so its Save never sends the defaults it showed
+    document.addEventListener('cl-settings-read', () => {
+        if (!settingsModal.classList.contains('visible')) return;
+        // what is open over the dialog was drawn from the defaults too: a select's list, a phone's sheet, a question
+        settingsModal.querySelectorAll('select').forEach(s => s._customSelect?.close());
+        document.querySelectorAll('.mobile-sheet-overlay:not(.hidden)').forEach(o => { o.querySelector('.mobile-sheet')?.classList.remove('open'); o.classList.add('hidden'); });
+        const ask = document.getElementById('clConfirmOverlay');
+        if (ask && !ask.classList.contains('hidden')) window._overlayRegistry?.find(r => r.id === 'clConfirmOverlay')?.close(ask);
+        // a field being typed in would take the stored value and the next keys after it
+        if (settingsModal.contains(document.activeElement) && document.activeElement !== settingsSearchInput) document.activeElement.blur();
+        const section = settingsModal.querySelector('.settings-nav-item.active')?.dataset.section;
+        const query = settingsSearchInput?.value || '';
+        settingsBtn.onclick();
+        if (section && !window.isMobileMode?.()) switchSettingsSection(section);
+        if (query && settingsSearchInput) { settingsSearchInput.value = query; settingsSearchInput.dispatchEvent(new Event('input')); }
+    });
     
     // Settings sidebar navigation
     function switchSettingsSection(sectionName) {
@@ -2301,7 +2342,7 @@ function setupSettingsModal() {
                 title: 'That key is taken',
                 message: `${keymapSpoken(combo)} is the key of ${names}. Give it to "${mine?.label || id}", and ${names} ${clashes.length > 1 ? 'take' : 'takes'} ${mine?.key ? keymapSpoken(mine.key) : 'no key'}?`,
                 confirmLabel: 'Swap',
-                cancelLabel: 'Keep both as they are',
+                cancelLabel: 'Keep Both as They Are',
             });
             if (ok) K.takeKey(id, combo);
         } else {
@@ -2406,7 +2447,7 @@ function extUpdateParts(next, id) {
 }
 
 // what a manifest's contributes entries read as in the manager row
-const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action': 'chat actions', 'message.action': 'message actions', 'character.action': 'character actions', 'app.action': 'menu actions', 'character.card.badge': 'grid card badges', 'character.details.tab': 'a character details tab', 'character.bulk.action': 'actions on a selection', 'shell.view': 'a view of its own', 'lore.entry.action': 'lorebook entry actions', 'chat.card.action': 'chat card actions', 'composer.action': 'composer buttons' };
+const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action': 'chat actions', 'message.action': 'message actions', 'character.action': 'character actions', 'app.action': 'menu actions', 'character.card.badge': 'grid card badges', 'character.details.tab': 'a character details tab', 'character.bulk.action': 'actions on a selection', 'shell.view': 'a view of its own', 'lore.entry.action': 'lorebook entry actions', 'chat.card.action': 'chat card actions', 'composer.action': 'composer buttons', 'browse.result.action': 'buttons on Online results', 'browse.list': 'lists on Online sites', 'assistant.block': 'blocks in Assistant and Studio replies' };
 
     // The inspector: what one extension registered and what its calls cost, in this tab and on the
     // server. Open rows stay open across redraws.
@@ -2620,6 +2661,16 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
         extFileInput.value = '';
         if (file) void installExtension(document.getElementById('extInstallFileBtn'), file);
     });
+    // what the manager says after a switch: the state it reached, and the others of its group the server switched off for it
+    function extSwitchSaid(out, wantOn) {
+        // its server half follows the switch at once: routes, store hooks and listeners
+        const live = out.loaded || !(out.row.client || out.row.style);
+        const gone = (out.switchedOff || []).map(r => `"${r.name || r.id}"`);
+        const madeRoom = gone.length ? ` ${gone.join(' and ')} ${gone.length > 1 ? 'were' : 'was'} switched off: only one of its kind runs at a time.` : '';
+        const state = !wantOn ? 'Extension switched off.' : live ? 'Extension switched on.' : 'Switched on; it loads on the next reload.';
+        return { message: state + madeRoom, type: wantOn && live ? 'success' : 'info' };
+    }
+
     // both groups' rows share the panel's two listeners; the install controls carry none of the data attributes they read
     const extPanel = document.querySelector('.settings-panel[data-section="extensions"]');
     extPanel?.addEventListener('change', async (ev) => {
@@ -2652,11 +2703,8 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
             return;
         }
         if (!wantOn) extInspectOpen.delete(id);
-        // its server half follows the switch at once: routes, store hooks and listeners
-        const hasTabPart = !!(out.row.client || out.row.style);
-        showToast(!wantOn ? 'Extension switched off.'
-            : out.loaded || !hasTabPart ? 'Extension switched on.'
-                : 'Switched on; it loads on the next reload.', wantOn && (out.loaded || !hasTabPart) ? 'success' : 'info');
+        const said = extSwitchSaid(out, wantOn);
+        showToast(said.message, said.type);
         renderExtensionList();
     });
     extPanel?.addEventListener('click', async (ev) => {
@@ -3272,7 +3320,8 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
             backupWindowStart: backupWindowStartSelect ? Number(backupWindowStartSelect.value) : getDefaultSetting('backupWindowStart'),
             backupWindowEnd: backupWindowEndSelect ? Number(backupWindowEndSelect.value) : getDefaultSetting('backupWindowEnd'),
             autoTidySearchIndex: autoTidySearchIndexCheckbox ? autoTidySearchIndexCheckbox.checked : true,
-            preloadLibrary: preloadLibraryCheckbox ? preloadLibraryCheckbox.checked : true,
+            preloadLibrary: preloadLibraryCheckbox ? preloadLibraryCheckbox.checked : false,
+            keepLibraryWarm: keepLibraryWarmCheckbox ? keepLibraryWarmCheckbox.checked : false,
             notifyExtensionUpdates: extNotifyUpdatesCheckbox ? extNotifyUpdatesCheckbox.checked : false,
             notifyAppUpdates: appNotifyUpdatesCheckbox ? appNotifyUpdatesCheckbox.checked : true,
             ...readHistoryCountsFromUI(),
@@ -3297,6 +3346,8 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
     }
 
     const doSaveSettings = async () => {
+        // unread, the tab holds the defaults: nothing is written, so the edits stay on screen and the close still asks
+        if (settingsUnread()) { saySettingsNotSaved(); return; }
         // each draft's save says its own refusal, and the dialog stays open on everything left
         for (const draft of changedSettingsDrafts()) {
             if (!(await draft.save())) return;
@@ -3307,10 +3358,12 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
             const order = readProviderOrderFromUI().providerOrder;
             if (JSON.stringify(order) !== JSON.stringify(getSetting('providerOrder') ?? null)) changed.providerOrder = order;
         }
-        if (Object.keys(changed).length) {
-            setSettings(changed);
-            // a refused save is said by settingsSaveFailed, and the dialog stays open on the edits
-            if (!(await flushSettings())) return;
+        if (Object.keys(changed).length) setSettings(changed);
+        // asked with nothing changed too: an earlier Save may still be kept for a server that is away
+        if (!(await flushSettings())) {
+            // a refused save is said by settingsSaveFailed and a kept one by its notice; the page follows the tab, the dialog stays
+            applySettingsToPage(new Set(Object.keys(changed)));
+            return;
         }
 
         clearAllMediaLocalizationCache();
@@ -3357,6 +3410,7 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
     
     // Restore defaults - resets to default values AND saves them
     resetSettingsBtn.onclick = async () => {
+        if (settingsUnread()) { saySettingsNotSaved(); return; }
         // authored data rides the defaults too, most of it written outside this dialog, so the
         // confirm names every piece it would clear
         const cleared = authoredSettingsCleared(getSetting, DEFAULT_SETTINGS);
@@ -3368,7 +3422,7 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
                 { type: 'note', text: 'Saved logins and tokens are kept (Pygmalion\'s while its Remember switch is on), and which extensions are on stays as it is.' },
             ],
             icon: 'fa-solid fa-triangle-exclamation',
-            confirmLabel: 'Restore defaults',
+            confirmLabel: 'Restore Defaults',
             danger: true,
         });
         if (!sure) return;
@@ -4014,7 +4068,7 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
     }
 
     // JanitorAI provider login (driven through the hosted browser; Turnstile is domain-locked)
-    // Parse / verify / refresh live in janitor-session.js (window.janitorai*).
+    // Parse / verify / refresh live in janitorai-session.js (window.janitorai*).
     const clearJanitoraiTokenBtn = document.getElementById('clearJanitoraiTokenBtn');
     const janitoraiTokenStatusEl = document.getElementById('janitoraiTokenStatus');
 

@@ -54,7 +54,10 @@ export function install(root = ROOT, { run = spawnSync, log = say, platform = pr
     const args = ['ci', '--no-audit', '--no-fund'];
     // sharp has no native build for Android, so there npm takes its WebAssembly build from the lockfile
     if (platform === 'android') args.push('--cpu=wasm32');
-    const npm = run('npm', args, { cwd: root, stdio: 'inherit', shell: platform === 'win32', windowsHide: true });
+    // Windows reaches npm.cmd through its shell, as one line: an argument list beside shell: true is deprecated (DEP0190)
+    const npm = platform === 'win32'
+        ? run(['npm', ...args].join(' '), [], { cwd: root, stdio: 'inherit', shell: true, windowsHide: true })
+        : run('npm', args, { cwd: root, stdio: 'inherit', windowsHide: true });
     // off Windows npm runs without a shell, so a missing npm prints nothing of its own
     if (npm.error?.code === 'ENOENT') { log('', 'npm was not found. Install it with Node.js (the LTS version from https://nodejs.org) or through your package manager, then start Project Sigma again.'); return false; }
     // npm that could not start or was stopped (a signal, a phone's out-of-memory killer) printed no lines of its own either

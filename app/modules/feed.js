@@ -78,6 +78,17 @@ export function movesChatPick(r, { entity, setting, chatId, chatField }) {
 }
 
 /**
+ * Whether a 'setting' patcher's batch touches these settings: a re-read (null), a save of every setting, or a record naming one.
+ * @param {object[]|null} records what the patcher was handed
+ * @param {string|Set<string>|((key: string) => boolean)} keys one key, a set of them, or a test of a key
+ */
+export function settingsTouched(records, keys) {
+    if (!records) return true;
+    const named = typeof keys === 'function' ? keys : typeof keys === 'string' ? (k) => k === keys : (k) => keys.has(k);
+    return records.some(r => r.all || (r.ids || []).some(k => named(k)));
+}
+
+/**
  * Keep a cache in line: fn(records) gets other tabs' records for these entities, or null to re-read the whole view.
  * @param {{ own?: boolean | 'both' }} [opts] own: true hands fn this tab's own records instead and never a re-read; 'both' every origin's, re-reads included
  * @returns {Function} the unregister

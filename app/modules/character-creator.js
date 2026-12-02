@@ -25,8 +25,6 @@ let carried = null;
 let creatorTagsArray = [];
 let tagAiBusy = false;
 let saveAsTarget = null;
-// Import/Save-As picker search debounce.
-let importSearchTimer = 0;
 let fieldsAutoGrowHandler = null;
 
 
@@ -769,127 +767,10 @@ function collectAltGreetings() {
 // IMPORT FROM LIBRARY
 // ========================================
 
-let importPickerInjected = false;
-
-function createImportPicker() {
-    if (importPickerInjected) return;
-    importPickerInjected = true;
-
-    const html = `
-    <div id="creatorImportPicker" class="creator-import-overlay hidden">
-        <div class="creator-import-panel">
-            <div class="creator-import-header">
-                <h3><i class="fa-solid fa-file-import"></i> Import from Library</h3>
-                <button type="button" class="creator-import-close" id="importPickerClose" aria-label="Close">
-                    <i class="fa-solid fa-times"></i>
-                </button>
-            </div>
-            <div class="creator-import-search">
-                <i class="fa-solid fa-search"></i>
-                <input type="search" id="importPickerSearch" class="glass-input" placeholder="Search characters..." autocomplete="one-time-code">
-            </div>
-            <div class="creator-import-list" id="importPickerList"></div>
-        </div>
-    </div>`;
-    document.body.insertAdjacentHTML('beforeend', html);
-
-    document.getElementById('importPickerClose').addEventListener('click', closeImportPicker);
-    document.getElementById('creatorImportPicker').addEventListener('click', (e) => {
-        if (e.target.id === 'creatorImportPicker') closeImportPicker();
-    });
-    document.getElementById('importPickerSearch').addEventListener('input', (e) => {
-        const mode = document.getElementById('creatorImportPicker')?.dataset.mode;
-        const q = e.target.value.trim().toLowerCase();
-        // Debounce so a keystroke storm collapses to one filter+render pass.
-        clearTimeout(importSearchTimer);
-        importSearchTimer = setTimeout(() => renderImportList(q, mode === 'saveas'), 120);
-    });
-    document.getElementById('importPickerList').addEventListener('click', (e) => {
-        const item = e.target.closest('.creator-import-item');
-        if (item) {
-            const mode = document.getElementById('importPickerList')?.dataset.mode;
-            if (mode === 'saveas') {
-                handleSaveAsSelection(item.dataset.charId);
-            } else {
-                importCharacterFromLibrary(item.dataset.charId);
-                closeImportPicker();
-            }
-        }
-    });
-}
-
+// the form filled from one library character, asked of the palette's picker
 async function openImportPicker() {
-    createImportPicker();
-    document.getElementById('importPickerSearch').value = '';
-    const picker = document.getElementById('creatorImportPicker');
-    picker.classList.remove('hidden');
-    picker.dataset.mode = 'import';
-    picker.querySelector('h3').innerHTML = '<i class="fa-solid fa-file-import"></i> Import from Library';
-    // Desktop nicety only: on a phone this raises the keyboard over the list.
-    if (!CoreAPI.isMobileMode()) requestAnimationFrame(() => document.getElementById('importPickerSearch')?.focus());
-    await renderImportList('');
-}
-
-function closeImportPicker() {
-    document.getElementById('creatorImportPicker')?.classList.add('hidden');
-}
-
-// The list is a server query (name/creator/tag search, name sort, 100-row page);
-// no library mirror. A render token drops out-of-order responses on fast typing.
-let _importRenderToken = 0;
-async function renderImportList(query, isSaveAs = false) {
-    const list = document.getElementById('importPickerList');
-    if (!list) return;
-    const token = ++_importRenderToken;
-
-    let display = [];
-    try {
-        const rows = await CoreAPI.fetchCharactersWhere({
-            ...(query ? { q: query, qIn: 'name,creator,tags' } : {}),
-            sort: 'name',
-            limit: 100,
-        });
-        // stable prefix-first partition keeps the old "name starts with" ordering
-        if (query) {
-            const starts = [], rest = [];
-            for (const c of rows) (((c.name || '').toLowerCase()).startsWith(query) ? starts : rest).push(c);
-            display = starts.concat(rest);
-        } else {
-            display = rows;
-        }
-    } catch (err) {
-        console.error('[Creator] import picker query failed:', err);
-        if (token !== _importRenderToken) return;
-        list.dataset.mode = isSaveAs ? 'saveas' : 'import';
-        // A failed query is UNKNOWN, never "no characters": rendering the empty state
-        // here reads as the library missing and the picker being broken.
-        list.innerHTML = '<div class="creator-import-empty">The search failed, so this list is unknown rather than empty. Try again.</div>';
-        return;
-    }
-    if (token !== _importRenderToken) return;
-    list.dataset.mode = isSaveAs ? 'saveas' : 'import';
-
-    list.innerHTML = display.map(c => {
-        const name = CoreAPI.escapeHtml(c.name || 'Unknown');
-        const creator = c.data?.creator ? CoreAPI.escapeHtml(c.data.creator) : '';
-        const avatarPath = c.id ? CoreAPI.getCharacterAvatarSmallThumbUrl(c.id) : '';
-        return `
-            <div class="creator-import-item" data-char-id="${CoreAPI.escapeHtml(c.id || '')}">
-                <div class="creator-import-avatar" ${avatarPath ? `style="background-image: url(&quot;${avatarPath}&quot;)"` : ''}></div>
-                <div class="creator-import-info">
-                    <span class="creator-import-name">${name}</span>
-                    ${creator ? `<span class="creator-import-creator">${creator}</span>` : ''}
-                </div>
-            </div>`;
-    }).join('');
-
-    if (!display.length) {
-        list.innerHTML = '<div class="creator-import-empty">No characters found</div>';
-    } else if (display.length === 100) {
-        // The page size, so the list is almost certainly truncated on a big library.
-        list.insertAdjacentHTML('beforeend',
-            '<div class="creator-import-more">Showing the first 100 by name. Type to narrow the search.</div>');
-    }
+    const picked = await CoreAPI.pickFromPalette({ kind: 'character', title: 'Import from' });
+    if (picked?.id) await importCharacterFromLibrary(picked.id);
 }
 
 async function importCharacterFromLibrary(charId) {
@@ -1346,6 +1227,10 @@ async function toggleStudio() {
     mod?.toggleStudio();
 }
 
+// assistant.compose and assistant.send for the studio: false until it has been mounted
+const studioComposeText = (text, mode) => studioMod?.composeText(text, mode) ?? false;
+const studioSendText = (text) => studioMod?.sendText(text) ?? false;
+
 // a field's wand opens the studio scoped to it; a selection rides the next ask as the passage to revise
 async function openStudioFor(field) {
     if (!(field in DRAFT_INPUTS)) return;
@@ -1479,7 +1364,7 @@ function closeSaveAsDiff() {
     document.getElementById('creatorSaveAsDiff')?.classList.remove('visible');
 }
 
-function openSaveAsPicker() {
+async function openSaveAsPicker() {
     closeSplitMenu();
     const name = document.getElementById('creatorName')?.value?.trim();
     if (!name) {
@@ -1487,22 +1372,13 @@ function openSaveAsPicker() {
         document.getElementById('creatorName')?.focus();
         return;
     }
-    createImportPicker();
-    document.getElementById('importPickerSearch').value = '';
-    renderImportList('', true);
-    document.getElementById('creatorImportPicker').classList.remove('hidden');
-    document.getElementById('creatorImportPicker').dataset.mode = 'saveas';
-    document.getElementById('creatorImportPicker').querySelector('h3').innerHTML =
-        '<i class="fa-solid fa-floppy-disk"></i> Save As...';
-    if (!CoreAPI.isMobileMode()) requestAnimationFrame(() => document.getElementById('importPickerSearch')?.focus());
+    // the menu item pressed is gone with its menu: the split button holds the focus the picker hands back
+    document.getElementById('creatorCreateCaret')?.focus({ preventScroll: true });
+    const picked = await CoreAPI.pickFromPalette({ kind: 'character', title: 'Save over' });
+    if (picked?.id) await handleSaveAsSelection(picked.id);
 }
 
 async function handleSaveAsSelection(charId) {
-    closeImportPicker();
-    // Restore picker title for import use
-    const pickerH3 = document.getElementById('creatorImportPicker')?.querySelector('h3');
-    if (pickerH3) pickerH3.innerHTML = '<i class="fa-solid fa-file-import"></i> Import from Library';
-
     const char = await CoreAPI.ensureCharacterById(charId);
     if (!char) { CoreAPI.showToast('Character not found', 'error'); return; }
 
@@ -1869,11 +1745,10 @@ function init() {
     const reg = window.registerOverlay?.bind(window);
     if (!reg) return;
 
-    reg({ id: 'creatorNotesPreview',          tier: 2, close: () => window.closeNotesPreview?.() });
+    reg({ id: 'creatorNotesPreview',          tier: 2, close: () => closeNotesPreview() });
     reg({ id: 'creatorSaveAsDiff',            tier: 4, close: () => closeSaveAsDiff(), visible: (el) => el.classList.contains('visible') });
     reg({ id: 'creatorCarryConfirm',          tier: 4, close: () => closeCarryConfirm(false), visible: (el) => el.classList.contains('visible') });
-    reg({ id: 'creatorImportPicker',          tier: 5, close: () => closeImportPicker?.() });
-    reg({ id: 'creatorModal',                 tier: 7, close: () => maybeClose?.() });
+    reg({ id: 'creatorModal',                 tier: 7, close: () => maybeClose() });
 }
 
 export { openModal, closeModal, closeNotesPreview };
@@ -1881,4 +1756,6 @@ export { openModal, closeModal, closeNotesPreview };
 export default {
     init,
     openModal,
+    studioComposeText,
+    studioSendText,
 };

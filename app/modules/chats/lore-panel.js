@@ -747,7 +747,7 @@ function engineSectionsHtml(e) {
 // preserved on every write, shown so nothing looks lost.
 const NOT_HONOURED_FIELDS = [
     { key: 'vectorized', label: 'Vector storage', kind: 'bool', hint: 'Meant to be retrieved by similarity; never fires on keys here' },
-    { key: 'automationId', label: 'Automation id', kind: 'text', hint: 'Fires a Quick Reply by id in ST' },
+    { key: 'automationId', label: 'Automation id', kind: 'text', hint: 'Fires a Quick Reply by id in SillyTavern' },
 ];
 
 const NOT_YET = 'Stored and preserved, but this build\'s lore engine does not act on it yet';

@@ -38,6 +38,38 @@ export function proposalExtra(content, surface = undefined) {
     return { ...(proposals.length ? { proposals } : {}), ...(errors.length ? { proposalErrors: errors } : {}) };
 }
 
+const STALE_REPLY = { status: 409, error: 'that reply changed since it was shown' };
+
+// whether each id still names the change a panel showed for it: an edit of the reply can hand an id to another change
+const sameAsShown = (list, ids, shown) => ids.every((id, i) => JSON.stringify(list.find(p => p.id === id)?.change) === JSON.stringify(shown[i]));
+
+/**
+ * An Apply's body read: the reply by its position, the changes by id, and what the panel showed of both when it sends that.
+ * @param {object} body seq, ids; at: the reply's stamp as shown; shown: each change as its card showed it, aligned with ids
+ * @returns {{ seq: number, ids: string[], at: number|null, shown: object[]|null } | { status: number, error: string }}
+ */
+export function applyAskOf(body) {
+    const seq = intOf(body?.seq);
+    if (!Number.isInteger(seq) || seq < 0) return { status: 400, error: 'seq must be a non-negative integer' };
+    const ids = Array.isArray(body?.ids) ? body.ids.map(String) : null;
+    if (!ids || !ids.length) return { status: 400, error: 'ids array required' };
+    if (body.at != null && !Number.isInteger(body.at)) return { status: 400, error: 'at is the reply\'s stamp, a number' };
+    if (body.shown != null && (!Array.isArray(body.shown) || body.shown.length !== ids.length)) return { status: 400, error: 'shown lists one change per id' };
+    return { seq, ids, at: body.at ?? null, shown: body.shown ?? null };
+}
+
+/**
+ * The refusal for an Apply whose turn is not what its panel showed: another reply at that position, or another change under an id.
+ * @param {object} msg the turn at the asked seq
+ * @param {{ ids: string[], at: number|null, shown: object[]|null }} ask applyAskOf's answer; a caller that sent neither is never refused
+ * @returns {{ status: number, error: string }|null}
+ */
+export function staleApply(msg, { ids, at, shown }) {
+    if (at !== null && !(msg.role === 'assistant' && msg.at === at)) return STALE_REPLY;
+    if (shown !== null && !sameAsShown(msg.extra?.proposals || [], ids, shown)) return STALE_REPLY;
+    return null;
+}
+
 // a Try again names its reply by stamp (a seq is a position) and the changes by id; null when the body names none
 function retryOf(session, raw) {
     if (raw == null) return null;
@@ -46,18 +78,16 @@ function retryOf(session, raw) {
         return { status: 400, error: 'retry is { at: the reply\'s stamp, ids: its change ids }' };
     }
     const reply = session.messages.find(m => m.role === 'assistant' && m.at === raw.at);
-    if (!reply) return { status: 409, error: 'that reply changed since it was shown' };
+    if (!reply) return STALE_REPLY;
     // the ids came from the reply as shown: one missing from it now means it was edited since
     const list = reply.extra?.proposals || [];
     const ids = [...new Set(raw.ids)];
     const at = ids.map(id => list.findIndex(p => p.id === id));
-    if (at.some(n => n < 0)) return { status: 409, error: 'that reply changed since it was shown' };
+    if (at.some(n => n < 0)) return STALE_REPLY;
     // the changes as the panel showed them, aligned with ids: an edit elsewhere can reuse an id for another change
     if (raw.shown != null) {
         if (!Array.isArray(raw.shown) || raw.shown.length !== raw.ids.length) return { status: 400, error: 'retry.shown lists one change per id' };
-        if (raw.ids.some((id, i) => JSON.stringify(list.find(p => p.id === id).change) !== JSON.stringify(raw.shown[i]))) {
-            return { status: 409, error: 'that reply changed since it was shown' };
-        }
+        if (!sameAsShown(list, raw.ids, raw.shown)) return STALE_REPLY;
     }
     // the changes copied as shown, so an edit of the reply afterwards (new ids) cant swap what was asked
     return { at: raw.at, ids, changes: at.map(n => ({ n, proposal: list[n] })) };

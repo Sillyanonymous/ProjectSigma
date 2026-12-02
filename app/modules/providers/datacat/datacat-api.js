@@ -530,7 +530,7 @@ export function buildV2FromDatacat(character) {
 
     const tagNames = resolveTagNames(character.tags);
     const recovered = pickRecoveryVariant(character);
-    const v2Data = character?.chara_card_v2_json?.data || null;
+    const v2Data = character.chara_card_v2_json?.data || null;
 
     // janitor variants mirror the row blurb in description, never the body
     const description = character.personality || recovered?.personality || stripDatacatMarkers(v2Data?.description) || '';

@@ -10,7 +10,7 @@ import { writeFileAtomic } from '../lib/atomic-write.js';
 import { invalidateAvatarThumbs } from './thumbs.js';
 import { NS_RE } from '../lib/provider-namespaces.js';
 import { characterQueryOpts, characterSetFrom } from '../lib/character-query.js';
-import { scanDuplicates, matchCharacterSteps, matchNamesForHintSteps, matchLinkHitsSteps } from '../db/duplicates-store.js';
+import { scanDuplicates, matchCharacterSteps, matchNamesForHintSteps, matchLinkHitsSteps, matchProbeLinkHitsSteps } from '../db/duplicates-store.js';
 import { requireArchiveType, skipIfGone } from '../lib/request-guard.js';
 import { runSteps, runRequestSteps } from '../lib/steps.js';
 import { boolOf, pageOf, PAGE_DEFAULT, PAGE_MAX, PROBE_MAX_KEYS, HINT_TEXT_MAX, IDS_MAX, FIELDS_APPLY_MAX } from '../lib/query-params.js';
@@ -218,18 +218,32 @@ charactersRouter.get('/:id/related', async (req, res) => {
     res.json(value);
 });
 
+// a ranking request's hits as the rule reads them, or the refusal to answer with
+function linkHitsOf(body) {
+    const hits = body?.hits;
+    if (!Array.isArray(hits) || hits.length === 0) return { error: 'hits array required' };
+    if (hits.length > PROBE_MAX_KEYS) return { error: `max ${PROBE_MAX_KEYS} hits per request` };
+    const str = (v) => (typeof v === 'string' ? v : '');
+    return { hits: hits.map(h => ({ name: str(h?.name), creator: str(h?.creator), text: str(h?.text).slice(0, HINT_TEXT_MAX), listingName: str(h?.listingName) })) };
+}
+
+// the same ranking for a card that is not in the library yet: a file being imported
+charactersRouter.post('/link-match', async (req, res) => {
+    const card = req.body?.card;
+    if (!card || typeof card !== 'object' || Array.isArray(card) || typeof card.name !== 'string' || !card.name.trim()) return res.status(400).json({ error: 'a card with a name is required' });
+    const { hits, error } = linkHitsOf(req.body);
+    if (error) return res.status(400).json({ error });
+    const { gone, value } = await runRequestSteps(req, res, matchProbeLinkHitsSteps(card, hits));
+    if (gone) return;
+    if (!value) return res.status(503).json({ error: 'the library closed' });
+    res.json(value);
+});
+
 // a site's search hits ranked against this card by the duplicate rule; best is the one to link unasked
 charactersRouter.post('/:id/link-match', async (req, res) => {
-    const hits = req.body?.hits;
-    if (!Array.isArray(hits) || hits.length === 0) return res.status(400).json({ error: 'hits array required' });
-    if (hits.length > PROBE_MAX_KEYS) return res.status(400).json({ error: `max ${PROBE_MAX_KEYS} hits per request` });
-    const str = (v) => (typeof v === 'string' ? v : '');
-    const { gone, value } = await runRequestSteps(req, res, matchLinkHitsSteps(req.db, req.params.id, hits.map(h => ({
-        name: str(h?.name),
-        creator: str(h?.creator),
-        text: str(h?.text).slice(0, HINT_TEXT_MAX),
-        listingName: str(h?.listingName),
-    }))));
+    const { hits, error } = linkHitsOf(req.body);
+    if (error) return res.status(400).json({ error });
+    const { gone, value } = await runRequestSteps(req, res, matchLinkHitsSteps(req.db, req.params.id, hits));
     if (gone) return;
     if (!value) return req.db.open ? res.status(404).json({ error: 'character not found' }) : res.status(503).json({ error: 'the library closed' });
     res.json(value);

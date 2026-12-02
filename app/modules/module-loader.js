@@ -8,6 +8,7 @@
 
 import ProviderRegistry, { PROVIDER_MANIFEST } from './providers/provider-registry.js';
 import { proxiedUrl } from './providers/provider-utils.js';
+import { connectBrowseExtensions } from './providers/browse-extensions.js';
 import CoreAPI from './core-api.js';
 import { CARD_EDITOR_FIELDS, cardValuesEqual, matchListItems } from './card-fields.js';
 import { lorebooksEqual } from './lorebook-diff.js';
@@ -339,6 +340,9 @@ async function initModuleSystem() {
             apiRequest: CoreAPI.apiRequest,
             registerNotificationSection: CoreAPI.registerNotificationSection,
             refreshNotificationsUI: CoreAPI.refreshNotificationsUI,
+            showToast: CoreAPI.showToast,
+            // the slow-disk hint's Open Settings lands on the startup load's row
+            openMemorySetting: () => CoreAPI.openSettingsToSection('general', () => document.getElementById('settingsPreloadLibrary')?.closest('.settings-row')?.scrollIntoView({ block: 'center' })),
             // Settings' Search Index group re-reads on each, so a tidy-up's progress reaches it too
             onChange: (state) => document.dispatchEvent(new CustomEvent('cl-maintenance-changed', { detail: state })),
         }));
@@ -527,6 +531,8 @@ async function initModuleSystem() {
         const extHost = await import('./extension-host.js');
         // another tab's switch arrives as an extension record; the host has no feed import (the kit runs it feedless)
         registerFeedPatcher('extension', extHost.patchExtensionsFromFeed);
+        // the Online view's extension seam: the providers sit below the host, so it is handed down to them once
+        connectBrowseExtensions(extHost);
         window.ExtensionHost = {
             setEnabled: (id, on) => extHost.setExtensionEnabled(id, on, loadExtensionCSS),
             install: extHost.installExtension,
@@ -733,6 +739,11 @@ function setupLazyChats() {
                 resetViewDefaults: chats.resetViewDefaults,
                 composeText: chats.composeText,
                 sendText: chats.sendText,
+                regenerateReply: chats.regenerateReply,
+                continueReply: chats.continueReply,
+                stopReply: chats.stopReply,
+                assistantComposeText: chats.assistantComposeText,
+                assistantSendText: chats.assistantSendText,
                 attachPicture: chats.attachPicture,
                 seesPictures: chats.seesPictures,
             };
@@ -767,6 +778,12 @@ function setupLazyChats() {
     defineCommand('chat.open', ({ chatId, seq, messageId } = {}) => CoreAPI.openChatById(chatId, { seq, messageId }), { title: 'Open a chat' });
     defineCommand('chat.compose', composeFrom, { title: 'Put text in the composer' });
     defineCommand('chat.send', sendFrom, { title: 'Send a message as the reader' });
+    // the reply's three verbs, the reader's own: with no conversation open, the module not loaded included, each answers false
+    defineCommand('chat.regenerate', () => window.chatsModule?.regenerateReply?.() ?? false, { title: 'Write the last reply again' });
+    defineCommand('chat.continue', () => window.chatsModule?.continueReply?.() ?? false, { title: 'Carry the last reply on' });
+    defineCommand('chat.stop', () => window.chatsModule?.stopReply?.() ?? false, { title: 'Stop the reply being written' });
+    defineCommand('assistant.compose', assistantComposeFrom, { title: 'Put text in the Assistant\'s or the Studio\'s box' });
+    defineCommand('assistant.send', assistantSendFrom, { title: 'Send a line to the Assistant or the Studio' });
 }
 
 // the composer's two verbs: no conversation open, the module not loaded included, answers false
@@ -780,6 +797,26 @@ function composeFrom({ text, mode } = {}) {
 function sendFrom({ text } = {}) {
     if (typeof text !== 'string') throw new Error('chat.send: text must be a string');
     return window.chatsModule?.sendText?.(text) ?? false;
+}
+
+// the two panels' boxes: the Assistant's through the chats module, the Studio's through the creator that mounts it
+function panelVerbs(command, surface) {
+    if (surface === 'assistant') return { compose: window.chatsModule?.assistantComposeText, send: window.chatsModule?.assistantSendText };
+    if (surface === 'creator') { const creator = ModuleLoader.get('character-creator'); return { compose: creator?.studioComposeText, send: creator?.studioSendText }; }
+    throw new Error(`${command}: surface is 'assistant' or 'creator', not "${surface}"`);
+}
+
+// a panel never opened, its module not loaded included, answers false
+function assistantComposeFrom({ surface, text, mode } = {}) {
+    if (typeof text !== 'string') throw new Error('assistant.compose: text must be a string');
+    const how = mode ?? 'replace';
+    if (how !== 'replace' && how !== 'append') throw new Error(`assistant.compose: mode is 'replace' or 'append', not "${how}"`);
+    return panelVerbs('assistant.compose', surface).compose?.(text, how) ?? false;
+}
+
+function assistantSendFrom({ surface, text } = {}) {
+    if (typeof text !== 'string') throw new Error('assistant.send: text must be a string');
+    return panelVerbs('assistant.send', surface).send?.(text) ?? false;
 }
 
 

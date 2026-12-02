@@ -1985,6 +1985,36 @@ export const MIGRATIONS = [
                 : `[db] lorebook "${spaced}" keeps its name: it is only spaces`);
         }
     },
+    // 98: the name and creator keys read again under this step's fold, where a suffix stands apart from the name
+    (db) => {
+        // the keys as the rule reads them at this step, frozen here
+        const tidy = (s) => s.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/\s+/g, ' ').trim();
+        const apart = String.raw`(?:^|[\s\-_|:,.]+[\(\[\{]?\s*|[\(\[\{]\s*)`;
+        const suffixes = [String.raw`v(?:er(?:sion)?)?\.?\s*\d+[\)\]\}]?\s*$`, String.raw`v\d+(\.\d+)*$`,
+            String.raw`(?:updated?|fixed?|new|old|alt(?:ernate)?|edit(?:ed)?|copy|backup|nsfw)[\)\]\}]?\s*$`].map(end => new RegExp(apart + end, 'i'));
+        const nameKey = (raw) => {
+            if (!raw) return '';
+            const base = String(raw).normalize('NFKC').toLowerCase().trim();
+            return tidy(suffixes.reduce((name, suffix) => name.replace(suffix, ''), base)) || tidy(base) || base.replace(/\s+/g, ' ');
+        };
+        const placeholders = new Set(['anonymous', 'anon', 'unknown', 'deleted', 'n/a', 'na', 'none', 'user', 'admin', 'test', 'guest', 'character', 'null', 'undefined', '-', '?']);
+        const creatorKey = (raw) => {
+            const key = String(raw ?? '').normalize('NFKC').toLowerCase().trim().replace(/^@+/, '').replace(/[\s_-]/g, '');
+            return !key || placeholders.has(key) ? null : key;
+        };
+        const put = db.prepare('UPDATE character_fingerprints SET name_key = ?, name_key2 = ?, creator_key = ? WHERE char_id = ?');
+        // keyset pages: a statement still reading refuses the updates on its connection
+        const page = db.prepare(`SELECT c.rowid AS rid, c.id, c.name, c.creator, f.name_key, f.name_key2, f.creator_key
+            FROM characters c JOIN character_fingerprints f ON f.char_id = c.id WHERE c.rowid > ? ORDER BY c.rowid LIMIT 5000`);
+        for (let rows = page.all(0); rows.length; rows = page.all(rows[rows.length - 1].rid)) {
+            for (const r of rows) {
+                const full = nameKey(r.name);
+                const primary = String(r.name || '').includes('||') ? nameKey(String(r.name).split('||')[0]) : '';
+                const second = primary && primary !== full ? primary : null, by = creatorKey(r.creator);
+                if (full !== r.name_key || second !== r.name_key2 || by !== r.creator_key) put.run(full, second, by, r.id);
+            }
+        }
+    },
 ];
 
 // the two per-character chat counters, one expression for the triggers, the backfill and the invariant; last_chat_at is the newest sort_at
@@ -2215,6 +2245,15 @@ export function onLibraryOpen(fn) {
     return () => _openers.delete(fn);
 }
 
+// What runs on every library right after it closes, before the handle can open again: fn(db, handle)
+const _closers = new Set();
+
+/** @returns {Function} the removal */
+export function onLibraryClose(fn) {
+    _closers.add(fn);
+    return () => _closers.delete(fn);
+}
+
 /** Run fn over every library open now, for code that arrives after they opened. */
 export function forEachOpenLibrary(fn) {
     for (const [handle, db] of handles) fn(db, handle);
@@ -2287,14 +2326,22 @@ function migrate(db, paths) {
     runMigrationSteps(db, paths, current, MIGRATIONS.length);
 }
 
+function closeLibrary(db, handle) {
+    stopFtsMerge(db);
+    db.close();
+    for (const fn of _closers) {
+        try { fn(db, handle); } catch (e) { console.error(`[db] a library closer failed on ${handle}:`, e); }
+    }
+}
+
 export function closeDb(handle) {
     if (handle !== undefined) {
         const db = handles.get(handle);
-        if (db) { stopFtsMerge(db); db.close(); }
+        if (db) closeLibrary(db, handle);
         handles.delete(handle);
         return;
     }
-    for (const db of handles.values()) { stopFtsMerge(db); db.close(); }
+    for (const [h, db] of handles) closeLibrary(db, h);
     handles.clear();
 }
 

@@ -1,9 +1,10 @@
-// What the two review panels and the chat share: the review helpers, saved prompts, a turn's pictures, the live paint and the scroll pin
+// What the review panels and the chat share: review helpers, fenced blocks, saved prompts, a turn's pictures, the live paint, the scroll pin
 
 import CoreAPI from './core-api.js';
 import { seesPictures } from './connection-editor.js';
 import { wireCwinInputGrow, selectFieldHtml } from './chats/window.js';
 import { registerFeedPatcher } from './feed.js';
+import { hasBlocks, blockFor, renderBlock, EXT_BLOCK_EVENT } from './extension-host.js';
 
 const esc = (s) => CoreAPI.escapeHtml(s);
 
@@ -11,19 +12,83 @@ const esc = (s) => CoreAPI.escapeHtml(s);
 // reply), so everything per-card is keyed by seq + id.
 export const propKey = (seq, id) => `${seq}:${id}`;
 
-/** Drop the fenced proposal blocks (rendered as cards) from the prose by line walk; an unclosed block runs to the end. */
-export function stripBlocks(text, fences = ['cl-lore-edits', 'cl-chat-edits', 'cl-card-edits', 'cl-note-edits', 'cl-persona-edits', 'cl-read']) {
-    const out = [];
-    let inBlock = false;
+// ========================================
+// THE FENCED BLOCKS
+// ========================================
+
+/**
+ * A reply's prose without its fenced blocks (the app's proposals, an extension's own), by line walk; an unclosed block runs to the end.
+ * @returns {{ prose: string, blocks: Array<{ block: object, text: string }> }} blocks: the closed extension blocks, in reply order
+ */
+export function liftBlocks(text, fences = ['cl-lore-edits', 'cl-chat-edits', 'cl-card-edits', 'cl-note-edits', 'cl-persona-edits', 'cl-read']) {
+    const prose = [];
+    const blocks = [];
+    let open = null;
     for (const line of String(text ?? '').split(/\r?\n/)) {
-        const fence = line.match(/^[ \t]*(?:```|~~~)([A-Za-z0-9-]*)[ \t]*$/);
+        const fence = line.match(/^[ \t]*(`{3,}|~{3,})([A-Za-z0-9-]*)[ \t]*$/);
         if (fence) {
-            if (!inBlock && fences.includes(fence[1])) { inBlock = true; continue; }
-            if (inBlock) { inBlock = false; continue; }
+            const [, mark, lang] = fence;
+            if (open?.block) {
+                // an extension's block keeps a code block of its own: a fence with a language nests, a bare one closes the innermost
+                const top = open.nest.at(-1) ?? open.mark;
+                const bare = !lang && mark[0] === top[0] && mark.length >= top.length;
+                if (bare && !open.nest.length) {
+                    blocks.push({ block: open.block, text: open.lines.join('\n') });
+                    open = null;
+                    continue;
+                }
+                if (bare) open.nest.pop();
+                else if (lang) open.nest.push(mark);
+                open.lines.push(line);
+                continue;
+            }
+            // the app's fences and unclaimed text: three marks exactly, any fence line closing
+            if (mark.length === 3 && open) { open = null; continue; }
+            const block = !open && lang ? blockFor(lang) : null;
+            if (block || (!open && mark.length === 3 && fences.includes(lang))) { open = { block, mark, nest: [], lines: [] }; continue; }
         }
-        if (!inBlock) out.push(line);
+        if (!open) prose.push(line);
+        else if (open.block) open.lines.push(line);
     }
-    return out.join('\n').trim();
+    return { prose: prose.join('\n').trim(), blocks };
+}
+
+/** A reply's prose alone (liftBlocks): what a panel formats, as it streams and once settled. */
+export const stripBlocks = (text, fences) => liftBlocks(text, fences).prose;
+
+/**
+ * Draw the extension blocks of a panel's settled replies after their prose, each through its extension's render.
+ * @param {HTMLElement} body the panel body, its transcript just drawn
+ * @param {'assistant'|'creator'} surface
+ * @param {(seq: number) => ({ text: string, chatId?: string|null, charId?: string|null, sessionId?: string|null }|null)} replyOf
+ */
+export function drawExtBlocks(body, surface, replyOf) {
+    if (!hasBlocks()) return;
+    for (const row of body.querySelectorAll('.cas-msg.is-assistant[data-seq]')) {
+        const prose = row.querySelector('.cas-msg-body');
+        // the row's own box only: a reply's markup may carry the class
+        if (!prose || [...row.children].some(c => c.classList.contains('cas-ext-blocks'))) continue;
+        const seq = Number(row.getAttribute('data-seq'));
+        const reply = replyOf(seq);
+        if (!reply) continue;
+        const { blocks } = liftBlocks(reply.text);
+        if (!blocks.length) continue;
+        const box = document.createElement('div');
+        box.className = 'cas-ext-blocks';
+        prose.after(box);
+        for (const { block, text } of blocks) {
+            const el = document.createElement('div');
+            el.className = 'cas-ext-block';
+            el.setAttribute('data-ext-block', block.language);
+            box.appendChild(el);
+            renderBlock(block, el, { surface, chatId: reply.chatId ?? null, charId: reply.charId ?? null, sessionId: reply.sessionId ?? null, seq, text });
+        }
+    }
+}
+
+/** An extension's blocks come and go with it: redraw() draws the transcript again, the panel deciding whether it shows. */
+export function followBlocks(redraw) {
+    document.addEventListener(EXT_BLOCK_EVENT, () => redraw());
 }
 
 // ========================================
@@ -838,6 +903,99 @@ export function settingSelectHtml({ id, key, label, options, value, hint }) {
     return `<div class="cl-cwin-block">${selectFieldHtml({ id, key, label, options, value })}<p class="cl-cwin-hint">${esc(hint)}</p></div>`;
 }
 
+// a panel's personality: the library character whose voice it speaks in, the same block in both panels' settings
+
+/**
+ * The Personality block of a panel's settings; paintPersonality fills its two lines from the server's own answer.
+ * @param {{ who: string }} f who speaks in the voice, as the hint names them: "the assistant", "the partner"
+ */
+export function personalityFieldHtml({ who }) {
+    return `
+        <div class="cl-cwin-block" data-personality>
+            <div class="cl-cwin-field">
+                <span class="cl-cwin-field-label">Personality</span>
+                <span class="cas-set-voice" data-personality-name></span>
+            </div>
+            <div class="cas-set-actions">
+                <button type="button" class="cas-set-btn" data-cas-act="pick-personality">
+                    <i class="fa-solid fa-masks-theater"></i> Choose a Character
+                </button>
+                <button type="button" class="cas-set-btn" data-cas-act="clear-personality">
+                    <i class="fa-solid fa-rotate-left"></i> No Personality
+                </button>
+            </div>
+            <p class="cl-cwin-hint" data-personality-note hidden></p>
+            <p class="cl-cwin-hint">A character from your library whose voice ${esc(who)} speaks in. The description, the personality
+                and the example dialogue of its card are added after the prompt above, on every message; what
+                ${esc(who)} can do, and how it proposes changes, stays as it is.</p>
+        </div>`;
+}
+
+/**
+ * Fills a settings view's Personality block from what the server says it sends.
+ * @param {Element|null} root the settings view
+ * @param {string} key the panel's own setting, which holds the character's id
+ * @param {{sent: boolean, name?: string, chars?: number, why?: string}|null|undefined} said the context route's answer; undefined while it is not read
+ */
+export function paintPersonality(root, key, said) {
+    const block = root?.querySelector('[data-personality]');
+    if (!block) return;
+    const chosen = !!CoreAPI.getSetting(key);
+    const name = block.querySelector('[data-personality-name]');
+    const note = block.querySelector('[data-personality-note]');
+    // the route answers null for none chosen; a choice it has not answered for yet is a read on its way
+    const pending = chosen && !said;
+    const told = chosen && !pending;
+    name.textContent = !chosen ? 'None' : pending ? 'Reading…' : (said.name || 'Not found');
+    const tokens = told && said.sent ? Math.ceil(said.chars / 4) : 0;
+    // under the buttons: what a voice sent costs, or, as a warning, why the one chosen is left out
+    const line = !told ? ''
+        : said.sent ? `About ${tokens.toLocaleString()} ${tokens === 1 ? 'token' : 'tokens'} on every message.`
+        : said.why === 'story' ? 'Not used in this chat: it is this chat\'s own character, whose voice the assistant never takes on.'
+        : 'The character chosen could not be read: it is gone from your library, or its card has no description, personality or example dialogue.';
+    note.textContent = line;
+    note.hidden = !line;
+    note.classList.toggle('cas-over', told && !said.sent);
+    block.querySelector('[data-cas-act="clear-personality"]').disabled = !chosen;
+}
+
+/** The context view's line for a personality: the voice sent and its size, or the one chosen and that it is left out. */
+export function personalityContextHtml(said) {
+    if (!said) return '';
+    const story = said.why === 'story';
+    const title = said.sent ? 'Sent in full, after the prompt' : story ? 'The character of this chat is never the voice' : 'Could not be read';
+    const size = Number(said.chars || 0).toLocaleString();
+    const tail = said.sent ? `<span class="cas-entry-size">${size}</span>` : `<span class="cas-entry-tag">${story ? 'not used here' : 'not found'}</span>`;
+    return `
+        <section class="cl-cwin-group">
+            <h4 class="cl-cwin-group-title"><i class="fa-solid fa-masks-theater"></i>Personality</h4>
+            <div class="cl-cwin-fields"><div class="cas-book-entries">
+                <div class="cl-cwin-row cas-entry ${said.sent ? 'is-open' : 'is-off'}" title="${title}">
+                    <i class="fa-solid ${said.sent ? 'fa-circle-dot' : 'fa-circle'}"></i>
+                    <span class="cas-entry-title">${esc(said.name || 'The character chosen')}</span>
+                    ${tail}
+                </div>
+            </div></div>
+            <p class="cl-cwin-hint">The voice this panel speaks in, from its settings: the description, the personality and the
+                example dialogue of that character's card.</p>
+        </section>`;
+}
+
+/**
+ * A panel's Choose a Character and No Personality: the pick, or none, stored under the panel's setting and sent to the server.
+ * @param {string} key the panel's setting
+ * @param {boolean} pick true to ask the reader for a character, false to clear the choice
+ * @returns {Promise<boolean>} whether the choice changed, so the caller reads its context again
+ */
+export async function choosePersonality(key, pick) {
+    const id = pick ? (await CoreAPI.pickFromPalette({ kind: 'character', title: 'Speak as' }))?.id : '';
+    if (typeof id !== 'string' || id === String(CoreAPI.getSetting(key) || '')) return false;
+    CoreAPI.setSetting(key, id);
+    // the context route reads the setting, so the write goes out before anything asks about it
+    await CoreAPI.flushSettings();
+    return true;
+}
+
 // Format as it streams, as both panels offer it: an override of the chat's switch
 export const LIVE_FORMATTING_FIELD = Object.freeze({
     label: 'Format as it streams',
@@ -884,6 +1042,14 @@ const RETRY_STATUSES = new Set(['ambiguous', 'blind', 'gone', 'invalid', 'failed
 
 /** Whether a card offers Try again: refused as written, not set aside, and its kind of edit still on. */
 export const canRetry = (p, rejected, engineOn = true) => RETRY_STATUSES.has(p.status || 'ready') && !rejected && engineOn;
+
+/** What a Try again names from the cards as drawn: the reply's stamp and its retryable changes, ids narrowing them; null with none. */
+export function retryChoice(drawn, seq, ids, engineOn = () => true) {
+    const at = drawn.messages[seq]?.at;
+    const chosen = (drawn.proposals.get(seq)?.proposals || [])
+        .filter(p => canRetry(p, drawn.rejected.has(propKey(seq, p.id)), engineOn(p.engine)) && (!ids || ids.includes(p.id)));
+    return Number.isInteger(at) && chosen.length ? { chosen, retry: { at, ids: chosen.map(p => p.id), shown: chosen.map(p => p.change) } } : null;
+}
 
 /** The reader turn a Try again posts: each change as its card names it, with its status line; the model gets the full reason apart. */
 export function retryAskText(items) {
@@ -1046,6 +1212,16 @@ export function repaintReviewCard(seq, id, render, { scope = '', carryPick = tru
     const pick = fresh?.querySelector('.cas-prop-pick');
     if (carryPick && pick && !pick.disabled && typeof picked === 'boolean') pick.checked = picked;
     if (fresh && after) after(fresh);
+}
+
+/** A reply's verdicts landing after its paint: they replace the row's, or go in as its last part, where a full draw puts them. */
+export function placeProposals(row, html) {
+    // the row's own parts: a reply's purified markup may carry these classes
+    const own = (cls) => [...row.children].find(c => c.classList.contains(cls));
+    const existing = own('cas-props');
+    if (existing) existing.outerHTML = html;
+    // a row being edited has no reply text and shows no verdicts
+    else if (own('cas-msg-body')) row.insertAdjacentHTML('beforeend', html);
 }
 
 /**
@@ -1300,6 +1476,15 @@ export function wirePanelComposer({ box, send, ...pictures }) {
     });
     wirePictureInputs({ box, ...pictures });
     return wireCwinInputGrow(box);
+}
+
+/** Text into a panel's box as typing puts it, the caret at its end; fit is wirePanelComposer's answer. */
+export function composePanelText(box, text, mode, fit) {
+    box.value = mode === 'append' && box.value ? `${box.value}\n${text}` : text;
+    fit();
+    box.setSelectionRange(box.value.length, box.value.length);
+    // a phone keeps its keyboard down until the reader taps the box
+    if (!CoreAPI.isMobileMode()) box.focus();
 }
 
 /** A turn's pictures full screen from the i-th, each by its stored file (url as the server answers it). */

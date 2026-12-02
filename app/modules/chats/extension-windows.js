@@ -3,7 +3,7 @@
 import CoreAPI from '../core-api.js';
 import { getChatWindows, windowShows, windowsAsk, EXT_WINDOW_EVENT } from '../extension-host.js';
 import { callOwner } from '../ext-registry.js';
-import { registerFeedPatcher } from '../feed.js';
+import { registerFeedPatcher, settingsTouched } from '../feed.js';
 import { mountChatWindow, openChatWindow, closeChatWindow, registerChatWindow } from './window.js';
 
 const esc = (s) => CoreAPI.escapeHtml(s);
@@ -156,7 +156,7 @@ export function onDoorsSynced(fn) {
 // another tab's Phone list, or an extension's setting a when() reads, after the shell adopted it
 function patchDoorsFromFeed(records) {
     const asks = windowsAsk();
-    if (records && !records.some(r => r.all || (r.ids || []).some(k => k === PHONE_HIDDEN || (asks && String(k).startsWith('ext:'))))) return;
+    if (!settingsTouched(records, (k) => k === PHONE_HIDDEN || (asks && String(k).startsWith('ext:')))) return;
     syncWindows();
 }
 

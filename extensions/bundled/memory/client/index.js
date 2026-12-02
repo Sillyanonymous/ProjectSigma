@@ -250,14 +250,14 @@ export default {
                 <div class="settings-row">
                     <label>Update after this many new messages</label>
                     <div class="settings-input-group u-row">
-                        <input type="number" class="glass-input mem-count" data-mem-num="every" ${range('every')} step="1" value="${esc(setting('every'))}">
+                        <input type="number" class="glass-input settings-input-sm mem-count" data-mem-num="every" ${range('every')} step="1" value="${esc(setting('every'))}">
                         <span class="settings-hint u-m-0">0 = only when you ask, in the chat's Memory window</span>
                     </div>
                 </div>
                 <div class="settings-row">
                     <label>Leave out the newest messages</label>
                     <div class="settings-input-group u-row">
-                        <input type="number" class="glass-input mem-count" data-mem-num="keep" ${range('keep')} step="1" value="${esc(setting('keep'))}">
+                        <input type="number" class="glass-input settings-input-sm mem-count" data-mem-num="keep" ${range('keep')} step="1" value="${esc(setting('keep'))}">
                         <span class="settings-hint u-m-0">The prompt holds them already</span>
                     </div>
                 </div>

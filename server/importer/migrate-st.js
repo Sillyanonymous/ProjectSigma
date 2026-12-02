@@ -85,7 +85,7 @@ function probeStatements(db) {
 // the char already holding this file's PORTABLE identity, oldest-import semantics
 function probeIdentityOwner(stmts, info) {
     if (!stmts) return null;
-    // adopted uuids ARE the id; there is no cl_uid alias kind anymore
+    // an adopted uuid IS the id, so it is looked up as one
     if (info.clUid && stmts.byId.get(info.clUid)) return info.clUid;
     if (info.versionUid) {
         const row = stmts.byAlias.get('version_uid', info.versionUid);
@@ -107,7 +107,7 @@ function probeIdentityOwner(stmts, info) {
 export function scanStDir(userDir, { only = null, sample = null, excludeTags = [], onProgress = null } = {}, db = null) {
     const charactersDir = path.join(userDir, 'characters');
     if (!fs.existsSync(charactersDir)) {
-        throw new Error(`no characters/ folder under ${userDir}; point at the ST user data dir (eg. data/default-user)`);
+        throw new Error(`no characters/ folder under ${userDir}; point at the SillyTavern user data folder (for example data/default-user)`);
     }
     const stmts = probeStatements(db);
     const exclude = excludeTags.map(t => t.toLowerCase());

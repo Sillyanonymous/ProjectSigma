@@ -231,6 +231,7 @@ has an environment variable, the variable wins over the file.
 | `cors` | `CL_CORS` (comma-separated) | none | The other origins whose pages may call the API, such as a dashboard or tool of your own served from another address (`*` for any) |
 | `hosts` | `CL_HOSTS` (comma-separated) | none | With multi-user off, the machine names the server answers besides IP addresses and localhost, so a page on another site that points its own name here is refused |
 | `openBrowser` | `CL_OPEN_BROWSER` (`true` or `false`) | `true` | Whether the launchers open the browser once the server answers; `false` for a server run headless, as a service, or with a tab already open |
+| `libraryMemory` | `CL_LIBRARY_MEMORY` (`true` or `false`) | `true` | Whether an account may have its library loaded into memory and kept there (Settings > General > Search Index); `false` switches that off for every account, and the server reads no library file for it, the look for a slow disk included |
 
 These are set only in the environment:
 

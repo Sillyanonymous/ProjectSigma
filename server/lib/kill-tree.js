@@ -15,13 +15,26 @@ export function killTree(proc, signal) {
     } catch { /* already gone */ }
 }
 
-/** Run stop when the server ends (exit, SIGTERM, SIGINT); a signal is raised again after it, so it still ends the process. */
+// a kill, a Ctrl+C, and a closed terminal (which the launcher passes on)
+const END_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+
+/**
+ * Run stop when the server ends (exit or an end signal); a signal is raised again after it, so it still ends the process.
+ * @returns {() => void} takes the listeners off again, for a stop whose child ends before the server
+ */
 export function onServerExit(stop) {
+    const onSignal = (signal) => {
+        stop();
+        // run once: the exit a refused raise ends with would run it again
+        process.removeListener('exit', stop);
+        if (process.listenerCount(signal)) return;
+        // Windows raises no SIGHUP, so the server ends by its own exit
+        try { process.kill(process.pid, signal); } catch { process.exit(129); }
+    };
     process.once('exit', stop);
-    for (const signal of ['SIGTERM', 'SIGINT']) {
-        process.once(signal, () => {
-            stop();
-            if (!process.listenerCount(signal)) process.kill(process.pid, signal);
-        });
-    }
+    for (const signal of END_SIGNALS) process.once(signal, onSignal);
+    return () => {
+        process.removeListener('exit', stop);
+        for (const signal of END_SIGNALS) process.removeListener(signal, onSignal);
+    };
 }

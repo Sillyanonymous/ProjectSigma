@@ -447,7 +447,7 @@ async function openImportReview(file) {
         // v1 packs keyed characters by filename and cannot be collision-checked or
         // snapshotted safely; the extension era is the migration tool's job now
         if (manifest.version !== 2 || manifest.characters.some(c => !c?.uid)) {
-            throw new Error('This bundle was exported by an older Project Σ or the SillyTavern extension. '
+            throw new Error('This bundle was exported by an older Project Σ or the Character Library extension. '
                 + 'Re-export it from a current install, or use the SillyTavern migration tool for extension-era data.');
         }
         state.zip = zip;

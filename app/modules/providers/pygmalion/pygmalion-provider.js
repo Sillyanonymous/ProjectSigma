@@ -235,14 +235,12 @@ class PygmalionProvider extends ProviderBase {
             if (results.length === 0) return null;
 
             const normalizedName = name.toLowerCase().trim();
-            const match = results.find(r => (r.name || '').toLowerCase().trim() === normalizedName);
+            // strict: the same name and the same creator (case-blind), among every namesake the search answered
+            const creatorLower = localCreator.toLowerCase();
+            const match = results.find(r => (r.name || '').toLowerCase().trim() === normalizedName && (r.creator || '').trim().toLowerCase() === creatorLower);
             if (!match) return null;
-
-            // Strict creator verification: an exact (case-insensitive) match on both sides.
-            // Names alone are too ambiguous.
-            const remoteCreator = (match.creator || '').trim();
-            if (!remoteCreator) return null;
-            if (localCreator.toLowerCase() !== remoteCreator.toLowerCase()) return null;
+            // the creator both sides share counts only when it is no placeholder: the server holds that list
+            if (!(await this.hasRealCreator(cardData))) return null;
 
             // Fetch full detail purely for listing-name + gallery flag.
             // Do NOT replace descriptive fields on the user's local card.

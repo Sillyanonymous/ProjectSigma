@@ -89,6 +89,7 @@ export function realmCardHtml(row) {
             <div class="browse-card-image">
                 <img data-src="${escapeHtml(picture)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${badges ? `<div class="browse-feature-badges">${badges}</div>` : ''}
+                ${view.resultActionsHtml(row)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -149,6 +150,7 @@ async function loadCharacters(append = false) {
         let { rows, hasMore } = await searchRealm(query());
         if (thisToken !== realmLoadToken || !delegatesInitialized) return;
         await realmBrowseView.probeHits(rows);
+        if (thisToken !== realmLoadToken || !delegatesInitialized) return;
 
         const activeRows = activeFeatureRows(REALM_FEATURE_FILTERS, realmFeatureState);
         const filtering = activeRows.length > 0 || view.persistentExcludeTags().length > 0;
@@ -159,9 +161,12 @@ async function loadCharacters(append = false) {
         while (filtering && hasMore && rows.length < 30 && autoFetches < 3 && delegatesInitialized) {
             autoFetches++;
             realmPage++;
-            const more = await searchRealm(query());
+            const more = await searchRealm(query()).catch(() => null);
             if (thisToken !== realmLoadToken || !delegatesInitialized) return;
+            // a top-up that failed loses nothing in hand: its page is the next one asked
+            if (!more) { realmPage--; break; }
             await realmBrowseView.probeHits(more.rows);
+            if (thisToken !== realmLoadToken || !delegatesInitialized) return;
             rows = rows.concat(passesClientFilters(more.rows, activeRows));
             hasMore = more.hasMore;
         }
@@ -192,6 +197,8 @@ async function loadCharacters(append = false) {
     } catch (err) {
         if (thisToken !== realmLoadToken) return;
         console.error('[RealmBrowse] Search error:', err);
+        // the page that failed is the one the next ask wants
+        if (append) realmPage--;
         showToast(`RisuAI Realm search failed: ${err.message}`, 'error');
         if (!append && grid) {
             renderBrowseError(grid, {
@@ -644,6 +651,16 @@ class RealmBrowseView extends BrowseView {
 
     rerenderGrid() {
         realmGridRenderedCount = 0;
+        renderGrid(realmRows, false);
+    }
+
+    /** Another extension's list as the grid's results: one page, no more, the search in flight dropped. */
+    showResults(rows) {
+        realmLoadToken++;
+        realmIsLoading = false;
+        realmRows = rows;
+        realmPage = 0;
+        realmHasMore = false;
         renderGrid(realmRows, false);
     }
 

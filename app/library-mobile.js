@@ -1304,6 +1304,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     (window._overlayRegistry || []).find(r => r.id === 'clConfirmOverlay')?.close(cc);
                     return true;
                 }
+                // a layer over everything (the palette's picker, opened by a door of these details) is neither kind below: its own close first
+                if (closeTopRegistered((window._overlayRegistry || []).filter(r => !r.viewLevel && r.tier <= 0))) return true;
                 // Close the topmost unpinned modal first (one opened over charModal); an elevated open pins
                 // the ones below with an important z-index.
                 const visible = [...document.querySelectorAll('.confirm-modal:not(.hidden), .cl-modal.visible')];
@@ -1516,7 +1518,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const oldClasses = m.oldValue || '';
 
                 if (el.classList.contains('modal-overlay') || el.classList.contains('confirm-modal') ||
-                    el.classList.contains('ccs-panel') || el.classList.contains('creator-import-overlay')) {
+                    el.classList.contains('ccs-panel')) {
                     const wasHidden = oldClasses.includes('hidden');
                     const isHidden = el.classList.contains('hidden');
                     if (wasHidden && !isHidden) {
@@ -1569,8 +1571,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     if (node.classList.contains('gv-modal') || node.classList.contains('cl-modal')) {
                         classObserver.observe(node, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
                     }
-                    if (node.classList.contains('ccs-panel') ||
-                        node.classList.contains('creator-import-overlay')) {
+                    if (node.classList.contains('ccs-panel')) {
                         classObserver.observe(node, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
                         // Inject + show fire same tick; push guard if already visible
                         if (!node.classList.contains('hidden')) pushGuard();
@@ -2045,6 +2046,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             mtFollowSortChip._syncLabel();
             syncMode();
             syncMtNsfwState();
+            syncFeaturesChip(mtFeaturesChip, getIds());
             syncSort();
             syncSubSort();
             syncMtTags();
@@ -2262,6 +2264,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     genericProviderLabel.textContent = prov ? prov.name : 'Online';
                     genericSortChip._syncLabel();
                     syncGenericNsfwState();
+                    syncFeaturesChip(genericFeaturesChip, ids);
                     // a view without the control (the lorebook kind) gets no dead chip
                     genericTagsChip.hidden = !ids?.tags;
                     genericFeaturesChip.hidden = !ids?.filters;
@@ -2304,6 +2307,12 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         chip.className = 'mobile-filter-chip';
         chip.innerHTML = html;
         return chip;
+    }
+
+    // the Features chip lights as the hidden bar button does: a filter set, or an extension's list showing
+    function syncFeaturesChip(chip, ids) {
+        const realBtn = ids?.filters ? document.getElementById(ids.filters) : null;
+        chip.classList.toggle('active', !!realBtn?.classList.contains('has-filters'));
     }
 
     function createSettingsSelectChip(getRealSelect, title, afterSelect) {
@@ -2837,6 +2846,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             let collapsedAt = 0;
             // Suppresses scroll-driven header toggles while layout settles.
             let toggleCooldownUntil = 0;
+            let cooldownRecheck = null;
 
             function handleScroll() {
                 if (!scrollBody) return;
@@ -2851,6 +2861,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
                 if (Date.now() < toggleCooldownUntil) {
                     lastScrollY = y;
+                    // a scroll ending in here is read once it is over, or a header folded just before the top stays shut there
+                    cooldownRecheck ??= setTimeout(() => { cooldownRecheck = null; handleScroll(); }, toggleCooldownUntil - Date.now() + 1);
                     return;
                 }
 
@@ -2899,6 +2911,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     scrollBody.classList.remove('snap-active');
                 }
                 glass.classList.remove('header-collapsed');
+                clearTimeout(cooldownRecheck);
+                cooldownRecheck = null;
                 lastScrollY = 0;
                 attached = false;
                 scrollBody = null;
@@ -3928,12 +3942,17 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         function openActionsFor(e, controls) {
             const menu = window.ModuleLoader?.get('context-menu');
             if (!menu?.showItems) return;
-            const items = [...controls.querySelectorAll('.cl-btn:not(.mobile-more-actions-btn):not(.close-btn)')].map(orig => ({
+            const row = (orig) => ({
                 icon: [...(orig.querySelector('i')?.classList || [])].filter(k => k.startsWith('fa')).join(' ') || 'fa-solid fa-circle',
                 label: (orig.textContent.trim() || orig.title || orig.getAttribute('aria-label') || '').replace(/\s+/g, ' '),
                 disabled: orig.disabled || orig.classList.contains('disabled'),
                 action: () => orig.click(),
-            }));
+            });
+            // the import leads, set apart, in the state the quick import icon would show: the action used most
+            const source = findPrimarySourceBtn(controls);
+            const tone = { primary: 'is-primary', warning: 'is-primary is-warning', secondary: 'is-primary is-done' };
+            const items = source ? [{ ...row(source), className: tone[importStateOf(source)] }, { type: 'separator' }] : [];
+            controls.querySelectorAll('.cl-btn:not(.mobile-more-actions-btn):not(.close-btn)').forEach(orig => { if (orig !== source) items.push(row(orig)); });
             // The favorite heart lives in the header meta line, which is hidden on
             // mobile; providers that support favoriting mark it with .browse-fav-toggle
             const favBtn = controls.closest('.browse-char-modal')?.querySelector('.browse-fav-toggle');
@@ -3941,6 +3960,16 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const faved = favBtn.classList.contains('favorited');
                 items.push({ icon: `fa-${faved ? 'solid' : 'regular'} fa-heart`, label: faved ? 'Unfavorite' : 'Favorite', action: () => favBtn.click() });
             }
+            // an extension's buttons live in the same hidden line; a toggle says when it is on
+            controls.closest('.browse-char-modal')?.querySelectorAll('.browse-result-actions[data-result-key] > button[data-result-action]').forEach(btn => {
+                items.push({
+                    icon: btn.querySelector('i')?.className || 'fa-solid fa-circle',
+                    label: btn.getAttribute('aria-label') || '',
+                    ...(btn.getAttribute('aria-pressed') === 'true' ? { hint: 'On' } : {}),
+                    action: () => btn.click(),
+                });
+            });
+            if (items.at(-1)?.type === 'separator') items.pop();
             if (!items.length) return;
             const r = e.currentTarget.getBoundingClientRect();
             menu.showItems(e, items, { x: r.left, y: r.bottom });
@@ -3957,6 +3986,13 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             return null;
         }
 
+        // the import's state from the classes stampImportButton writes: a possible match, In Library, or ready
+        function importStateOf(sourceBtn) {
+            if (sourceBtn.classList.contains('cl-btn-warning')) return 'warning';
+            if (sourceBtn.classList.contains('cl-btn-secondary')) return 'secondary';
+            return 'primary';
+        }
+
         function syncQuickImportState(quickBtn, sourceBtn) {
             if (!sourceBtn) {
                 quickBtn.setAttribute('data-state', 'primary');
@@ -3964,11 +4000,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 quickBtn.disabled = false;
                 return;
             }
-            let state = 'primary';
-            // the classes stampImportButton writes
-            if (sourceBtn.classList.contains('cl-btn-warning')) state = 'warning';
-            else if (sourceBtn.classList.contains('cl-btn-secondary')) state = 'secondary';
-            quickBtn.setAttribute('data-state', state);
+            quickBtn.setAttribute('data-state', importStateOf(sourceBtn));
             const icon = sourceBtn.querySelector('i');
             if (icon) {
                 quickBtn.innerHTML = '';

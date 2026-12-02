@@ -913,23 +913,6 @@
     </div>
 
     <!-- Provider Link Modal -->
-    <div id="linkLorebookModal" class="cl-modal cl-modal-drawer cl-drawer-partial">
-        <div class="cl-modal-content lorebook-link-modal-content" data-fw-min="360x360">
-            <div class="cl-modal-header">
-                <h3><i class="fa-solid fa-book-atlas cl-modal-header-icon"></i> Link Lorebook</h3>
-                <button class="cl-modal-close" id="linkLorebookCloseBtn" title="Close"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-            <div class="cl-modal-body lorebook-link-body">
-                <div class="lorebook-link-subhead" id="linkLorebookSubhead"></div>
-                <div class="lorebook-link-search-wrap">
-                    <i class="fa-solid fa-magnifying-glass"></i>
-                    <input type="search" id="linkLorebookSearch" class="cl-input lorebook-link-search" placeholder="Search lorebooks..." autocomplete="off">
-                </div>
-                <div class="lorebook-link-list" id="linkLorebookList"></div>
-            </div>
-        </div>
-    </div>
-
     <div id="providerLinkModal" class="cl-modal">
         <div class="cl-modal-content provider-link-modal-content">
             <div class="cl-modal-header">
@@ -1740,9 +1723,11 @@ https://jannyai.com/characters/uuid_slug
                                         <option value="daily">Daily</option>
                                         <option value="weekly">Weekly</option>
                                     </select>
-                                    <label class="u-m-0" for="settingsBackupKeep">Keep</label>
-                                    <input class="glass-input settings-input-sm" type="number" id="settingsBackupKeep" min="1" max="50" value="5">
-                                    <span class="settings-hint u-m-0">most recent</span>
+                                    <span class="u-row">
+                                        <label class="u-m-0" for="settingsBackupKeep">Keep</label>
+                                        <input class="glass-input settings-input-sm" type="number" id="settingsBackupKeep" min="1" max="50" value="5">
+                                        <span class="settings-hint u-m-0">most recent</span>
+                                    </span>
                                 </div>
                             </div>
                             <div class="settings-row">
@@ -1855,12 +1840,35 @@ https://jannyai.com/characters/uuid_slug
                                 <span class="settings-hint">Edits leave the search index in pieces, and searches that read from the disk get slower with every piece. The figures above say how many times slower than a tidy index. Once an index reaches 2.0×, it is tidied in the background the next time the app sits idle for two minutes, and the tidy-up pauses the moment you click, type or scroll again. Tidy Now tidies every index straight away while you keep working.</span>
                             </div>
 
-                            <div class="settings-row">
+                            <div class="settings-row" id="preloadLibraryRow">
                                 <label>
-                                    <input type="checkbox" class="cl-switch-input" id="settingsPreloadLibrary" checked><span class="cl-switch" aria-hidden="true"></span> Load the library into memory at startup
+                                    <input type="checkbox" class="cl-switch-input" id="settingsPreloadLibrary"><span class="cl-switch" aria-hidden="true"></span> Load the library into memory at startup
                                 </label>
-                                <span class="settings-hint">A few seconds after the server starts, it reads your library once in the background, so your system keeps it in memory and the first search after a restart is as quick as the rest. On a hard drive this means some seconds of disk activity after each start. Your system gives the memory back whenever another program needs it, and a library too large for a quarter of the free memory is left out. Takes effect at the next server start.</span>
+                                <span class="settings-hint">For a library on a hard drive; an SSD reads quickly enough without it. A few seconds after the server starts, it reads your library once in the background, so your system keeps it in memory and the first search after a restart is as quick as the rest. On a hard drive this means some seconds of disk activity after each start. Your system gives the memory back whenever another program needs it, and a library too large for a quarter of the free memory is left out. Takes effect at the next server start, and straight away for Keep it in memory below.</span>
+                                <span class="settings-hint" id="libraryMemoryOffNote" hidden>Switched off for every account by this server's administrator.</span>
                             </div>
+                            <div class="settings-row settings-row-indent" id="keepLibraryWarmRow">
+                                <label>
+                                    <input type="checkbox" class="cl-switch-input" id="settingsKeepLibraryWarm"><span class="cl-switch" aria-hidden="true"></span> Keep it in memory
+                                </label>
+                                <div class="settings-input-group u-row">
+                                    <label class="u-m-0" for="settingsKeepLibraryWarmMinutes">Check every</label>
+                                    <input class="glass-input settings-input-sm" type="number" id="settingsKeepLibraryWarmMinutes" min="1" max="1440" value="10">
+                                    <span class="settings-hint u-m-0">minutes</span>
+                                </div>
+                                <span class="settings-hint">After a while your system can drop the library from memory, for example when another program needs the room, and the next search reads it off the disk again. With this on, the server checks every few minutes, and again when you start using the app after a break, and reads the library in again only when it was dropped. A check takes well under a millisecond while the library is in memory. Needs the startup load above.</span>
+                            </div>
+                            <details class="bk-list-wrap settings-row-indent" id="libraryMemoryAdvanced">
+                                <summary class="bk-list-summary">Advanced</summary>
+                                <div class="settings-row" id="keepLibraryWarmIdleRow">
+                                    <div class="settings-input-group u-row">
+                                        <label class="u-m-0" for="settingsKeepLibraryWarmIdleHours">Pause the checks after</label>
+                                        <input class="glass-input settings-input-sm" type="number" id="settingsKeepLibraryWarmIdleHours" min="0" max="8760" value="24">
+                                        <span class="settings-hint u-m-0">hours</span>
+                                    </div>
+                                    <span class="settings-hint">Once nobody has used the app for this long, the checks stop, so a server left alone lets its disk rest. Your first click starts them again, and the first search after such a break can be slow once. 0 never pauses.</span>
+                                </div>
+                            </details>
 
                             <details class="bk-list-wrap" id="sixListWrap">
                                 <summary class="bk-list-summary">Each index</summary>
@@ -2396,7 +2404,7 @@ https://jannyai.com/characters/uuid_slug
                                     </div>
                                 </div>
                                 <div class="settings-group">
-                                    <div class="settings-group-title"><i class="fa-solid fa-ban"></i> Exclude Tags <i class="fa-solid fa-circle-info datacat-exclude-info" title="Client-side filter, case-insensitive on tag slugs (eg. female, nsfw).&#10;&#10;DataCat's default unsorted view returns no tag data, so excludes have no effect there; switch to any sort (Fresh, JanitorAI) to enable filtering."></i></div>
+                                    <div class="settings-group-title"><i class="fa-solid fa-ban"></i> Exclude Tags <i class="fa-solid fa-circle-info datacat-exclude-info" title="Client-side filter, case-insensitive on tag slugs (for example female, nsfw).&#10;&#10;DataCat's default unsorted view returns no tag data, so excludes have no effect there; switch to any sort (Fresh, JanitorAI) to enable filtering."></i></div>
                                     <div class="settings-row">
                                         <div class="provider-exclude-tags-container">
                                             <div class="provider-exclude-tags-pills" id="datacatExcludeTagsPills"></div>

@@ -79,7 +79,7 @@ export function fitToBudget(assemble, history, { maxContext = 0, reserveForReply
     let messages = assemble(history, floor);
     let tokens = estimateMessagesTokens(messages);
 
-    // No budget configured means the old behaviour: send it and let the provider judge.
+    // No budget configured: send it and let the provider judge.
     if (!Number.isFinite(maxContext) || maxContext <= 0) {
         return { messages, history, trimmed: 0, stoodIn: floor, tokens, overBudget: false };
     }

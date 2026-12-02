@@ -24,7 +24,7 @@ export interface ClientExtension {
 /** What init is handed: api 2, the part promised not to break casually. */
 export interface ExtensionContext {
     /** The host's extension api, '<major>.<minor>': the minor counts the batches of doors added within the major. */
-    readonly apiVersion: '2.11';
+    readonly apiVersion: '2.12';
     /** Your row in the server's inventory: its reading of your manifest.json. */
     readonly manifest: ManifestRow;
     /** The facade the app's own modules use, every function it exports; not typed here. What you register through onViewEnter, onViewExit, onCharactersDeleted, storeWatch or onJob answers its removal and is undone when you are switched off; a notifications section from registerNotificationSection answers its node and is taken out then too, or sooner by removeNotificationSection(id); its id is yours alone, held under your extension's name, so it never replaces the app's section or another extension's. */
@@ -125,6 +125,8 @@ export interface ExtensionMessages {
     shown(msg: Readonly<Message> | null | undefined): string;
     /** FNV-1a over a text, as eight hex digits, the same as your server half's ctx.messages.digest. */
     digest(text: string): string;
+    /** Asks the open conversation to draw a message again, by its place, or every message with no place: your message.render and message.enhance run on it afresh. For what they decide on that no write to the message announces. Nothing happens for a message not on screen, or when asked from inside one of those hooks. */
+    repaint(seq?: number): void;
 }
 
 export interface ExtensionStorage {
@@ -199,6 +201,8 @@ export interface ExtensionUi {
     connectionSelect(select: HTMLSelectElement, opts?: { key?: string | null }): Promise<{ gone: boolean }>;
     /** contribute('<slot>', spec) by the menu's word: a verb in one of the app's menus. */
     addAction<W extends keyof ActionSlots>(slot: W, spec: Slots[ActionSlots[W]]['spec']): void;
+    /** Ask a slot's buttons again (when(), pressed()), or your showing browse.list; key narrows browse.result.action to one result. Throws for another slot. */
+    refresh(slotId: 'composer.action' | 'character.bulk.action' | 'browse.result.action' | 'browse.list', key?: string): void;
 }
 
 export interface ExtensionProviders {
@@ -269,6 +273,7 @@ export interface ActionSlots {
     lore: 'lore.entry.action';
     chatCard: 'chat.card.action';
     composer: 'composer.action';
+    browseResult: 'browse.result.action';
 }
 
 export interface ActionSpec<C> {
@@ -281,6 +286,36 @@ export interface ActionSpec<C> {
     /** Asked each time its surface shows it (a menu opening, the composer's strip drawing), synchronously; false hides it. */
     when?(context: C): boolean;
     run(context: C): void | Promise<void>;
+}
+
+/** A button on an Online result card and in its preview; a pressed() makes it a toggle. */
+export interface BrowseResultActionSpec extends ActionSpec<SlotContext<'browse.result.action'>> {
+    /** Whether it shows pressed, asked as it draws, synchronously; a run settling and ctx.ui.refresh ask again. */
+    pressed?(context: SlotContext<'browse.result.action'>): boolean;
+}
+
+/** A list of your own, a row in an Online site's Features menu; checked, the site's grid draws its rows. */
+export interface BrowseListSpec {
+    /** [a-z][a-z0-9-]{0,31}, unique within your extension. */
+    id: string;
+    /** Up to 40 characters. */
+    label: string;
+    /** A Font Awesome solid name, like fa-bookmark. */
+    icon: string;
+    /** The site it shows on, its provider id, or '*' for every site that can draw a list. */
+    providerId: string;
+    /** Asked as the menu is built, synchronously; false leaves the row out. */
+    when?(context: SlotContext<'browse.list'>): boolean;
+    /** The rows to draw, in the site's own row shape (what its search answers), in the order to show them. */
+    list(context: SlotContext<'browse.list'>): ReadonlyArray<object> | Promise<ReadonlyArray<object>>;
+}
+
+/** A fenced block of yours in a reply of the Assistant or the Creator Studio: its language is '<your id>-<id>'. */
+export interface AssistantBlockSpec {
+    /** [a-z][a-z0-9-]{0,31}, unique within your extension; the fence the model writes is '<your id>-<id>'. */
+    id: string;
+    /** Draws a closed block into its own element after the reply's prose, each time the transcript is drawn. */
+    render(el: HTMLElement, context: SlotContext<'assistant.block'>): void | Promise<void>;
 }
 
 export interface ChatWindowSpec {
@@ -577,6 +612,8 @@ export interface InventoryRow {
     readonly bundled: boolean;
     readonly git: boolean;
     readonly defaultOff: boolean;
+    /** The group it shares one seat with ("theme"): switching it on switches the group's others off for that account. */
+    readonly exclusive: string | null;
     readonly settings: Readonly<Record<string, unknown>>;
     readonly contributes: readonly string[] | null;
     readonly lazy: LazyBlock | null;

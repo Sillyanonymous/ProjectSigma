@@ -323,6 +323,52 @@ export default {
                 if (!written) CoreAPI.showToast('The composer is busy sending; try again in a moment', 'info');
             },
         });
+        // a toggle on an Online site's result cards and preview: pressed() is asked as it draws, again once a run settles
+        const wavedResults = new Map();
+        ctx.ui.contribute('browse.result.action', {
+            id: 'wave', label: 'Wave at This Result', icon: 'fa-hand',
+            pressed: ({ providerId, key }) => wavedResults.has(`${providerId}:${key}`),
+            run: ({ providerId, key, hit }) => {
+                const id = `${providerId}:${key}`;
+                if (!wavedResults.delete(id)) wavedResults.set(id, { providerId, hit });
+                const name = typeof hit.name === 'string' ? hit.name : key;
+                CoreAPI.showToast(wavedResults.has(id) ? `Waved at ${name}` : `Stopped waving at ${name}`, 'info');
+                // the list showing in a grid drops a row stopped waving at
+                ctx.ui.refresh('browse.list');
+            },
+        });
+        // the rows waved at on a site, its grid drawing them from the site's Features menu
+        ctx.ui.contribute('browse.list', {
+            id: 'waved', label: 'Waved At', icon: 'fa-hand', providerId: '*',
+            list: ({ providerId }) => [...wavedResults.values()].filter(w => w.providerId === providerId).map(w => w.hit),
+        });
+        // a fenced block of ours in an Assistant or Studio reply (```hello-world-wave), drawn once it closes; the waves source asks for one
+        ctx.ui.contribute('assistant.block', {
+            id: 'wave',
+            render: (el, { surface, text }) => {
+                const line = text.trim() || `${ctx.settings.get('greeting')}!`;
+                el.classList.add('hw-block');
+                el.innerHTML = '<i class="fa-solid fa-hand" aria-hidden="true"></i><span class="hw-line"></span>';
+                el.querySelector('.hw-line').textContent = line;
+                // the Studio has no conversation to write into
+                if (surface !== 'assistant') return;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'hw-wave';
+                btn.textContent = 'Write It into the Composer';
+                btn.addEventListener('click', async () => {
+                    const written = await ctx.commands.run('chat.compose', { text: line, mode: 'append' });
+                    if (!written) CoreAPI.showToast('The composer is busy sending; try again in a moment', 'info');
+                });
+                el.appendChild(btn);
+            },
+        });
+        // state changed outside a run: the drawn buttons and the list are asked again
+        ctx.commands.register('forget-waves', () => {
+            wavedResults.clear();
+            ctx.ui.refresh('browse.result.action');
+            ctx.ui.refresh('browse.list');
+        }, { title: 'Forget the waves at Online results' });
         // when() decides as the menu opens, against the view it opens on
         ctx.ui.contribute('app.action', {
             id: 'tour', label: 'Hello World Tour', icon: 'fa-hand',

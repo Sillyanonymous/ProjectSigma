@@ -33,6 +33,19 @@
     background: rgba(var(--cl-warning-bright-rgb), 0.15) !important;
 }
 
+/* a notice (something to read, nothing running or wrong): the accent dot the phone's More button shows */
+.gallery-sync-btn.notif-notice::after {
+    content: '';
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    width: 9px;
+    height: 9px;
+    border-radius: var(--radius-circle);
+    background: var(--accent);
+    border: 2px solid var(--bg-primary);
+}
+
 .gallery-sync-btn .warning-badge {
     position: absolute;
     top: -2px;

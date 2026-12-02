@@ -86,11 +86,11 @@ export function countKinds(entries, query) {
 /** The label a group shows. */
 export const groupLabel = (group) => GROUPS.find(([kind]) => kind === group)?.[1] ?? group;
 
-/** What an empty list says: a search still out is never "nothing", and a failed one never reads as an empty answer. */
-export function emptyText({ waiting = 0, failed = false, prompt = false } = {}) {
+/** What an empty list says: a search still out is never "nothing", a failed one never an empty answer; none: a kind that holds nothing. */
+export function emptyText({ waiting = 0, failed = false, prompt = false, none = '' } = {}) {
     if (waiting > 0) return 'Searching';
     if (failed) return 'Could not search. Try again.';
-    return prompt ? 'Type to search' : 'Nothing matches';
+    return none || (prompt ? 'Type to search' : 'Nothing matches');
 }
 
 /** The line under a list some of whose searches failed: a group missing reads as no match without it. */

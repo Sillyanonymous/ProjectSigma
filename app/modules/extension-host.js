@@ -15,7 +15,7 @@ import { browserFetch } from './providers/provider-utils.js';
 export { guardExtensionCall };
 
 // '<major>.<minor>', the server's SERVER_EXT_API_VERSION: the minor moves with each batch of new doors
-export const EXT_API_VERSION = '2.11';
+export const EXT_API_VERSION = '2.12';
 
 // id -> { manifest, state: 'loaded'|'failed', error?, module?, styleLink? }
 const _status = new Map();
@@ -47,15 +47,20 @@ document.addEventListener('cl-window-geometry-reset', () => {
 });
 export const EXT_WINDOW_EVENT = 'cl-ext-chat-windows-changed';
 const WINDOW_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
+// ctx.messages.repaint's ask, which the open conversation hears
+export const EXT_REPAINT_EVENT = 'cl-ext-message-repaint';
 // "<extId>/<overlayId>" -> overlay via ctx.ui.addOverlay; its tier closes it before a conversation's
 // windows (0.5), after a confirm (-1) or picker (0)
 const _overlays = new Map();
 const OVERLAY_TIER = 0.25;
 const ICON_RE = /^fa-[a-z0-9-]+$/;
 // slot -> Map<key, spec> via ctx.ui.addAction; desktop and phone both build from it at open time
-export const ACTION_SLOTS = Object.freeze(['chat', 'message', 'character', 'app', 'bulk', 'lore', 'chatCard', 'composer']);
+export const ACTION_SLOTS = Object.freeze(['chat', 'message', 'character', 'app', 'bulk', 'lore', 'chatCard', 'composer', 'browseResult']);
 const _actions = new Map(ACTION_SLOTS.map(s => [s, new Map()]));
 export const EXT_ACTION_EVENT = 'cl-ext-actions-changed';
+// the slots whose buttons stay drawn, asked again on a refresh or a setting write; a browse result button may be a toggle
+const DRAWN_SLOTS = Object.freeze({ 'composer.action': 'composer', 'character.bulk.action': 'bulk', 'browse.result.action': 'browseResult' });
+const PRESSED_SLOTS = new Set(['browseResult']);
 // "<extId>/<id>" -> { render(row) } contributed to character.card.badge, in registration order
 const _badges = new Map();
 const EXT_BADGE_EVENT = 'cl-ext-badges-changed';
@@ -65,12 +70,20 @@ const BADGES_PER_CARD = 3;
 // "<extId>/<id>" -> { label, icon, render(pane, ctx) } contributed to character.details.tab
 const _tabs = new Map();
 const EXT_TAB_EVENT = 'cl-ext-tabs-changed';
+// "<extId>/<id>" -> { label, icon, providerId, list(context), when? } contributed to browse.list: an Online site's Features rows
+const _lists = new Map();
+export const EXT_LIST_EVENT = 'cl-ext-lists-changed';
+const LIST_PROVIDER_RE = /^(\*|[a-z0-9][a-z0-9_-]{0,63})$/;
+// "<extId>/<id>" -> { language, render(el, context) } contributed to assistant.block, and the fence language each claims
+const _blocks = new Map();
+const _blockLanguages = new Map();
+export const EXT_BLOCK_EVENT = 'cl-ext-blocks-changed';
 // "ext:<extId>/<id>" -> { label, icon, render(el), enter?(el), leave?() } contributed to
 // shell.view: that name is the view's everywhere (switchView, view.switch, getCurrentView)
 const _views = new Map();
 const EXT_VIEW_EVENT = 'cl-ext-views-changed';
 // what a manifest may declare under "contributes"; the server validates the same list
-export const CONTRIBUTIONS = Object.freeze(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action']);
+export const CONTRIBUTIONS = Object.freeze(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block']);
 
 let _inventory = null;    // the server's list, as this account sees it
 // true during the boot load: a landing badge's rows already carry its projection
@@ -97,6 +110,9 @@ defineSlot({ id: 'shell.view', kind: 'view', phone: 'mirror', title: 'A top-leve
 defineSlot({ id: 'lore.entry.action', kind: 'action', phone: 'same', title: "An open lorebook entry, in the manager and the chat's lore window" });
 defineSlot({ id: 'chat.card.action', kind: 'action', phone: 'mirror', title: "A chat's menu in the chats view" });
 defineSlot({ id: 'composer.action', kind: 'action', phone: 'same', title: "A strip of buttons above the conversation's composer" });
+defineSlot({ id: 'browse.result.action', kind: 'action', phone: 'same', title: "A button on an Online site's result cards and in its preview" });
+defineSlot({ id: 'browse.list', kind: 'list', phone: 'same', title: "A list of the extension's own, picked in an Online site's Features menu and drawn in its grid" });
+defineSlot({ id: 'assistant.block', kind: 'block', phone: 'same', title: "A fenced block of the extension's own in a reply of the Assistant or the Creator Studio" });
 
 // ========================================
 // THE HOOKS
@@ -115,7 +131,7 @@ defineHook('composer.send', { kind: 'filter', shape: v => typeof v === 'string',
 // ========================================
 // THE EVENTS
 // ========================================
-// The public vocabulary. Each one here but the generations relays a DOM event the app already
+// The public vocabulary. Each one here but the conversation's own relays a DOM event the app already
 // dispatches, and the relay is installed only while something listens, so an event nobody hears
 // costs nothing.
 // Payloads carry ids: a listener re-reads what changed. The data events (characters, chats,
@@ -137,6 +153,8 @@ defineEvent('notifications.changed', { legacy: 'cl-notifications-changed', map: 
 defineEvent('generation.started');
 defineEvent('generation.ended');
 defineEvent('generation.failed');
+defineEvent('generation.text');
+defineEvent('message.swiped');
 
 const _relays = new Map(); // event name -> the DOM listener relaying its twin
 watchListeners((name, heard) => {
@@ -179,12 +197,14 @@ function extUrl(id, rel) {
 }
 
 // the action registrar's slot for each action slot row, and the row each slot is declared as
-const ACTION_SLOT_OF = Object.freeze({ 'chat.action': 'chat', 'message.action': 'message', 'character.action': 'character', 'app.action': 'app', 'character.bulk.action': 'bulk', 'lore.entry.action': 'lore', 'chat.card.action': 'chatCard', 'composer.action': 'composer' });
+const ACTION_SLOT_OF = Object.freeze({ 'chat.action': 'chat', 'message.action': 'message', 'character.action': 'character', 'app.action': 'app', 'character.bulk.action': 'bulk', 'lore.entry.action': 'lore', 'chat.card.action': 'chatCard', 'composer.action': 'composer', 'browse.result.action': 'browseResult' });
 const ACTION_ROW_OF = Object.freeze(Object.fromEntries(Object.entries(ACTION_SLOT_OF).map(([row, slot]) => [slot, row])));
 
 // how contribute() fills each slot kind: through api 1's registrar, or one private to the ctx
 const FILL = {
     badge: (ui, slot, spec, own) => own.addBadge(spec),
+    list: (ui, slot, spec, own) => own.addList(spec),
+    block: (ui, slot, spec, own) => own.addBlock(spec),
     tab: (ui, slot, spec, own) => own.addDetailTab(spec),
     view: (ui, slot, spec, own) => own.addView(spec),
     action: (ui, slot, spec) => ui.addAction(ACTION_SLOT_OF[slot.id], spec),
@@ -215,6 +235,16 @@ const REGISTRARS = {
         // a badge landing during the boot load reads rows that already carry its projection
         landing: () => ({ boot: _booting }),
     },
+    list: {
+        who: 'contribute: browse.list', at: 'contribute: browse.list ', taken: 'contribute: list',
+        label: 40, icon: 'required', iconLike: 'fa-bookmark', needs: ['list', 'needs list(context)'], hooks: ['when'],
+        registry: () => _lists, event: EXT_LIST_EVENT, declares: 'browse.list',
+    },
+    block: {
+        who: 'contribute: assistant.block', at: 'contribute: assistant.block ', taken: 'contribute: block',
+        needs: ['render', 'needs render(el, context)'], hooks: [],
+        registry: () => _blocks, event: EXT_BLOCK_EVENT, declares: 'assistant.block',
+    },
     tab: {
         who: 'contribute: character.details.tab', at: 'contribute: character.details.tab ', taken: 'contribute: tab',
         label: 24, icon: 'optional', iconLike: 'fa-note-sticky', needs: ['render', 'needs render(pane, ctx)'], hooks: [],
@@ -239,7 +269,7 @@ const REGISTRARS = {
     },
     action: {
         who: 'addAction', at: 'addAction: ', taken: 'addAction:',
-        label: 40, icon: 'required', iconLike: 'fa-hand', needs: ['run', 'run(context) is required'], hooks: ['when'],
+        label: 40, icon: 'required', iconLike: 'fa-hand', needs: ['run', 'run(context) is required'], hooks: ['when', 'pressed'],
         // the slot is part of the key: one id may serve two slots, and the runner must never cross them
         registry: (slot) => _actions.get(slot), key: (owner, sid, slot) => `${slot}:${owner}/${sid}`, event: EXT_ACTION_EVENT, declares: (slot) => ACTION_ROW_OF[slot],
     },
@@ -274,17 +304,18 @@ function registerSpec(kind, owner, manifest, spec, { slot = null, build = null, 
     const announce = (more) => {
         if (K.event) document.dispatchEvent(new CustomEvent(K.event, { detail: { ...(slot ? { slot } : {}), extId: owner, id: sid, ...named, ...more } }));
     };
+    // a listener redraws as it hears, so the door's own state follows the change first; a kind announced while registered settles after
+    const settle = () => { registry.delete(key); dropped?.(entry); };
     const drop = () => {
         if (registry.get(key) !== entry) return;
-        if (!K.announceFirst) registry.delete(key);
+        if (!K.announceFirst) settle();
         announce({ removed: true });
-        registry.delete(key);
-        dropped?.(entry);
+        if (K.announceFirst) settle();
     };
     settleDeclared(owner, key, declared, trackRegistration(owner, kind, key, drop), drop);
     if (K.declares) warnUndeclared(manifest, typeof K.declares === 'function' ? K.declares(slot) : K.declares);
-    announce(K.landing?.() || {});
     landed?.(entry);
+    announce(K.landing?.() || {});
     return entry;
 }
 
@@ -502,6 +533,26 @@ function buildCtx(manifest) {
         addView(spec) {
             registerSpec('view', id, manifest, spec);
         },
+        // a row in one site's Features menu (providerId, or '*' for every site); list(context) answers that site's rows
+        addList(spec) {
+            const providerId = String(spec?.providerId ?? '');
+            if (spec && typeof spec === 'object' && !LIST_PROVIDER_RE.test(providerId)) throw new Error(`contribute: browse.list providerId "${providerId}" must be a site's id or '*'`);
+            registerSpec('list', id, manifest, spec, { build: () => ({ providerId }) });
+        },
+        // a fenced block the panels lift out of a reply: its language is <extId>-<id>, render(el, context) draws it once closed
+        addBlock(spec) {
+            const language = `${id}-${String(spec?.id ?? '')}`;
+            // the app's own fences (its proposals) are cl-*
+            if (language.startsWith('cl-')) throw new Error(`contribute: assistant.block language "${language}" starts with cl-, which the app's own fences use`);
+            const holder = _blockLanguages.get(language);
+            // a-b's c and a's b-c spell one language
+            if (holder && holder.extId !== id) throw new Error(`contribute: assistant.block language "${language}" is already drawn by ${holder.extId}`);
+            registerSpec('block', id, manifest, spec, {
+                build: () => ({ language }),
+                landed: (entry) => _blockLanguages.set(language, entry),
+                dropped: (entry) => { if (_blockLanguages.get(language) === entry) _blockLanguages.delete(language); },
+            });
+        },
     };
     const ctx = {
         apiVersion: EXT_API_VERSION,
@@ -576,7 +627,15 @@ function buildCtx(manifest) {
         },
         // this extension's own server half, and the text a message shows with its digest (THE DOORS)
         server: serverDoor(id),
-        messages: { shown: shownText, digest: digestOf },
+        messages: {
+            shown: shownText,
+            digest: digestOf,
+            // one message of the open conversation drawn again, or every one: for what a message hook decides on that no write announces
+            repaint(seq) {
+                if (seq != null && !Number.isInteger(seq)) throw new Error('messages.repaint: seq is a message\'s place, a whole number, or left out for every message');
+                document.dispatchEvent(new CustomEvent(EXT_REPAINT_EVENT, { detail: { seq: seq ?? null } }));
+            },
+        },
         // a fetch inside the hosted browser through a consumer the server half registered (ctx.browser.consumer there)
         browser: Object.freeze({
             fetch: (name, path, opts = {}) => browserFetch(`${id}:${name}`, path, { ...opts, endpoint: undefined }),
@@ -698,9 +757,22 @@ function buildCtx(manifest) {
             // a verb in a first-party menu; desktop and phone render it from the one registration
             addAction(slot, spec) {
                 if (!ACTION_SLOTS.includes(slot)) throw new Error(`addAction: unknown slot "${slot}" (one of ${ACTION_SLOTS.join(', ')})`);
+                // only a toggle's slot reads pressed()
+                if (spec?.pressed != null && !PRESSED_SLOTS.has(slot)) throw new Error(`addAction: pressed() is read by the ${[...PRESSED_SLOTS].join(', ')} slot only`);
                 // the topbar menu is the classic shell's: rebuilt here and on every open, where when() sees the view
                 const rebuildApp = () => { if (slot === 'app') hostBridge.renderExtensionAppActions(); };
                 registerSpec('action', id, manifest, spec, { slot, landed: rebuildApp, dropped: rebuildApp });
+            },
+            // a drawn slot's buttons asked again, or a list showing in a grid; menus need none, since they ask as they open
+            refresh(slotId, key) {
+                if (slotId === 'browse.list') {
+                    if (_lists.size) document.dispatchEvent(new CustomEvent(EXT_LIST_EVENT, { detail: { extId: id, refresh: true } }));
+                    return;
+                }
+                const slot = DRAWN_SLOTS[slotId];
+                if (!slot) throw new Error(`refresh: "${slotId}" is not a drawn slot (one of ${Object.keys(DRAWN_SLOTS).join(', ')}, browse.list)`);
+                if (!hasActions(slot)) return;
+                document.dispatchEvent(new CustomEvent(EXT_ACTION_EVENT, { detail: { slot, extId: id, refresh: true, ...(key == null ? {} : { key: String(key) }) } }));
             },
         },
         // A full character-source provider: every derived surface reads the manifest live, so registering is the whole job
@@ -1019,7 +1091,7 @@ export async function loadExtensions(loadModuleCSS) {
     // kept before anything can return: a boot that loads nothing still hands the loader to a later
     // switch-on (the feed's, a lazy first use)
     if (loadModuleCSS) _loadModuleCSS = loadModuleCSS;
-    try { await CoreAPI.settingsReady(); } catch { return; }
+    await CoreAPI.settingsReady();
     // signed out or unreachable: the manager UI re-reads the list when it opens
     if (!await readInventory() || !_inventory.enabled) return;
     const rows = decideExtensionsToLoad(_inventory.extensions);
@@ -1064,18 +1136,24 @@ export async function setExtensionEnabled(id, on, loadModuleCSS) {
     try {
         resp = await CoreAPI.apiRequest(`/extensions/${encodeURIComponent(id)}/enabled`, 'PUT', { enabled: !!on });
     } catch (e) { return { ok: false, error: e?.message || String(e) }; }
-    const row = await CoreAPI.readAnswer(resp).catch((e) => ({ error: e.message }));
-    if (!row?.id) return { ok: false, error: row?.error || 'the server answered no extension' };
+    const answer = await CoreAPI.readAnswer(resp).catch((e) => ({ error: e.message }));
+    if (!answer?.id) return { ok: false, error: answer?.error || 'the server answered no extension' };
+    // the others of its exclusive group, switched off by the server to make room: rows of their own
+    const { switchedOff = [], ...row } = answer;
     if (_inventory) {
-        const at = _inventory.extensions.findIndex(e => e.id === row.id);
-        if (at === -1) _inventory.extensions.push(row); else _inventory.extensions[at] = row;
+        for (const r of [row, ...switchedOff]) {
+            const at = _inventory.extensions.findIndex(e => e.id === r.id);
+            if (at === -1) _inventory.extensions.push(r); else _inventory.extensions[at] = r;
+        }
         announceQueryDoors();
     } else await readInventory();
+    // out before the new one loads, so two of a group never run together in this tab
+    for (const other of switchedOff) unloadExtension(other.id);
     if (!row.enabled) {
         unloadExtension(id);
-        return { ok: true, row, loaded: false };
+        return { ok: true, row, loaded: false, switchedOff };
     }
-    return { ok: true, row, loaded: await loadNow(id, loadModuleCSS) };
+    return { ok: true, row, loaded: await loadNow(id, loadModuleCSS), switchedOff };
 }
 
 /**
@@ -1241,9 +1319,9 @@ export function hasActions(slot) {
     return (_actions.get(slot)?.size || 0) > 0;
 }
 
-// the composer's strip, the selection's toolbar and the windows' doors stay drawn, asking each when() as they drew, and a setting may decide one
+// the drawn slots and the windows' doors ask each when() as they drew, and a setting may decide one
 function announceSettingWrite(owner, key) {
-    for (const slot of ['composer', 'bulk']) {
+    for (const slot of Object.values(DRAWN_SLOTS)) {
         if (hasActions(slot)) document.dispatchEvent(new CustomEvent(EXT_ACTION_EVENT, { detail: { slot, extId: owner, setting: key } }));
     }
     if (windowsAsk()) document.dispatchEvent(new CustomEvent(EXT_WINDOW_EVENT, { detail: { extId: owner, setting: key } }));
@@ -1255,25 +1333,33 @@ export function windowsAsk() {
     return false;
 }
 
-const _asyncWhenWarned = new Set();
+const _asyncAskWarned = new Set();
 
-// a when() decides synchronously: one that throws, or answers a promise, says no
-function askWhen(spec, what, context) {
-    if (!spec.when) return true;
-    const shown = callOwner(spec.extId, `${what} when`, () => spec.when(context || {}));
-    if (shown && typeof shown.then === 'function') {
-        if (!_asyncWhenWarned.has(spec.key)) {
-            _asyncWhenWarned.add(spec.key);
-            console.error(`[ExtensionHost] ${spec.key} when() returned a promise; it must decide synchronously, so it stays hidden`);
+// when() and pressed() decide synchronously: one that throws, or answers a promise, says no
+function askSync(spec, hook, what, context) {
+    const answer = callOwner(spec.extId, `${what} ${hook}`, () => spec[hook](context || {}));
+    if (answer && typeof answer.then === 'function') {
+        if (!_asyncAskWarned.has(`${spec.key} ${hook}`)) {
+            _asyncAskWarned.add(`${spec.key} ${hook}`);
+            console.error(`[ExtensionHost] ${spec.key} ${hook}() returned a promise; it must decide synchronously, so it reads as no`);
         }
         return false;
     }
-    return !!shown;
+    return !!answer;
+}
+
+function askWhen(spec, what, context) {
+    return spec.when ? askSync(spec, 'when', what, context) : true;
 }
 
 /** Whether one action shows for a context; a throwing when(), or one answering a promise, hides it. */
 export function actionShows(a, context) {
     return askWhen(a, `action ${a.slot}/${a.id}`, context);
+}
+
+/** A toggle's state for a context: null for an action with no pressed(), else asked as actionShows asks. */
+export function actionPressed(a, context) {
+    return a.pressed ? askSync(a, 'pressed', `action ${a.slot}/${a.id}`, context) : null;
 }
 
 /** Whether one chat window has its doors for the conversation ({ chatId, character }); asked as actionShows asks. */
@@ -1346,6 +1432,62 @@ export function badgesFor(row) {
         chips.push(Object.freeze({ key: b.key, icon, label, tone: BADGE_TONES.includes(out.tone) ? out.tone : 'neutral' }));
     }
     return chips;
+}
+
+/** The lists a site's Features menu offers, in registration order: those naming it or every site, their when() saying yes. */
+export function listsFor(providerId) {
+    if (!_lists.size) return [];
+    const context = Object.freeze({ providerId: String(providerId ?? '') });
+    return [..._lists.values()].filter(l => (l.providerId === '*' || l.providerId === context.providerId) && askWhen(l, `list ${l.id}`, context));
+}
+
+/**
+ * Ask a list for its rows; a throw, a rejection or an answer that is no array lands in the console and a toast.
+ * @returns {Promise<Array<object>|null>} the rows, or null when the list could not answer
+ */
+export async function runList(key, context) {
+    const spec = _lists.get(key);
+    if (!spec) return null;
+    let failed = false;
+    const fail = () => {
+        if (failed) return;
+        failed = true;
+        CoreAPI.showToast(`${spec.extName}: "${spec.label}" could not be read; see the console`, 'error');
+    };
+    let rows;
+    // a throw or a rejection is reported by the guard, which calls fail
+    try { rows = await callOwner(spec.extId, `list ${spec.id}`, () => spec.list(Object.freeze({ ...context })), fail); }
+    catch { return null; }
+    if (failed) return null;
+    if (!Array.isArray(rows)) {
+        console.error(`[ExtensionHost] list ${key} must answer an array of rows`);
+        fail();
+        return null;
+    }
+    // copies: the views write onto their rows (a preview's detail, a favorite), and an extension's own may be frozen
+    return rows.filter(r => r && typeof r === 'object').map(r => ({ ...r }));
+}
+
+/** Whether any extension draws a block: the panels ask this before reading a reply for one. */
+export function hasBlocks() {
+    return _blocks.size > 0;
+}
+
+/** The block a fence language names, or null: an unclaimed language stays the code block it reads as. */
+export function blockFor(language) {
+    return _blockLanguages.get(language) || null;
+}
+
+// the blocks already toasted: the panels redraw on every change, so a broken block says so once per registration
+const _blockToasted = new WeakSet();
+
+/** Draw one block; a throw or a rejection lands in the console each time and a toast once, the element left as it is. */
+export function renderBlock(block, el, context) {
+    callOwner(block.extId, `block ${block.id} render`, () => block.render(el, Object.freeze({ ...context })), () => {
+        if (_blockToasted.has(block)) return;
+        _blockToasted.add(block);
+        CoreAPI.showToast(`${block.extName}: a "${block.language}" block could not be drawn; see the console`, 'error');
+    });
 }
 
 /** The details tabs, in registration order: what the strip shows (the key, the label, the icon). */
@@ -1421,13 +1563,15 @@ function viewFailed(view) {
 
 /**
  * Run an action by key; a throw or rejection lands in the console and a toast, never the surface.
+ * @param {{settled?: Function}} [opts] settled runs once the run has finished, however it ended
  * @returns {boolean} whether the key named a registered action
  */
-export function runAction(key, context) {
+export function runAction(key, context, { settled = null } = {}) {
     const slot = String(key || '').split(':')[0];
     const spec = _actions.get(slot)?.get(key) || null;
     if (!spec) return false;
-    callOwner(spec.extId, `action ${spec.slot}/${spec.id} run`, () => spec.run(context || {}),
+    const out = callOwner(spec.extId, `action ${spec.slot}/${spec.id} run`, () => spec.run(context || {}),
         () => CoreAPI.showToast(`${spec.extName}: "${spec.label}" failed; see the console`, 'error'));
+    if (settled) Promise.resolve(out).then(settled, settled);
     return true;
 }

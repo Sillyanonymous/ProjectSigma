@@ -3,7 +3,7 @@
 import { slugify, stripHtml, decodeHtmlEntities, PROVIDER_SERVICES_BASE, classifyErrorPage, browserTarget, serviceCall, browserClearCookies, browserFetch as hostedBrowserFetch, getBrowserMode, getBrowserEndpoint, hasBrowserEndpoint } from '../provider-utils.js';
 // re-exported with the names bound here, since this file calls them itself
 export { getBrowserMode, getBrowserEndpoint, hasBrowserEndpoint };
-import { getValidJanitoraiToken, janitoraiForceRefresh } from '../janitor-session.js';
+import { getValidJanitoraiToken, janitoraiForceRefresh } from './janitorai-session.js';
 import CoreAPI from '../../core-api.js';
 
 export { stripHtml, decodeHtmlEntities };

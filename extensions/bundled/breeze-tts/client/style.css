@@ -1,0 +1,608 @@
+/* SPDX-License-Identifier: MIT */
+/* Breeze TTS: the Voice tab, its two dialogs, its chat window and its settings rows. */
+
+/* ======================================== shared */
+.xbt-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-xs-sm);
+}
+.xbt-hint {
+    overflow-wrap: anywhere;
+    font-size: var(--font-xs);
+    color: var(--text-muted);
+}
+.xbt-status {
+    overflow-wrap: anywhere;
+    font-size: var(--font-xs);
+    color: var(--text-secondary);
+}
+.xbt-status.is-error {
+    color: var(--cl-error);
+}
+.xbt-status.is-busy {
+    color: var(--accent);
+}
+.xbt-label {
+    overflow-wrap: anywhere;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+}
+
+/* ======================================== the voice editor (the Voice tab and the voice dialog) */
+.xbt-voice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+}
+/* the pane's own inset starts it, at the same edge as the Details and Edit tabs */
+.ext-tab-pane > .xbt-voice {
+    padding-block: 0 var(--space-md);
+}
+/* the band's icon sits by its title line, however many lines the band grows to */
+.xbt-voice .settings-band {
+    margin: 0;
+    align-items: flex-start;
+}
+.xbt-band .settings-band-icon {
+    margin-top: var(--space-xs);
+}
+/* the text keeps a readable width: the band's buttons wrap under it before it narrows */
+.xbt-voice .settings-band-text {
+    flex: 1 1 14rem;
+}
+.xbt-band-title,
+.xbt-band .settings-band-sub {
+    overflow-wrap: anywhere;
+}
+/* the title line: the name, and the card's kind beside it, or under it at the right when the name needs the room */
+.xbt-band-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-xs) var(--space-md);
+}
+.xbt-band-head .xbt-band-title {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.xbt-kind-seg {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+.xbt-kind-seg .cl-seg-btn {
+    padding: var(--space-2xs) var(--space-sm);
+    font-size: var(--font-xs);
+}
+/* a phone has no room beside the name: the kind is a row of its own under the band, as wide as it */
+.xbt-kind-seg.is-under,
+html.cl-mobile .xbt-kind-seg.is-inline {
+    display: none;
+}
+html.cl-mobile .xbt-kind-seg.is-under {
+    display: flex;
+    margin: var(--space-sm-md) 0 0;
+}
+html.cl-mobile .xbt-kind-seg.is-under .cl-seg-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: var(--space-xs) var(--space-sm);
+    font-size: var(--font-sm);
+}
+/* the band's verbs: one row under its words, lined up with them */
+.xbt-band-verbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs-sm);
+    margin-top: var(--space-sm);
+}
+/* a phone: Play and Change Voice share the row, Remove is its glyph on a full touch square */
+html.cl-mobile .xbt-band-verbs {
+    flex-wrap: nowrap;
+}
+html.cl-mobile .xbt-band-verbs .cl-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
+}
+html.cl-mobile .xbt-band-verbs [data-remove] {
+    flex: 0 0 var(--touch-target-min);
+}
+html.cl-mobile .xbt-band-verbs .xbt-verb-word {
+    display: none;
+}
+.xbt-band-verbs .cl-btn.is-active {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.xbt-band-note {
+    margin: var(--space-sm-md) 0 0;
+}
+.xbt-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm-md);
+}
+/* a section starts twice as far from what came before as a caption sits from its band */
+.xbt-voice .section-h3.xbt-h {
+    margin: var(--space-sm) 0 0;
+}
+.xbt-desc,
+.xbt-prompt {
+    resize: vertical;
+    line-height: var(--leading-prose);
+}
+.xbt-fold-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding-top: var(--space-sm);
+}
+.xbt-fold-body > .xbt-row {
+    justify-content: space-between;
+}
+.xbt-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs) var(--space-md);
+}
+.xbt-check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    font-size: var(--font-sm);
+    color: var(--text-primary);
+}
+.xbt-check.is-off {
+    color: var(--text-muted);
+}
+
+/* the takes: a row each, the playing one and the kept one marked */
+.xbt-takes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs-sm);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.xbt-takes:empty {
+    display: none;
+}
+.xbt-take {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    padding: var(--space-xs-sm) var(--space-sm);
+    background: var(--cl-ghost-faint);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-lg);
+}
+.xbt-take:hover {
+    background: var(--cl-ghost-mid);
+    border-color: var(--cl-ghost-strong);
+}
+.xbt-take.is-playing {
+    border-color: rgba(var(--accent-rgb), 0.5);
+}
+.xbt-take.is-playing .xbt-take-play,
+.xbt-band-verbs .cl-btn.is-playing {
+    color: var(--accent);
+}
+.xbt-take.is-kept {
+    background: var(--cl-accent-tint);
+    border-color: var(--cl-accent-tint-border);
+    border-left: 2px solid var(--accent);
+}
+.xbt-take-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--font-sm);
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.xbt-take-state {
+    display: flex;
+    align-items: center;
+    font-size: var(--font-xs);
+    color: var(--text-muted);
+}
+
+/* the voice dialog keeps one height, so opening the editor or a take arriving never moves the controls */
+.cl-modal-content.xbt-voice-content {
+    height: min(46rem, 88%);
+}
+.cl-modal-content.xbt-voice-content .cl-modal-header h3 {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ======================================== the speech rules dialog: the rules scroll, the footer stays */
+.cl-modal-content.xbt-rules-content {
+    width: calc(44rem * var(--modal-scale, 1));
+    max-width: 100%;
+}
+.cl-modal-content.xbt-rules-content > .cl-modal-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.xbt-rules {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+.xbt-rules-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    padding-bottom: var(--space-md);
+}
+.xbt-intro {
+    margin: 0;
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+}
+.xbt-template {
+    flex-direction: column;
+    align-items: stretch;
+}
+.xbt-rule-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.xbt-rule {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-sm-md);
+    background: var(--cl-ghost-faint);
+    border: 1px solid var(--cl-ghost-mid);
+    border-radius: var(--radius-lg);
+}
+.xbt-rule-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+.xbt-rule-n {
+    flex: 1 1 auto;
+    font-size: var(--font-3xs);
+    font-weight: 700;
+    letter-spacing: var(--tracking-ui);
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.xbt-rule-line,
+.xbt-cond {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-xs-sm);
+}
+.xbt-word {
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+}
+.xbt-rule .custom-select-container,
+.xbt-fallback .custom-select-container {
+    width: auto;
+}
+/* a condition's value and its colour picker, one piece */
+.xbt-cond-input {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs-sm);
+    min-width: 0;
+}
+.xbt-cond-input:empty {
+    display: none;
+}
+.xbt-cond-value {
+    width: 10rem;
+    min-width: 0;
+}
+.xbt-cond-value.is-invalid {
+    border-color: var(--cl-error);
+}
+.xbt-cond-why {
+    flex-basis: 100%;
+}
+.xbt-delivery {
+    width: 100%;
+}
+.xbt-swatch {
+    width: var(--touch-target-slim);
+    height: var(--touch-target-slim);
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+}
+.xbt-preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs-sm);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.xbt-seg {
+    overflow-wrap: anywhere;
+    padding-left: var(--space-sm);
+    border-left: 2px solid var(--cl-accent-tint-border);
+    font-size: var(--font-sm);
+    color: var(--text-primary);
+    line-height: var(--leading-prose);
+}
+.xbt-seg b {
+    color: var(--accent);
+}
+.xbt-seg.is-narrator {
+    border-left-color: var(--cl-veil-2);
+}
+.xbt-seg.is-narrator b {
+    color: var(--text-secondary);
+}
+.xbt-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    padding-top: var(--space-sm-md);
+    border-top: 1px solid var(--cl-elev-hairline);
+}
+.xbt-foot .xbt-status {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* ======================================== the chat window */
+.xbt-win {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm-md);
+}
+.xbt-win-read {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-xs-sm) var(--space-sm);
+}
+/* its own line, kept while empty, so reading and stopping move nothing below it */
+.xbt-win-status {
+    flex-basis: 100%;
+    min-width: 0;
+    min-height: 1lh;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.xbt-rule-sum {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+.xbt-win-note {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-xs-sm);
+    padding: var(--space-xs-sm) var(--space-sm);
+    border-left: 2px solid var(--accent);
+    border-radius: var(--radius-md);
+    background: var(--cl-accent-tint);
+    font-size: var(--font-sm);
+    color: var(--text-primary);
+}
+.xbt-win-note > i {
+    color: var(--accent);
+}
+.xbt-win-note-text {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.xbt-cast {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs-sm);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.xbt-cast-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-sm);
+    padding: var(--space-xs-sm) var(--space-sm);
+}
+.xbt-person-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.xbt-person-row > .xbt-cast-who {
+    flex: 1 1 12rem;
+}
+.xbt-person-row > .xbt-cast-verbs {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+.xbt-cast-who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.xbt-cast-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-md);
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.xbt-cast-state {
+    font-size: var(--font-xs);
+    color: var(--text-secondary);
+}
+.xbt-cast-aka {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2xs) var(--space-xs);
+    font-size: var(--font-xs);
+    color: var(--text-secondary);
+}
+.xbt-cast-aka-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+.xbt-cast-aka-name {
+    color: var(--text-primary);
+}
+.xbt-cast-verbs {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-xs);
+}
+.xbt-cast-pick {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+.xbt-cast-pick .cl-select-fluid,
+.xbt-cast-pick .custom-select-container {
+    flex: 1;
+    min-width: 0;
+}
+
+/* ======================================== your model's instructions */
+.cl-modal-content.xbt-instructions-content {
+    width: calc(40rem * var(--modal-scale, 1));
+    max-width: 100%;
+}
+.xbt-instructions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+}
+
+/* ======================================== the settings section */
+.xbt-url-row .xbt-url {
+    flex: 1;
+    min-width: 0;
+}
+.xbt-check-why {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* ======================================== phone */
+html.cl-mobile .xbt-take {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-take .cl-btn,
+html.cl-mobile .xbt-icon-btn {
+    min-width: var(--touch-target-slim);
+    min-height: var(--touch-target-slim);
+}
+html.cl-mobile .xbt-fields {
+    flex-direction: column;
+    gap: 0;
+}
+html.cl-mobile .xbt-check {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-check .xbt-hint {
+    margin-left: auto;
+}
+html.cl-mobile .xbt-fold .cl-cwin-fold-summary {
+    min-height: var(--touch-target-slim);
+    touch-action: manipulation;
+}
+html.cl-mobile .xbt-rule-line {
+    flex-direction: column;
+    align-items: stretch;
+}
+html.cl-mobile .xbt-rule .custom-select-container,
+html.cl-mobile .xbt-fallback .custom-select-container {
+    width: 100%;
+    min-width: 0;
+}
+/* the visible trigger fills its container, as the chat windows' selects do */
+html.cl-mobile .xbt-rules .custom-select-trigger {
+    width: 100%;
+}
+/* a condition: its select and its x on one line, its value and picker on the next */
+html.cl-mobile .xbt-cond .custom-select-container {
+    flex: 1 1 0;
+    width: auto;
+}
+html.cl-mobile .xbt-cond .xbt-icon-btn {
+    order: 1;
+}
+html.cl-mobile .xbt-cond-input {
+    order: 2;
+    flex: 1 1 100%;
+}
+html.cl-mobile .xbt-cond-input .xbt-cond-value {
+    flex: 1;
+}
+html.cl-mobile .xbt-cond .xbt-cond-why {
+    order: 3;
+}
+html.cl-mobile .xbt-rule .custom-select-trigger {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-cond-value,
+html.cl-mobile .xbt-rules .cl-input {
+    flex: 1;
+    width: auto;
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-template .custom-select-trigger,
+html.cl-mobile .xbt-fallback .custom-select-trigger {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-foot .cl-btn {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-read-btn {
+    flex: 1 1 100%;
+    justify-content: center;
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-cast-row {
+    min-height: var(--touch-target-min);
+}
+html.cl-mobile .xbt-cast-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

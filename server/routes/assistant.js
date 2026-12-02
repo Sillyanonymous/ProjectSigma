@@ -15,7 +15,7 @@ import { namedProfileId } from '../db/llm-profiles-store.js';
 import { chatExists, readMessageRow, getChatRow } from '../db/chats-store.js';
 import { runHook } from '../db/hook-seat.js';
 import { intOf } from '../lib/query-params.js';
-import { sessionLookup, transcriptHandlers, proposalExtra, sessionPictures, modelTranscript } from '../lib/session-routes.js';
+import { sessionLookup, transcriptHandlers, proposalExtra, sessionPictures, modelTranscript, applyAskOf, staleApply } from '../lib/session-routes.js';
 
 // The assistant, an out-of-character session bound to a chat. the server stores the reply and the snapshot it built
 
@@ -132,6 +132,7 @@ function builderSettings(db) {
         engines: enabledEngines(db),
         excerptTurns: Number(settingValue(db, 'assistantChatTurns', 20)) || 20,
         systemPrompt: String(settingValue(db, 'assistantSystemPrompt', '') || ''),
+        personalityId: String(settingValue(db, 'assistantPersonalityId', '') || ''),
         maxContext: Number(settingValue(db, 'assistantMaxContext', 0)) || 0,
         reserveForReply: replyReserve(db),
         sources: settingValue(db, SOURCES_SETTING, {}),
@@ -261,14 +262,15 @@ assistantRouter.get('/sessions/:sid/proposals/:seq', (req, res) => {
 
 /** Apply chosen proposals from one reply: the only write, each re-checked just before it lands. */
 assistantRouter.post('/sessions/:sid/apply', (req, res) => {
-    const seq = intOf(req.body?.seq);
-    if (!Number.isInteger(seq) || seq < 0) return res.status(400).json({ error: 'seq must be a non-negative integer' });
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : null;
-    if (!ids || !ids.length) return res.status(400).json({ error: 'ids array required' });
+    const ask = applyAskOf(req.body);
+    if (ask.error) return res.status(ask.status).json({ error: ask.error });
+    const { seq, ids } = ask;
     const session = sessionOr404(req, res);
     if (!session) return undefined;
     const msg = session.messages[seq];
     if (!msg) return res.status(404).json({ error: 'no such message' });
+    const stale = staleApply(msg, ask);
+    if (stale) return res.status(stale.status).json({ error: stale.error });
 
     const already = msg.extra?.applied || {};
     // touch-ups ride the apply, the stored proposal keeps what the model said

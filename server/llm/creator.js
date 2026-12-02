@@ -1,4 +1,4 @@
-import { anchorOf, fenceFor, transcriptTurns, withheldPictures } from './assistant.js';
+import { anchorOf, fenceFor, transcriptTurns, withheldPictures, personalityNote, personalitySummary } from './assistant.js';
 import { fitPicturedTurns } from './budget.js';
 import { badRequest } from './errors.js';
 
@@ -168,10 +168,10 @@ const DIRECTIVE = [
 ].join('\n');
 
 /** The system prompt; a custom role replaces the partner description only, the rest is always appended. */
-export function creatorSystemPrompt(customRole = '', { name = '' } = {}) {
+export function creatorSystemPrompt(customRole = '', { name = '', voice = null } = {}) {
     const role = String(customRole || '').trim() || BASE_ROLE;
     const cast = name ? ['', castNote(name)] : [];
-    return [role, ...cast, '', CONTEXT_NOTE, '', CRAFT, '', DIRECTIVE].join('\n');
+    return [role, ...(voice ? ['', personalityNote(voice, 'author')] : []), ...cast, '', CONTEXT_NOTE, '', CRAFT, '', DIRECTIVE].join('\n');
 }
 
 // One line with the name JSON-quoted, the assistant's rule: a name carrying a newline must
@@ -244,7 +244,7 @@ function scopeNote(scope, selection) {
  */
 export function buildCreatorPrompt({
     draft, references = '', scope = null, selection = null, transcript = [],
-    systemPrompt = '', maxContext = 0, reserveForReply = 0, pictures = null,
+    systemPrompt = '', maxContext = 0, reserveForReply = 0, pictures = null, voice = null, voiceChosen = false,
 } = {}) {
     const section = draftSection(draft, references);
     const fence = fenceFor(section.text);
@@ -255,7 +255,7 @@ export function buildCreatorPrompt({
     // The acknowledgement sits between the material and the conversation, the assistant's
     // reason: a trailing assistant turn would make the next request look like a continuation.
     const ack = { role: 'assistant', content: 'Read. What are we working on?' };
-    const system = { role: 'system', content: creatorSystemPrompt(systemPrompt, { name: draft.name }) };
+    const system = { role: 'system', content: creatorSystemPrompt(systemPrompt, { name: draft.name, voice }) };
     const steer = scopeNote(scope, selection);
     const turns = transcriptTurns(transcript, STUDIO_WORDS, pictures);
     // the steer rides the LAST author turn so it applies to this ask and never to history
@@ -276,7 +276,8 @@ export function buildCreatorPrompt({
             scope: Array.isArray(scope) ? scope.filter(k => DRAFT_FIELD_KEYS.includes(k)) : [],
             engines: ['card'],
         },
-        summary: section.summary,
+        // with the voice the role is followed by, or that the one chosen could not be read; null with none chosen
+        summary: { ...section.summary, personality: voiceChosen ? personalitySummary(voice, 'unread') : null },
         budget: {
             tokens: fitted.tokens,
             trimmed: fitted.trimmed,

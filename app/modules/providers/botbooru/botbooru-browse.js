@@ -28,6 +28,7 @@ import {
     fetchBotbooruFavorites,
     getBotbooruWriterTag,
     fetchBotbooruTags,
+    botbooruTagsStamp,
     fetchBotbooruMe,
     patchBotbooruAccount,
 } from './botbooru-api.js';
@@ -87,6 +88,7 @@ let bbTimelinePosts = [];
 let bbTimelinePage = 0;
 let bbTimelineHasMore = false;
 let bbTimelineLoading = false;
+let bbTimelineNextPageOut = false; // the load in flight is a next page: a fresh load may take over from it
 let bbTimelineSort = 'newest';
 let bbTimelineLoadToken = 0;
 const BB_TIMELINE_PER_USER = 20;
@@ -94,7 +96,7 @@ let bbSelectedPost = null;
 let bbSelectedDetail = null; // /post/{id} detail fetched by the preview (full fields + uploader), reused for the import duplicate check
 let bbPreviewToken = 0;      // identity guard: the api helpers have no abort signal, so stale results are discarded by token
 
-// the server reads curated_sort only in weighted-tag mode, where Curated lists three orders; elsewhere it is one
+// the score and followed orders need the account's tag weights; the shuffle of the curated set is everyone's
 const BB_CURATED_ORDERS = {
     weighted: [
         { value: 'curated', curatedSort: 'recent', label: 'Curated (Recent)', icon: 'fa-solid fa-clock' },
@@ -102,8 +104,10 @@ const BB_CURATED_ORDERS = {
         { value: 'curated_followed', curatedSort: 'followed', label: 'Curated (Only Followed)', icon: 'fa-solid fa-user-check' },
     ],
     plain: [{ value: 'curated', label: 'Curated', icon: 'fa-solid fa-award' }],
+    always: [{ value: 'curated_random', curatedSort: 'random', label: 'Curated (Random)', icon: 'fa-solid fa-shuffle' }],
 };
-const bbCuratedOptionsHtml = (weighted) => (weighted ? BB_CURATED_ORDERS.weighted : BB_CURATED_ORDERS.plain)
+const bbCuratedOrders = (weighted) => [...(weighted ? BB_CURATED_ORDERS.weighted : BB_CURATED_ORDERS.plain), ...BB_CURATED_ORDERS.always];
+const bbCuratedOptionsHtml = (weighted) => bbCuratedOrders(weighted)
     .map(o => `<option value="${o.value}" data-icon="${o.icon}">${o.label}</option>`).join('');
 
 // Sort presets (sort + optional time_window; valid windows are day/week/month,
@@ -122,7 +126,7 @@ const BB_SORT_PRESETS = {
     'dl_week':     { sort: 'downloads', timeWindow: 'week' },
     'dl_month':    { sort: 'downloads', timeWindow: 'month' },
     'dl_all':      { sort: 'downloads' },
-    ...Object.fromEntries(BB_CURATED_ORDERS.weighted.map(o => [o.value, { sort: 'curated', curatedSort: o.curatedSort }])),
+    ...Object.fromEntries([...BB_CURATED_ORDERS.weighted, ...BB_CURATED_ORDERS.always].map(o => [o.value, { sort: 'curated', curatedSort: o.curatedSort }])),
     'random':      { sort: 'random' },
 };
 const isBbCuratedSort = () => BB_SORT_PRESETS[bbSortPreset]?.sort === 'curated';
@@ -162,7 +166,9 @@ let bbGridRenderedCount = 0;
 
 // Tag DB (lazy; /tags/ is ~1.6MB so it only loads when the dropdown first opens)
 let bbAllTags = [];
-let bbTagsLoaded = false;
+// what the list was read as; another login or NSFL switch and it is read again
+let bbTagsStamp = null;
+const bbTagsLoaded = () => bbTagsStamp !== null && bbTagsStamp === botbooruTagsStamp();
 
 // Favorite tags (followed tags; curated-sort boosters): lower(tag_name) -> entry
 let bbFollowedTagsMap = null;
@@ -427,6 +433,7 @@ class BotbooruBrowseView extends BrowseView {
                 { value: 'views_day', label: 'Most Viewed (Day)' },
                 { value: 'dl_day', label: 'Most Downloaded (Day)' },
                 { value: 'curated', label: 'Curated' },
+                ...BB_CURATED_ORDERS.always.map(o => ({ value: o.value, label: o.label })),
                 { value: 'random', label: 'Random' },
             ],
             followingSortOptions: [
@@ -965,6 +972,18 @@ class BotbooruBrowseView extends BrowseView {
                 updateBotbooruFeaturesButton();
             },
         };
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        bbLoadToken++;
+        bbIsLoading = false;
+        bbPosts = rows;
+        bbTotal = bbPosts.length;
+        bbHasMore = false;
+        bbGridRenderedCount = 0;
+        renderBotbooruGrid();
+        this.updateLoadMoreVisibility('botbooruLoadMore', bbHasMore, bbPosts.length > 0);
     }
 
     // the heal walks both modes' grids: the one not showing keeps its painted cards
@@ -1528,15 +1547,16 @@ function triggerBotbooruReloadDebounced() {
 // concurrent callers get the in-flight promise; resolving early looped render -> ensure -> render and froze mobile
 let bbTagsEnsurePromise = null;
 function ensureBotbooruTags() {
-    if (bbTagsLoaded) return Promise.resolve();
+    if (bbTagsLoaded()) return Promise.resolve();
     if (bbTagsEnsurePromise) return bbTagsEnsurePromise;
     bbTagsEnsurePromise = (async () => {
+        const stamp = botbooruTagsStamp();
         try {
             const tags = await fetchBotbooruTags();
             // Skip alias entries (no id, alias_of set); sort popular-first for the default list
             bbAllTags = (tags || []).filter(t => t.id != null && !t.alias_of)
                 .sort((a, b) => (b.count || 0) - (a.count || 0));
-            bbTagsLoaded = true;
+            bbTagsStamp = stamp;
         } finally {
             bbTagsEnsurePromise = null;
         }
@@ -1548,7 +1568,7 @@ function renderBotbooruTagsList(filter = '') {
     const container = document.getElementById('botbooruTagsList');
     if (!container) return;
 
-    if (!bbTagsLoaded) {
+    if (!bbTagsLoaded()) {
         container.innerHTML = '<div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>';
         // Only kick the re-render when this call started the load; concurrent
         // callers share the promise and the initiator repaints for everyone
@@ -1797,7 +1817,7 @@ async function updateBannerFollowState() {
         return;
     }
     // The authed profile carries is_following: per-user truth, immune to the
-    // 100-entry cap on the followed-users list (the old scan was wrong past it)
+    // 100-entry cap on the followed-users list
     const user = await fetchBotbooruUser(bbUploaderFilter.id, { uploadLimit: 1 });
     if (!bbUploaderFilter) return; // filter cleared while we fetched
     let following;
@@ -1911,6 +1931,7 @@ async function loadBotbooruPosts(reset = false, append = false) {
             const page = await fetchBotbooruFavorites(myId, { limit: 40, offset: append ? bbFavoritesFetched : 0, hideAi: bbFeatureState.hideAi || undefined });
             if (thisToken !== bbLoadToken || !bbDelegatesInitialized) return;
             await botbooruBrowseView.probeHits(page?.items ?? null);
+            if (thisToken !== bbLoadToken || !bbDelegatesInitialized) return;
             if (!page) throw new Error('Could not load your favorites');
             const { items } = page;
             items.forEach(p => { p._isFavorited = true; });
@@ -1948,6 +1969,7 @@ async function loadBotbooruPosts(reset = false, append = false) {
             if (!bbDelegatesInitialized) return;
             if (!user || !Array.isArray(user.uploads)) throw new Error('Could not load uploads for this uploader');
             await botbooruBrowseView.probeHits(user.uploads);
+            if (thisToken !== bbLoadToken || !bbDelegatesInitialized) return;
 
             if (user.username) {
                 bbUploaderFilter.name = user.username;
@@ -1976,6 +1998,8 @@ async function loadBotbooruPosts(reset = false, append = false) {
         }
 
         const preset = BB_SORT_PRESETS[bbSortPreset] || BB_SORT_PRESETS['latest'];
+        // a random order is shuffled again at every ask, so its next page is one more sample, never a place in a list
+        const sampled = preset.sort === 'random' || preset.curatedSort === 'random';
 
         // q = search text + included tags + negated excludes, space-joined (tag names never hold spaces)
         const includeTags = [];
@@ -1995,7 +2019,7 @@ async function loadBotbooruPosts(reset = false, append = false) {
             uploadedAfter: bbUploadedAfter || undefined,
             uploadedBefore: bbUploadedBefore || undefined,
             limit: 40,
-            offset: append ? bbPosts.length : 0,
+            offset: append && !sampled ? bbPosts.length : 0,
         };
         if (q) params.q = q;
         // Anonymous requests are SFW-only server-side regardless; the param makes the
@@ -2008,18 +2032,22 @@ async function loadBotbooruPosts(reset = false, append = false) {
         if (thisToken !== bbLoadToken) return;
         if (!bbDelegatesInitialized) return;
         await botbooruBrowseView.probeHits(data.posts || []);
+        if (thisToken !== bbLoadToken || !bbDelegatesInitialized) return;
         if (!data || !Array.isArray(data.posts)) throw new Error('Botbooru returned no data');
 
+        let added = data.posts.length;
         if (append) {
             const existing = new Set(bbPosts.map(p => p.id));
+            added = 0;
             for (const post of data.posts) {
-                if (!existing.has(post.id)) bbPosts.push(post);
+                if (!existing.has(post.id)) { bbPosts.push(post); added++; }
             }
         } else {
             bbPosts = data.posts;
         }
         bbTotal = data.total ?? bbPosts.length;
-        bbHasMore = data.posts.length > 0 && bbPosts.length < bbTotal;
+        // a page that brought nothing new ends the list: asking again would ask for the same
+        bbHasMore = added > 0 && bbPosts.length < bbTotal;
 
         renderBotbooruGrid(append);
         botbooruBrowseView.updateLoadMoreVisibility('botbooruLoadMore', bbHasMore, bbPosts.length > 0);
@@ -2174,7 +2202,7 @@ function syncCuratedSortVisibility() {
     if (group && group.dataset.weighted !== String(weighted)) {
         group.innerHTML = bbCuratedOptionsHtml(weighted);
         group.dataset.weighted = String(weighted);
-        dropped = !weighted && bbSortPreset !== 'curated' && isBbCuratedSort();
+        dropped = isBbCuratedSort() && !bbCuratedOrders(weighted).some(o => o.value === bbSortPreset);
         if (dropped) bbSortPreset = 'curated';
         sortEl.value = bbSortPreset;
         sortEl._customSelect?.refresh();
@@ -2250,13 +2278,23 @@ async function loadFollowedUsers(useCache = true) {
 }
 
 async function loadBotbooruTimeline(reset = false) {
-    // Guard BEFORE touching the token: bumping it on an early return would
-    // orphan the in-flight load's finally and leave bbTimelineLoading stuck
+    // before the token moves: a fresh load takes over from a next page on its way, any other load waits for the one out
     const grid = document.getElementById('botbooruTimelineGrid');
-    if (!grid || bbTimelineLoading) return;
+    if (!grid || (bbTimelineLoading && !(reset && bbTimelineNextPageOut))) return;
     const thisToken = ++bbTimelineLoadToken;
+    bbTimelineNextPageOut = !reset;
+    const loadMoreBtn = document.getElementById('botbooruTimelineLoadMoreBtn');
+    // run on every way out: a page this load took over leaves the flag and the button to it
+    const settle = () => {
+        bbTimelineLoading = false;
+        if (loadMoreBtn) {
+            loadMoreBtn.disabled = false;
+            loadMoreBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Load More';
+        }
+    };
 
     if (!getSetting('botbooruToken')) {
+        settle();
         grid.innerHTML = `
             <div class="browse-empty">
                 <i class="fa-solid fa-key"></i>
@@ -2273,7 +2311,6 @@ async function loadBotbooruTimeline(reset = false) {
         bbTimelineHasMore = false;
         renderSkeletonGrid(grid);
     }
-    const loadMoreBtn = document.getElementById('botbooruTimelineLoadMoreBtn');
     if (loadMoreBtn) {
         loadMoreBtn.disabled = true;
         loadMoreBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
@@ -2324,11 +2361,17 @@ async function loadBotbooruTimeline(reset = false) {
         bbTimelinePage = page;
         bbTimelineHasMore = anyFull;
         await botbooruBrowseView.probeHits(bbTimelinePosts);
+        if (thisToken !== bbTimelineLoadToken || !bbDelegatesInitialized) return;
         renderBotbooruTimeline();
         botbooruBrowseView.updateLoadMoreVisibility('botbooruTimelineLoadMore', bbTimelineHasMore, bbTimelinePosts.length > 0);
     } catch (e) {
         if (thisToken !== bbTimelineLoadToken) return;
         console.error('Botbooru timeline load error:', e);
+        // a next page that failed keeps the cards on screen; its page was never counted, so it is asked again
+        if (!reset && bbTimelinePosts.length > 0) {
+            showToast('Failed to load more: ' + e.message, 'error');
+            return;
+        }
         renderBrowseError(grid, {
             provider: 'botbooru',
             error: e,
@@ -2337,13 +2380,7 @@ async function loadBotbooruTimeline(reset = false) {
             flags: { token: !!getSetting('botbooruToken') },
         });
     } finally {
-        if (thisToken === bbTimelineLoadToken) {
-            bbTimelineLoading = false;
-            if (loadMoreBtn) {
-                loadMoreBtn.disabled = false;
-                loadMoreBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Load More';
-            }
-        }
+        if (thisToken === bbTimelineLoadToken) settle();
     }
 }
 
@@ -2510,6 +2547,7 @@ function createBotbooruCard(post) {
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low">
                 ${isNsfl ? '<span class="browse-nsfw-badge botbooru-nsfl-badge">NSFL</span>' : isNsfw ? '<span class="browse-nsfw-badge">NSFW</span>' : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(post)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">

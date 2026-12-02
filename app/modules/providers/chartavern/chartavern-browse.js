@@ -136,6 +136,7 @@ function createCtCard(hit) {
             <div class="browse-card-image">
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -235,6 +236,7 @@ async function loadCharacters(append = false) {
 
         let hits = data?.hits || [];
         await chartavernBrowseView.probeHits(hits);
+        if (thisToken !== ctLoadToken || !delegatesInitialized) return;
         ctTotalPages = data?.totalPages || 1;
 
         // Client-side: hide owned / possible match characters
@@ -251,10 +253,13 @@ async function loadCharacters(append = false) {
                 autoFetches++;
                 ctCurrentPage++;
                 opts.page = ctCurrentPage;
-                const moreData = await searchCards(opts, apiRequest);
+                const moreData = await searchCards(opts, apiRequest).catch(() => null);
                 if (thisToken !== ctLoadToken || !delegatesInitialized) return;
+                // a top-up that failed loses nothing in hand: its page is the next one asked
+                if (!moreData) { ctCurrentPage--; break; }
                 let moreHits = moreData?.hits || [];
                 await chartavernBrowseView.probeHits(moreHits);
+                if (thisToken !== ctLoadToken || !delegatesInitialized) return;
                 if (activeRows.length > 0) moreHits = moreHits.filter(h => featurePasses(h, activeRows));
                 hits = hits.concat(moreHits);
             }
@@ -289,6 +294,8 @@ async function loadCharacters(append = false) {
         if (thisToken !== ctLoadToken) return;
 
         console.error('[CTBrowse] Search error:', err);
+        // the page that failed is the one the next ask wants
+        if (append) ctCurrentPage--;
         showToast(`CharacterTavern search failed: ${err.message}`, 'error');
         if (!append && grid) {
             renderBrowseError(grid, {
@@ -1616,18 +1623,18 @@ class ChartavernBrowseView extends BrowseView {
     loadInitial(opts = {}) {
         if (opts.append) {
             ctCurrentPage++;
-            loadCharacters(true);
-            return;
+            return loadCharacters(true);
         }
         ctCurrentPage = 1;
         // Session check before the FIRST fetch of a DOM lifetime, so a logged-in account
         // gets NSFW-inclusive results once, not twice; every later reload skips it.
         if (!ctSessionChecked) {
             ctSessionChecked = true;
-            tryCheckSession().then(() => loadCharacters(false));
+            // a list shown while the session is asked about takes the grid; a search made meanwhile still reloads with NSFW, from page 1
+            tryCheckSession().then(() => { if (!this.showsList) this.loadInitial(); });
             return;
         }
-        loadCharacters(false);
+        return loadCharacters(false);
     }
 
     // The author name rides the keyword query, so the one loader already lands in scope;
@@ -1652,6 +1659,17 @@ class ChartavernBrowseView extends BrowseView {
 
     rerenderGrid() {
         ctGridRenderedCount = 0;
+        renderGrid(ctCharacters, false);
+    }
+
+    /** An extension's list as the grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        ctLoadToken++;
+        ctIsLoading = false;
+        ctCharacters = rows;
+        ctCurrentPage = 1;
+        ctTotalPages = 1;
+        ctHasMore = false;
         renderGrid(ctCharacters, false);
     }
 

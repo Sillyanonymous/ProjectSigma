@@ -105,7 +105,7 @@ export default {
                 <div class="settings-row">
                     <label>Messages it reads</label>
                     <div class="settings-input-group u-row">
-                        <input type="number" class="glass-input tkr-count" data-tkr-num="turns" ${range('turns')} step="1" value="${esc(num('turns'))}">
+                        <input type="number" class="glass-input settings-input-sm tkr-count" data-tkr-num="turns" ${range('turns')} step="1" value="${esc(num('turns'))}">
                         <span class="settings-hint u-m-0">The newest ones, up to the reply</span>
                     </div>
                 </div>

@@ -100,6 +100,13 @@ export function createElement(tag) {
         set textContent(v) { el.childNodes.forEach(n => { n.parent = null; }); el.childNodes = []; if (v !== '' && v != null) append(el, textNode(String(v))); },
         get innerHTML() { return el.childNodes.map(serialize).join(''); },
         set innerHTML(html) { el.childNodes.forEach(n => { n.parent = null; }); el.childNodes = []; parseInto(el, String(html)); },
+        get outerHTML() { return serialize(el); },
+        // the element replaced by the parsed markup in its parent, as a browser does (a detached one is left alone)
+        set outerHTML(html) {
+            if (!el.parent) return;
+            el.insertAdjacentHTML('beforebegin', html);
+            el.remove();
+        },
         insertAdjacentHTML(where, html) {
             if (where === 'beforeend') { parseInto(el, String(html)); return; }
             const frag = createDocumentFragment();

@@ -449,7 +449,7 @@ export function mountConnectionEditor(host, { profile, kinds = [], back = false,
             const ok = await CoreAPI.showConfirm({
                 title: 'Discard the changes?',
                 message: 'The connection stays as it was saved.',
-                confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true,
+                confirmLabel: 'Discard', cancelLabel: 'Keep Editing', danger: true,
             });
             if (!ok) return false;
         }

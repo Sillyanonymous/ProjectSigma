@@ -2139,67 +2139,7 @@ body.char-modal-above .cl-modal.visible {
     font-size: var(--font-sm);
 }
 
-/* Link-lorebook picker, opened from the edit-tab Add button. List/row/search chrome mirrors the chat-lore picker (chats.css). */
-.lorebook-link-modal-content {
-    width: min(460px, 92vw);
-    max-height: 80vh;
-    display: flex;
-    flex-direction: column;
-}
-
-.lorebook-link-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-md);
-    min-height: 0;
-}
-
-.lorebook-link-subhead {
-    font-size: var(--font-md);
-    color: var(--text-secondary);
-}
-
-.lorebook-link-subhead strong {
-    color: var(--text-primary);
-}
-
-.lorebook-link-search-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-}
-
-.lorebook-link-search-wrap > i {
-    position: absolute;
-    left: var(--space-sm);
-    color: var(--text-faint);
-    font-size: var(--font-sm);
-    pointer-events: none;
-}
-
-/* Wrap-scoped (0,2,0) so it beats .cl-input's padding shorthand whatever the source order;
-   else the text sits over the icon. */
-.lorebook-link-search-wrap .lorebook-link-search {
-    width: 100%;
-    padding-left: calc(var(--space-lg) + var(--space-sm));
-}
-
-.lorebook-link-list {
-    flex: 1;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2xs);
-    min-height: 0;
-}
-
-.lorebook-link-empty {
-    padding: var(--space-xl);
-    text-align: center;
-    color: var(--text-muted);
-    font-size: var(--font-sm);
-}
-
+/* The shelf row: the Lorebook Manager's list wears it. */
 .lorebook-link-row {
     display: flex;
     align-items: center;
@@ -2231,20 +2171,6 @@ body.char-modal-above .cl-modal.visible {
 
 .lorebook-link-row.current > i:first-child {
     color: var(--accent);
-}
-
-.lorebook-link-row-name {
-    flex: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: var(--font-md);
-}
-
-.lorebook-link-row-check {
-    color: var(--accent);
-    flex-shrink: 0;
 }
 
 .lorebook-edit-section .section-header {
@@ -8261,6 +8187,7 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
 
 .provider-order-item {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-sm-md);
     padding: var(--space-sm) var(--space-md);
@@ -8343,21 +8270,26 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
     flex-shrink: 0;
 }
 
+/* a name longer than its row ends on an ellipsis; a row that fits never shrinks it */
 .provider-order-item .provider-order-name {
     font-size: var(--font-md);
     font-weight: 600;
     color: var(--text-primary);
-    flex-shrink: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
+/* it takes the row's free width and wraps its controls, never narrower than its widest: with no room it moves to its own line */
 .provider-order-item .provider-order-defaults {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--space-sm);
-    margin-left: auto;
-    flex-shrink: 0;
+    flex: 1 1 0%;
+    min-width: min-content;
 }
 
 .provider-order-item .provider-order-defaults select {
@@ -8854,6 +8786,9 @@ html.cl-mobile .persona-edit-desc { font-size: var(--mobile-input-size); }
 }
 
 .settings-row-indent { padding-left: var(--space-2xl); }
+/* a row another setting switches off dims its controls; the hint stays readable, as it carries the reason */
+.settings-row.is-off > :not(.settings-hint) { opacity: var(--op-disabled); }
+.settings-row.is-off label { cursor: not-allowed; }
 .settings-row-stack {
     flex-direction: column;
     align-items: flex-start;

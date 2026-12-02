@@ -7,7 +7,7 @@ import {
     syncSortStandIn, CREATOR_SORT_STANDIN, setFilterCount,
 } from '../browse-view.js';
 import CoreAPI from '../../core-api.js';
-import { janitoraiSessionStatus } from '../janitor-session.js';
+import { janitoraiSessionStatus } from './janitorai-session.js';
 import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, hideSections, deferRender, deferCall, isMobileMode, importThroughCommand, renderBrowseError, HOSTED_BROWSER_GUIDE, buildProviderNotice, definitionFailedNotice } from '../provider-utils.js';
 import {
     HAMPTER_PAGE_SIZE,
@@ -152,6 +152,7 @@ function createCard(hit) {
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${badges.length ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
                 ${hit.is_nsfw ? '<span class="browse-nsfw-badge">NSFW</span>' : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -285,6 +286,18 @@ function stopQueueWatch() {
     if (jaQueueWatchTimer) { clearTimeout(jaQueueWatchTimer); jaQueueWatchTimer = null; }
 }
 
+// a token alone lets the fetch run on, so the load in flight is aborted too and its queue watch stopped
+function dropListingLoad() {
+    stopQueueWatch();
+    jaQueueWatchSince = 0;
+    jaLoadToken++;
+    jaIsLoading = false;
+    if (jaFetchController) {
+        try { jaFetchController.abort(); } catch { /* already settled */ }
+        jaFetchController = null;
+    }
+}
+
 async function loadCharacters(append = false) {
     if (append && jaIsLoading) return;
     stopQueueWatch();
@@ -313,9 +326,15 @@ async function loadCharacters(append = false) {
         const following = jaMode === 'following';
         // signed out, the site answers a following ask with its general feed; say so instead of showing strangers
         if (following && !janitoraiSessionStatus()?.loggedIn) {
-            jaCharacters = [];
             jaHasMore = false;
-            if (!append) renderEmptyFollowing(grid, { signedOut: true });
+            // signed out mid-list: the cards painted stay the view's, the list ends, and the reader is told why
+            if (append) {
+                updateLoadMore();
+                showToast('Following needs your JanitorAI session. Add it in Settings to load more.', 'info', 7000, { group: 'janitorai-page-signedout' });
+                return;
+            }
+            jaCharacters = [];
+            renderEmptyFollowing(grid, { signedOut: true });
             return;
         }
         const creatorIds = (!following && jaCreatorFilter) ? [jaCreatorFilter.id] : [];
@@ -348,6 +367,7 @@ async function loadCharacters(append = false) {
         }
 
         await view.probeHits(data.characters);
+        if (thisToken !== jaLoadToken || !delegatesInitialized) return;
         let hits = data.characters.filter(passesClientFilters);
         jaTotalPages = data.total > 0 ? Math.ceil(data.total / (data.pageSize || HAMPTER_PAGE_SIZE)) : 0;
 
@@ -366,9 +386,12 @@ async function loadCharacters(append = false) {
                 tagIds: [...jaIncludeTags],
                 excludeTagIds: [...new Set([...jaExcludeTags, ...excludeTagIds])],
                 creatorIds,
-            });
+            }).catch(() => null);
             if (thisToken !== jaLoadToken || !delegatesInitialized) return;
+            // a top-up that failed loses nothing in hand: its page is the next one asked
+            if (!more) { jaCurrentPage--; break; }
             await view.probeHits(more.characters);
+            if (thisToken !== jaLoadToken || !delegatesInitialized) return;
             hits = hits.concat(more.characters.filter(passesClientFilters));
         }
 
@@ -419,7 +442,7 @@ function handleLoadError(err, append, grid) {
         startQueueWatch();
         if (append) {
             jaCurrentPage = Math.max(1, jaCurrentPage - 1);
-            showToast('JanitorAI queue is active. Holding your place; the grid refreshes once you are through.', 'info', 8000);
+            showToast('JanitorAI queue is active. Holding your place; the grid refreshes once you are through.', 'info', 8000, { group: 'janitorai-page-queue' });
             return;
         }
         renderQueueBanner(grid, err, err?.queueWaitMinutes);
@@ -440,7 +463,7 @@ function handleLoadError(err, append, grid) {
     }
     if (code === 'HAMPTER_RATE_LIMITED' && append) {
         jaCurrentPage = Math.max(1, jaCurrentPage - 1);
-        showToast('JanitorAI is rate limiting. Give it a moment, then load more.', 'warning', 6000);
+        showToast('JanitorAI is rate limiting. Give it a moment, then load more.', 'warning', 6000, { group: 'janitorai-page-limit' });
         return;
     }
     if (code === 'HAMPTER_BLOCKED' && append) {
@@ -449,7 +472,9 @@ function handleLoadError(err, append, grid) {
             ? err.browserError
             : err?.browserError
                 ? 'The browser endpoint did not answer, so this page could not load. Check it under Settings > Online > Hosted Browser and press Test.'
-                : 'Cloudflare blocked this page load. Check the browser under Settings > Online > Hosted Browser: press Test there, then Check janitorai.com under JanitorAI, to see what is failing.', 'warning', 6000);
+                : 'Cloudflare blocked this page load. Check the browser under Settings > Online > Hosted Browser: press Test there, then Check janitorai.com under JanitorAI, to see what is failing.', 'warning', 6000,
+            // a page asked again while its toast is up bumps it, never a second one
+            { group: `janitorai-page-blocked-${err?.browserErrorCode || (err?.browserError ? 'endpoint' : 'cloudflare')}` });
         return;
     }
 
@@ -497,7 +522,9 @@ function handleLoadError(err, append, grid) {
         });
         return;
     }
-    showToast(`JanitorAI load failed: ${err.message}`, 'error');
+    // the page that failed is the one the next ask wants
+    if (append) jaCurrentPage = Math.max(1, jaCurrentPage - 1);
+    showToast(`JanitorAI load failed: ${err.message}`, 'error', 3000, { group: `janitorai-page-failed-${err.message}` });
 }
 
 function renderEmptyFollowing(grid, { signedOut = false } = {}) {
@@ -2265,7 +2292,10 @@ class JanitoraiBrowseView extends BrowseView {
     // The shared jaCharacters vars always hold the CURRENT mode's results; switching
     // stashes them per mode and restores in enter (the query-signature cache).
     get viewModes() {
-        const load = (o) => { if (o?.append) jaCurrentPage++; loadCharacters(!!o?.append); };
+        const load = (o) => {
+            if (o?.append) { if (jaIsLoading) return; jaCurrentPage++; }
+            return loadCharacters(!!o?.append);
+        };
         return {
             modeAttr: 'data-janitorai-view',
             current: () => jaMode,
@@ -2291,6 +2321,16 @@ class JanitoraiBrowseView extends BrowseView {
                 },
             },
         };
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load and its queue watch dropped. */
+    showResults(rows) {
+        dropListingLoad();
+        jaCharacters = rows;
+        jaCurrentPage = 1;
+        jaTotalPages = 1;
+        jaHasMore = false;
+        renderGrid(jaCharacters, false);
     }
 
     // the loader carries user_id[] on every leg, so the scope load is the browse load; entry forces latest
@@ -2320,18 +2360,9 @@ class JanitoraiBrowseView extends BrowseView {
     }
 
     deactivate() {
-        stopQueueWatch();
-        jaQueueWatchSince = 0;
-        // Bump both tokens so an in-flight listing or detail response is discarded.
+        // the detail token too, so an in-flight detail response is discarded
         jaDetailToken++;
-        jaLoadToken++;
-        // Reset or an in-flight load leaves the guard set and the next entry can never page.
-        jaIsLoading = false;
-        // Actually abort: the token check discards the response but the fetch keeps running.
-        if (jaFetchController) {
-            try { jaFetchController.abort(); } catch { /* already settled */ }
-            jaFetchController = null;
-        }
+        dropListingLoad();
         delegatesInitialized = false;
         super.deactivate();
     }

@@ -900,9 +900,9 @@ export default {
                 <div class="settings-row">
                     <label>Lands after this many messages</label>
                     <div class="settings-input-group u-row">
-                        <input type="number" class="glass-input nb-count" data-nb-num="surpriseMin" ${range('surpriseMin')} step="1" value="${esc(shownRange[0])}" aria-label="At the fewest">
+                        <input type="number" class="glass-input settings-input-sm nb-count" data-nb-num="surpriseMin" ${range('surpriseMin')} step="1" value="${esc(shownRange[0])}" aria-label="At the fewest">
                         <span class="settings-hint u-m-0">to</span>
-                        <input type="number" class="glass-input nb-count" data-nb-num="surpriseMax" ${range('surpriseMax')} step="1" value="${esc(shownRange[1])}" aria-label="At the most">
+                        <input type="number" class="glass-input settings-input-sm nb-count" data-nb-num="surpriseMax" ${range('surpriseMax')} step="1" value="${esc(shownRange[1])}" aria-label="At the most">
                     </div>
                     <span class="settings-hint">A surprise lands at a random point in this range; the same number twice lands it at exactly that distance.</span>
                 </div>

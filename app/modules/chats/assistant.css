@@ -426,6 +426,10 @@
 
 .cas-thinking i { color: var(--accent); }
 
+/* an extension's fenced blocks, after the prose and before the proposals; the extension draws inside each */
+.cas-ext-blocks { margin-top: var(--space-xs); display: flex; flex-direction: column; gap: var(--space-xs); min-width: 0; }
+.cas-ext-block { min-width: 0; overflow-wrap: anywhere; }
+
 /* ---- Proposal cards ---- */
 
 .cas-props {
@@ -930,6 +934,19 @@
 }
 
 .cas-set-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--cl-ghost-mid); }
+.cas-set-btn:disabled { opacity: var(--op-disabled); cursor: not-allowed; pointer-events: none; }
+
+/* the personality chosen, at the end of its row: a long name is cut, never wrapped under the label */
+.cas-set-voice {
+    flex: 0 1 62%;
+    min-width: 0;
+    text-align: right;
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 .cas-set-foot {
     font-size: var(--font-2xs);
@@ -964,6 +981,9 @@ html.cl-mobile .cas-set-btn {
     min-height: var(--touch-target-slim);
     touch-action: manipulation;
 }
+
+/* a phone stacks the row, the value under its label: it starts where the label does */
+html.cl-mobile .cas-set-voice { text-align: left; }
 
 html.cl-mobile .cas-prop-act {
     width: var(--touch-target-slim);

@@ -3,7 +3,7 @@
 import * as CoreAPI from './core-api.js';
 import { actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, EXT_ACTION_EVENT } from './extension-host.js';
 import { defineCommand, runCommand } from './ext-registry.js';
-import { registerFeedPatcher } from './feed.js';
+import { registerFeedPatcher, settingsTouched } from './feed.js';
 import Keymap from './keymap.js';
 
 let isInitialized = false;
@@ -243,7 +243,7 @@ function renderExtensionBulkActions() {
 // another tab's write of an extension's setting asks the drawn toolbar's when()s again, as a write here does
 function patchBulkActionsFromFeed(records) {
     if (!MultiSelect.enabled || !extHasActions('bulk')) return;
-    if (!records || records.some(r => r.all || (r.ids || []).some(k => String(k).startsWith('ext:')))) renderExtensionBulkActions();
+    if (settingsTouched(records, (k) => String(k).startsWith('ext:'))) renderExtensionBulkActions();
 }
 
 // ========================================

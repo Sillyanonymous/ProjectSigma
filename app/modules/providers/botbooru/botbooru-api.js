@@ -1,7 +1,7 @@
 // Shared Botbooru API utilities; the site sends no CORS headers, so every request rides fetchWithProxy (Authorization survives it)
 
 import CoreAPI from '../../core-api.js';
-import { fetchWithProxy as _rawFetchWithProxy, PROVIDER_SERVICES_BASE, readJsonClassified } from '../provider-utils.js';
+import { fetchWithProxy as _rawFetchWithProxy, httpFailureError, PROVIDER_SERVICES_BASE, readJsonClassified } from '../provider-utils.js';
 
 // ========================================
 // CONSTANTS
@@ -75,10 +75,7 @@ export async function fetchWithProxy(url, opts = {}) {
             const headers = { 'X-CL-Botbooru-Auth': auth };
             if (opts.body != null) headers['Content-Type'] = 'application/json';
             const r = await _apiRequest(`${BOTBOORU_PROXY_BASE}${path}`, opts.method || 'GET', null, { headers, body: opts.body, signal: opts.signal });
-            if (!r.ok) {
-                const detail = await r.text().catch(() => '');
-                throw new Error(`HTTP ${r.status}${detail ? ': ' + detail.slice(0, 200) : ''}`);
-            }
+            if (!r.ok) throw httpFailureError(r.status, await r.text().catch(() => ''), 'the server');
             return r;
         }
     }
@@ -194,30 +191,69 @@ export async function fetchBotbooruCard(id, { strict = false } = {}) {
 // TAGS
 // ========================================
 
+// the site lists its NSFL tags only to an account that shows NSFL, so a list is one login's under one set of switches
+let _tagsEpoch = 0;
 let _tagsCache = null;
 let _tagsPromise = null;
 
+/** What a tag list is read as: another login, the NSFL switch moved or the account's switches written, and it is another. */
+export function botbooruTagsStamp() {
+    return `${_tagsEpoch}|${CoreAPI.getSetting('botbooruShowNsfl') === true}|${CoreAPI.getSetting('botbooruToken') || ''}`;
+}
+
+// the nsfl tag itself and the NSFL category, its aliases included
+const isNsflTag = (t) => t.category === 'NSFL' || t.name === 'nsfl';
+
+async function readBotbooruTags(auth) {
+    const resp = await fetchWithProxy(`${BOTBOORU_BASE}/tags/`, { headers: getBotbooruHeaders(auth) });
+    const tags = await resp.json();
+    return Array.isArray(tags) ? tags : null;
+}
+
 /**
- * Full tag list (~1.6MB), fetched lazily once per session; concurrent callers share the in-flight promise.
+ * Full tag list (~1.6MB), read as the signed-in account and kept until botbooruTagsStamp changes; concurrent callers share the read.
  * @returns {Promise<Array|null>}
  */
 export async function fetchBotbooruTags() {
-    if (_tagsCache) return _tagsCache;
-    if (_tagsPromise) return _tagsPromise;
-    _tagsPromise = (async () => {
+    const stamp = botbooruTagsStamp();
+    if (_tagsCache?.stamp === stamp) return _tagsCache.tags;
+    if (_tagsPromise?.stamp === stamp) return _tagsPromise.read;
+    const showNsfl = CoreAPI.getSetting('botbooruShowNsfl') === true;
+    const read = (async () => {
         try {
-            const resp = await fetchWithProxy(`${BOTBOORU_BASE}/tags/`, { headers: getBotbooruHeaders(false) });
-            const tags = await resp.json();
-            _tagsCache = Array.isArray(tags) ? tags : null;
-            return _tagsCache;
+            // a login the site refuses still gets the public list; a read that failed any other way is a failed read
+            let tags = CoreAPI.getSetting('botbooruToken') ? await readBotbooruTags(true).catch(e => { if (!e?.authFailed) throw e; return null; }) : null;
+            if (!tags) tags = await readBotbooruTags(false);
+            if (!tags) return null;
+            // the app's own NSFL switch decides, whatever the account shows on the site
+            if (!showNsfl) tags = tags.filter(t => !isNsflTag(t));
+            // a login or a switch that moved meanwhile leaves the newer read's list the one kept
+            if (botbooruTagsStamp() === stamp) _tagsCache = { stamp, tags };
+            return tags;
         } catch (e) {
             CoreAPI.debugLog('[Botbooru] tags fetch failed:', e.message);
             return null;
         } finally {
-            _tagsPromise = null;
+            if (_tagsPromise?.stamp === stamp) _tagsPromise = null;
         }
     })();
-    return _tagsPromise;
+    _tagsPromise = { stamp, read };
+    return read;
+}
+
+/**
+ * A tag of the list by name, and category when given; an alias answers the tag it stands for.
+ * @returns {Promise<Object|null>} null when the list holds no such tag
+ */
+export async function findBotbooruTag(name, category = null) {
+    const want = String(name || '').trim().toLowerCase();
+    if (!want) return null;
+    const tags = await fetchBotbooruTags() || [];
+    const cat = category ? String(category).toLowerCase() : null;
+    const hit = tags.find(t => t.name.toLowerCase() === want && (!cat || (t.category || 'General').toLowerCase() === cat));
+    if (!hit) return null;
+    // an alias carries its tag's counts but no id
+    return (hit.alias_of && tags.find(t => t.name.toLowerCase() === hit.alias_of.toLowerCase() && !t.alias_of)) || hit;
 }
 
 /**
@@ -499,6 +535,8 @@ export async function patchBotbooruAccount(patch) {
             headers: { ...getBotbooruHeaders(true), 'Content-Type': 'application/json' },
             body: JSON.stringify(patch),
         });
+        // the content switches decide which tags the site lists
+        _tagsEpoch++;
         return await resp.json();
     } catch (e) {
         CoreAPI.debugLog('[Botbooru] account patch failed:', e.message);

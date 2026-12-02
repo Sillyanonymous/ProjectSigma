@@ -83,6 +83,10 @@ const EXT_UPDATES = { type: 'object', properties: {
         error: { ...STR, description: 'why the repository could not be asked' },
     } } },
 } };
+const MAINTENANCE_STATE = { type: 'object', properties: {
+    searchIndex: { type: 'object', nullable: true, properties: { index: { ...STR, enum: ['cards', 'chats', 'lorebooks'] }, since: { type: 'number', description: 'when the tidy-up began, in ms since the epoch' }, done: { ...INT, description: 'pages of this index rewritten so far' }, total: { ...INT, description: 'pages this index holds' }, reason: { ...STR, enum: ['auto', 'asked'], description: 'auto: started once the library sat idle, and paused by activity; asked: Tidy Now' } } },
+    memoryHint: { type: 'object', nullable: true, properties: { at: { type: 'number', description: 'when the slow disk was found, in ms since the epoch' } } },
+} };
 const APP_UPDATE = { type: 'object', properties: {
     installType: { type: 'string', enum: ['git', 'docker', 'zip'], description: 'how this install was made: a git clone updates from here, a container or a download updates by hand' },
     version: { ...STR, description: 'the version the server runs' },
@@ -333,10 +337,10 @@ export function buildOpenApiSpec(version) {
             },
             '/api/extensions/{id}/enabled': {
                 put: {
-                    tags: ['extensions'], summary: 'Switch an extension on or off for your own account. The server keeps the rule: a bundled extension runs until an account switches it off (unless it ships defaultOff), any other runs once switched on. Answers the row as it now stands; a server half answers, guards and listens for the accounts it is on for',
+                    tags: ['extensions'], summary: 'Switch an extension on or off for your own account. The server keeps the rule: a bundled extension runs until an account switches it off (unless it ships defaultOff), any other runs once switched on, and switching on one that names an exclusive group switches off the group\'s others that ran for the account. Answers the row as it now stands, with switchedOff, the rows switched off to make room (empty for most); a server half answers, guards and listens for the accounts it is on for',
                     parameters: [{ name: 'id', in: 'path', required: true, schema: STR }],
                     requestBody: body({ type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'] }),
-                    responses: { 200: json(ref('ExtensionRow')), 400: err('enabled is not a boolean'), 404: err('no such extension') },
+                    responses: { 200: json({ allOf: [ref('ExtensionRow'), { type: 'object', properties: { switchedOff: { type: 'array', items: ref('ExtensionRow'), description: 'the others of its exclusive group, switched off for this account by this switch' } } }] }), 400: err('enabled is not a boolean'), 404: err('no such extension') },
                 },
             },
             '/api/extensions/jobs': {
@@ -423,7 +427,7 @@ export function buildOpenApiSpec(version) {
                         p('hasLorebook', BOOL, 'has an EMBEDDED character_book in the card'),
                         p('hasSystemPrompt', BOOL, 'card carries a non-empty system_prompt'),
                         p('altGreetingsMin', INT, 'at least this many alternate greetings; also altGreetingsMax'),
-                        p('specVersion', STR, "exact card spec version, eg. '3.0' or '2.0'"),
+                        p('specVersion', STR, "exact card spec version, for example '3.0' or '2.0'"),
                         p('tokensMin', INT, 'token estimate lower bound'),
                         p('tokensMax', INT, 'token estimate upper bound'),
                         p('createdAfter', INT, 'createdAt >= (ms); also createdBefore'),
@@ -554,7 +558,7 @@ export function buildOpenApiSpec(version) {
                     requestBody: body({
                         type: 'object',
                         properties: {
-                            fields: { type: 'object', description: "dot-path updates, eg. {'name': 'X', 'extensions.chub.tagline': 'Y'}; the root key must be a V2 or V3 card field or extensions (anything else is refused 400 naming the path, so a mistyped path never mints a junk key; custom data belongs under extensions); extensions.fav and extensions.update_locked set the favourite and update-lock flags (never stored in the card); an extensions.{provider} write sets the character's provider link (one link per character: a whole-namespace object REPLACES any existing link, null unlinks, and a nested write requires that namespace's link to exist), and tags sets its tags" },
+                            fields: { type: 'object', description: "dot-path updates, for example {'name': 'X', 'extensions.chub.tagline': 'Y'}; the root key must be a V2 or V3 card field or extensions (anything else is refused 400 naming the path, so a mistyped path never mints a junk key; custom data belongs under extensions); extensions.fav and extensions.update_locked set the favourite and update-lock flags (never stored in the card); an extensions.{provider} write sets the character's provider link (one link per character: a whole-namespace object REPLACES any existing link, null unlinks, and a nested write requires that namespace's link to exist), and tags sets its tags" },
                             fav: { type: 'boolean' },
                             mediaLocalized: { type: 'boolean', description: 'a per-character flag, like fav; never card content' },
                             loreDismissed: { type: 'boolean', description: 'a per-character flag, like fav; never card content' },
@@ -581,13 +585,21 @@ export function buildOpenApiSpec(version) {
                     responses: { 200: json({ type: 'object', properties: { items: { type: 'array', items: { type: 'object' } } } }, 'items strongest first: [{score (0 to 100), strength (strong, moderate or possible), breakdown: {content, tags, creator, sharedTagCount, topTags[{tag, weight, count}], terms[]}, matchReasons[], character: <list projection row>, copies: [<list projection row>] (at most ten copies of this character), copyCount (every copy found, the listed ones and any past ten)}]'), 400: err('a limit outside 1 to 100, or a bad flag'), 404: err('not found') },
                 },
             },
+            '/api/characters/link-match': {
+                post: {
+                    tags: ['characters'],
+                    summary: `The ranking of /api/characters/{id}/link-match for a card that is not in the library, such as a card file about to be imported: the site's search hits (max ${PROBE_MAX_KEYS}) are judged against the card sent, by the same rule and with the same answer. Nothing is stored`,
+                    requestBody: body({ type: 'object', required: ['card', 'hits'], properties: { card: { type: 'object', required: ['name'], description: 'the card\'s name and the texts the rule scores; anything else on it is ignored', properties: { name: STR, creator: STR, description: STR, first_mes: STR, personality: STR, scenario: STR, creator_notes: STR } }, hits: { type: 'array', minItems: 1, maxItems: PROBE_MAX_KEYS, items: { type: 'object', properties: { name: STR, creator: STR, text: STR, listingName: STR }, description: 'as /api/characters/{id}/link-match reads a hit' } } } }),
+                    responses: { 200: json({ type: 'object', properties: { ranked: { type: 'array', items: { type: 'object', properties: { index: INT, score: INT, confidence: { type: 'string', enum: ['high', 'medium', 'low'], nullable: true }, confident: { type: 'boolean' }, sameCreator: { type: 'boolean' }, matchReason: STR } } }, best: { ...INT, nullable: true, description: 'the index of the hit to link without asking; null when no hit is confident, and when the first is confident by its text alone while another hit is confident too' } } }, 'every hit once, best first'), 400: err('no card or a card with no name; no hits, more than the maximum, or not an array'), 503: err('the library closed while the ranking ran') },
+                },
+            },
             '/api/characters/{id}/link-match': {
                 post: {
                     tags: ['characters'],
-                    summary: `A provider site's search hits (max ${PROBE_MAX_KEYS}) ranked against this character by the duplicate check's rule, for linking it to a listing: each hit is read as a card with its name, its creator and its public text as creator notes, its listing title a name of it too, and scored as Find Duplicates scores a pair. A hit is confident, sure enough to link without asking, when its name or listing title is the character's exact name (version and edit suffixes folded) and either both carry the same real creator, or one side has no real creator (none, or a placeholder such as anonymous) and the hit's text is word for word the character's creator notes, description or first message over its length. Ranked confident first, then by score, then in the order sent`,
+                    summary: `A provider site's search hits (max ${PROBE_MAX_KEYS}) ranked against this character by the duplicate check's rule, for linking it to a listing: each hit is read as a card with its name, its creator and its public text as creator notes, its listing title a name of it too, and scored as Find Duplicates scores a pair. A hit is confident, sure enough to link without asking, when its name or listing title is the character's exact name (version and edit suffixes folded) and either both carry the same real creator, or one side has no real creator (none, or a placeholder such as anonymous) and the hit's text reads as the character's creator notes, description or first message over its length (four in ten of their distinct words shared, or more). Ranked confident first, then a hit by the character's own creator, then a name as written before a suffixed one, then by score, then in the order sent. Text shows whose words a listing holds and not which listing it is, so two hits that are confident by text alone are both ranked confident and neither is the one to link`,
                     parameters: [pathId()],
                     requestBody: body({ type: 'object', required: ['hits'], properties: { hits: { type: 'array', minItems: 1, maxItems: PROBE_MAX_KEYS, items: { type: 'object', properties: { name: STR, creator: { ...STR, description: 'the creator the site shows for the hit' }, text: { ...STR, description: `the site's public description of the hit; the first ${HINT_TEXT_MAX} characters are read` }, listingName: { ...STR, description: 'the listing title, when the site names the card apart from its title' } } } } } }),
-                    responses: { 200: json({ type: 'object', properties: { ranked: { type: 'array', items: { type: 'object', properties: { index: { ...INT, description: 'the hit\'s position in the request' }, score: INT, confidence: { type: 'string', enum: ['high', 'medium', 'low'], nullable: true }, confident: { type: 'boolean' }, matchReason: STR } } }, best: { ...INT, nullable: true, description: 'the index of the hit to link without asking, null when no hit is confident' } } }, 'every hit once, best first'), 400: err('no hits, more than the maximum, or not an array'), 404: err('not found'), 503: err('the library closed while the ranking ran') },
+                    responses: { 200: json({ type: 'object', properties: { ranked: { type: 'array', items: { type: 'object', properties: { index: { ...INT, description: 'the hit\'s position in the request' }, score: INT, confidence: { type: 'string', enum: ['high', 'medium', 'low'], nullable: true }, confident: { type: 'boolean' }, sameCreator: { type: 'boolean', description: 'the hit and the character carry the same real creator (neither none nor a placeholder such as anonymous), whatever their names' }, matchReason: STR } } }, best: { ...INT, nullable: true, description: 'the index of the hit to link without asking; null when no hit is confident, and when the first is confident by its text alone while another hit is confident too' } } }, 'every hit once, best first'), 400: err('no hits, more than the maximum, or not an array'), 404: err('not found'), 503: err('the library closed while the ranking ran') },
                 },
             },
             '/api/characters/{id}/avatar': {
@@ -629,10 +641,10 @@ export function buildOpenApiSpec(version) {
             },
             '/api/characters/{id}/media/from-url': {
                 post: {
-                    tags: ['media'], summary: 'Server-side media download (no CORS, no proxy chain); dedupes by url hash, then by content hash. A content duplicate with no sourceUrl takes this url ({adopted:true} in the skip), so the next download of it is a url-hash skip; one already naming a different url keeps it',
+                    tags: ['media'], summary: 'Server-side media download (no CORS, no proxy chain); dedupes by url hash, then by content hash. A content duplicate with no sourceUrl takes this url ({adopted:true} in the skip), so the next download of it is a url-hash skip; one already naming a different url keeps it. The download stops when the request is dropped',
                     parameters: [pathId()],
-                    requestBody: body({ type: 'object', required: ['url'], properties: { url: STR, name: STR } }),
-                    responses: { 200: json(ref('Media'), 'row, or {skipped:true} when already present'), 400: err('http(s) url required'), 403: err(NET_GUARD_REFUSAL), 404: err('character not found'), 413: err('file too large'), 415: err('not media'), 502: err('upstream failed, answered empty, or timed out') },
+                    requestBody: body({ type: 'object', required: ['url'], properties: { url: STR, answerMs: { ...INT, description: 'how long the host gets to start answering, 1000 to 60000 (the default); the whole download keeps its 60 second limit' } } }),
+                    responses: { 200: json(ref('Media'), 'row, or {skipped:true} when already present'), 400: err('http(s) url required'), 403: err(NET_GUARD_REFUSAL), 404: err('character not found'), 413: err('file too large'), 415: err('not media'), 502: err('upstream failed, answered empty, or timed out; kind "no-answer" rides along when the host itself gave no answer (silence, a dropped connection, or a 502, 503 or 504)') },
                 },
             },
             '/api/characters/{id}/chats': {
@@ -705,7 +717,7 @@ export function buildOpenApiSpec(version) {
                     tags: ['backgrounds'],
                     summary: 'Server-side download into the library. Images only; same dedup ladder as the upload',
                     requestBody: body({ type: 'object', required: ['url'], properties: { url: STR } }),
-                    responses: { 200: json(ref('Background'), 'row, or {skipped:true}'), 400: err('http(s) url required'), 403: err(NET_GUARD_REFUSAL), 413: err('file too large'), 415: err('not an image'), 502: err('upstream failed or timed out') },
+                    responses: { 200: json(ref('Background'), 'row, or {skipped:true}'), 400: err('http(s) url required'), 403: err(NET_GUARD_REFUSAL), 413: err('file too large'), 415: err('not an image'), 502: err('upstream failed or timed out; kind "no-answer" when the host itself gave none') },
                 },
             },
             '/api/backgrounds/from-media/{mediaId}': {
@@ -821,7 +833,7 @@ export function buildOpenApiSpec(version) {
                                 pictures: { type: 'object', description: 'the pictures of this build: sent (the character\'s picture included), the window\'s stood in as text to fit the budget or the connection\'s picture limit (the oldest first, the newest message\'s never), or withheld because the connection does not see pictures', properties: { sent: INT, stoodIn: INT, withheld: INT } },
                             },
                         }),
-                        400: err('a firstShown that is not a message seq ({error}); or a build the server refuses ({error, kind: bad_request}), eg. the over-budget refusal'),
+                        400: err('a firstShown that is not a message seq ({error}); or a build the server refuses ({error, kind: bad_request}), for example the over-budget refusal'),
                         404: err('not found'),
                     },
                 },
@@ -1127,7 +1139,7 @@ export function buildOpenApiSpec(version) {
                         + 'Card, notes and persona changes land as one write each: the card with a version snapshot of it as it stood taken first, in the same transaction; the persona that was shown, whichever one the chat points at now. '
                         + 'Results are recorded on the message, and touched says what the client must refresh (world names, whether the messages moved, the character whose card moved, the persona that moved, whether the chat\'s note or own texts moved)',
                     parameters: [pathId('sid', 'session uuid')],
-                    requestBody: body({ type: 'object', required: ['seq', 'ids'], properties: { seq: INT, ids: { type: 'array', items: STR, description: 'proposal ids from the proposals route' }, overrides: { type: 'object', description: 'reviewer touch-ups keyed by proposal id, merged before apply and never stored: a key is accepted only where the change already carries it with the same shape (amend, never widen), plus world on a CREATE to redirect the entry to another book' } } }),
+                    requestBody: body({ type: 'object', required: ['seq', 'ids'], properties: { seq: INT, ids: { type: 'array', items: STR, description: 'proposal ids from the proposals route' }, at: { ...INT, description: 'optional: the reply\'s stamp as the client showed it; a reply at seq carrying another stamp answers 409' }, shown: { type: 'array', items: { type: 'object' }, description: 'optional: each change as the client showed it, aligned with ids; one the reply now holds otherwise under that id answers 409' }, overrides: { type: 'object', description: 'reviewer touch-ups keyed by proposal id, merged before apply and never stored: a key is accepted only where the change already carries it with the same shape (amend, never widen), plus world on a CREATE to redirect the entry to another book' } } }),
                     responses: {
                         200: json({
                             type: 'object',
@@ -1136,7 +1148,7 @@ export function buildOpenApiSpec(version) {
                                 touched: { type: 'object', properties: { worlds: { type: 'array', items: STR }, chat: { type: 'boolean' }, card: { ...STR, nullable: true }, persona: { ...STR, nullable: true }, chatNotes: { type: 'boolean' } } },
                             },
                         }),
-                        400: err('bad seq / no ids / nothing left to apply'), 404: err('session or message not found'), 500: err(TRANSCRIPT_UNREADABLE),
+                        400: err('bad seq / no ids / an at that is no number / a shown list of another length than ids / nothing left to apply'), 404: err('session or message not found'), 409: err('the reply changed since it was shown: its stamp, or a change under one of the ids'), 500: err(TRANSCRIPT_UNREADABLE),
                     },
                 },
             },
@@ -1157,6 +1169,7 @@ export function buildOpenApiSpec(version) {
                         charName: STR,
                         card: { type: 'array', items: { type: 'object' }, description: 'the card fields the material carries, whole: { key, label, chars } each' },
                         chatCard: { type: 'array', items: { type: 'object' }, description: 'the texts this chat holds of its own (scenario, mes_example, system_prompt), which its story reads instead of the card\'s: { key, label, chars } each' },
+                        personality: { type: 'object', nullable: true, description: 'the library character chosen as this panel\'s voice (the assistantPersonalityId setting): { sent: true, name, chars } when the description, the personality and the example dialogue of its card follow the role in the prompt; { sent: false, why } when the one chosen is left out (story: it is this chat\'s own character, named; unread: no such character, or a card holding none of the three); null with none chosen' },
                         turnsShown: INT, turnsTotal: INT,
                         books: { type: 'array', items: { type: 'object' }, description: 'the lorebooks in force, each entry open or listed by title' },
                         sources: { type: 'array', items: { type: 'object', properties: { id: STR, label: STR, on: { type: 'boolean' }, defaultOn: { type: 'boolean' }, chars: INT, detail: STR, empty: STR, failed: { type: 'boolean' }, owner: STR } }, description: 'each context source (the persona, the Author\'s Note, the chat facts, the preset\'s text blocks, an extension\'s, owner naming it): on as the assistantContextSources setting or its default says, chars only when it carried text, empty the reason when it is on with nothing to share, failed when an extension\'s source could not answer' },
@@ -1176,7 +1189,7 @@ export function buildOpenApiSpec(version) {
                     tags: ['creator'],
                     summary: 'What the studio partner would SEE over the posted draft, for the panel\'s context view: every filled field with its length, the empty ones, the tags and greetings counts, the references size, the budget. Built by the real assembler, stored nowhere. A POST because the draft is unsaved and only the form holds it',
                     requestBody: body({ type: 'object', required: ['draft'], properties: { draft: { type: 'object', description: 'the unsaved card as the form holds it: name, tagline, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes as strings; tags and alternate_greetings as lists of strings', properties: { name: STR, tagline: STR, description: STR, personality: STR, scenario: STR, first_mes: STR, mes_example: STR, system_prompt: STR, post_history_instructions: STR, creator_notes: STR, tags: { type: 'array', items: STR }, alternate_greetings: { type: 'array', items: STR } } }, references: { ...STR, description: 'the reference cards block the panel built from a playlist (the inspiration pool)' }, scope: { type: 'array', items: STR, description: 'the fields the author is working on; the rest of the draft is context' }, selection: { type: 'object', description: 'a passage the author selected to revise: { field, text }', properties: { field: STR, text: STR } } } }),
-                    responses: { 200: json({ type: 'object', properties: { name: STR, fields: { type: 'array', items: { type: 'object', properties: { key: STR, label: STR, chars: INT } } }, empty: { type: 'array', items: STR }, tags: INT, greetings: INT, references: INT, engines: { type: 'array', items: STR }, budget: { type: 'object' } } }), 400: err('a draft field of the wrong shape') },
+                    responses: { 200: json({ type: 'object', properties: { name: STR, fields: { type: 'array', items: { type: 'object', properties: { key: STR, label: STR, chars: INT } } }, empty: { type: 'array', items: STR }, tags: INT, greetings: INT, references: INT, personality: { type: 'object', nullable: true, description: 'the library character chosen as this panel\'s voice (the creatorStudioPersonalityId setting): { sent: true, name, chars } when the description, the personality and the example dialogue of its card follow the role in the prompt; { sent: false, why } when the one chosen is left out (unread: no such character, or a card holding none of the three); null with none chosen' }, engines: { type: 'array', items: STR }, budget: { type: 'object' } } }), 400: err('a draft field of the wrong shape') },
                 },
             },
             '/api/creator/tags': {
@@ -1265,10 +1278,10 @@ export function buildOpenApiSpec(version) {
                         + 'Every proposal is re-judged against the draft as the earlier ones in the batch left it; new greetings run LAST so a numbered greeting keeps its number. Results are recorded on the message, the session keeps the resulting draft, and touched says which fields, the tags and the greetings moved. '
                         + 'overrides are reviewer touch-ups keyed by proposal id, merged before apply and never stored: a key is accepted only where the change already carries it with the same shape',
                     parameters: [pathId('sid', 'session uuid')],
-                    requestBody: body({ type: 'object', required: ['seq', 'ids', 'draft'], properties: { seq: INT, ids: { type: 'array', items: STR }, draft: { type: 'object', description: 'the unsaved card as the form holds it: name, tagline, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes as strings; tags and alternate_greetings as lists of strings', properties: { name: STR, tagline: STR, description: STR, personality: STR, scenario: STR, first_mes: STR, mes_example: STR, system_prompt: STR, post_history_instructions: STR, creator_notes: STR, tags: { type: 'array', items: STR }, alternate_greetings: { type: 'array', items: STR } } }, overrides: { type: 'object' } } }),
+                    requestBody: body({ type: 'object', required: ['seq', 'ids', 'draft'], properties: { seq: INT, ids: { type: 'array', items: STR }, at: { ...INT, description: 'optional: the reply\'s stamp as the client showed it; a reply at seq carrying another stamp answers 409' }, shown: { type: 'array', items: { type: 'object' }, description: 'optional: each change as the client showed it, aligned with ids; one the reply now holds otherwise under that id answers 409' }, draft: { type: 'object', description: 'the unsaved card as the form holds it: name, tagline, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes as strings; tags and alternate_greetings as lists of strings', properties: { name: STR, tagline: STR, description: STR, personality: STR, scenario: STR, first_mes: STR, mes_example: STR, system_prompt: STR, post_history_instructions: STR, creator_notes: STR, tags: { type: 'array', items: STR }, alternate_greetings: { type: 'array', items: STR } } }, overrides: { type: 'object' } } }),
                     responses: {
                         200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { id: STR, status: STR, reason: STR, result: { type: 'object' } } } }, draft: { type: 'object', description: 'the unsaved card as the form holds it: name, tagline, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes as strings; tags and alternate_greetings as lists of strings', properties: { name: STR, tagline: STR, description: STR, personality: STR, scenario: STR, first_mes: STR, mes_example: STR, system_prompt: STR, post_history_instructions: STR, creator_notes: STR, tags: { type: 'array', items: STR }, alternate_greetings: { type: 'array', items: STR } } }, touched: { type: 'object', properties: { fields: { type: 'array', items: STR }, tags: { type: 'boolean' }, greetings: { type: 'boolean' } } } } }),
-                        400: err('bad seq / no ids / nothing left to apply / a draft field of the wrong shape'), 404: err('session or message not found'), 500: err(TRANSCRIPT_UNREADABLE),
+                        400: err('bad seq / no ids / an at that is no number / a shown list of another length than ids / nothing left to apply / a draft field of the wrong shape'), 404: err('session or message not found'), 409: err('the reply changed since it was shown: its stamp, or a change under one of the ids'), 500: err(TRANSCRIPT_UNREADABLE),
                     },
                 },
             },
@@ -1448,21 +1461,28 @@ export function buildOpenApiSpec(version) {
             '/api/maintenance': {
                 get: {
                     tags: ['library'],
-                    summary: 'What this library\'s background upkeep is doing now. searchIndex names the search index being tidied and when the tidy-up began, null while none is: it runs beside the server once the library sits idle and an index is in pieces, or when asked, and searches may be slower and the disk busy until it ends. Every change to it is also a maintenance record on the change feed',
-                    responses: { 200: json({ type: 'object', properties: { searchIndex: { type: 'object', nullable: true, properties: { index: { ...STR, enum: ['cards', 'chats', 'lorebooks'] }, since: { type: 'number', description: 'when the tidy-up began, in ms since the epoch' }, done: { ...INT, description: 'pages of this index rewritten so far' }, total: { ...INT, description: 'pages this index holds' }, reason: { ...STR, enum: ['auto', 'asked'], description: 'auto: started once the library sat idle, and paused by activity; asked: Tidy Now' } } } } }) },
+                    summary: 'What this library\'s background upkeep is doing now. searchIndex names the search index being tidied and when the tidy-up began, null while none is: it runs beside the server once the library sits idle and an index is in pieces, or when asked, and searches may be slower and the disk busy until it ends. memoryHint says the library was found on a slow disk and not in memory, so a search may read it off the disk: offered while the preloadLibrary setting is off and until declined, null otherwise. Every change to either is also a maintenance record on the change feed',
+                    responses: { 200: json(MAINTENANCE_STATE) },
+                },
+            },
+            '/api/maintenance/memory-hint': {
+                delete: {
+                    tags: ['library'],
+                    summary: 'No thanks to the memory hint: recorded in the library, so it is not offered again, here or after a restart. Answers the state GET /api/maintenance answers, with a maintenance record on the change feed',
+                    responses: { 200: json(MAINTENANCE_STATE) },
                 },
             },
             '/api/maintenance/activity': {
                 post: {
                     tags: ['library'],
-                    summary: 'The reader is using this library: a client sends it on its user\'s own input (a click, a key, a scroll, a touch), at most once every few seconds, never from a background poll. Background upkeep holds off: an automatic search index tidy-up running for this library pauses, its work kept, and the next one waits until the library has had neither this nor a write for two minutes. A script that wants the upkeep to hold off while it works can send it too',
+                    summary: 'The reader is using this library: a client sends it on its user\'s own input (a click, a key, a scroll, a touch), at most once every few seconds, never from a background poll. Background upkeep holds off: an automatic search index tidy-up running for this library pauses, its work kept, and the next one waits until the library has had neither this nor a write for two minutes. With the preloadLibrary and keepLibraryWarm settings on, the first one after a minute without any also has the server check that the library is still in the system\'s file cache, and read it in again in the background when it is not. It is also what counts as the library being in use for the keepLibraryWarmIdleHours pause: the timed cache checks rest once that many hours have passed with none (counted from the library\'s opening when none was ever sent), so a client of its own sends it on its user\'s input to keep them going. A script that wants the upkeep to hold off while it works can send it too',
                     responses: { 204: { description: 'noted' } },
                 },
             },
             '/api/maintenance/search-index': {
                 get: {
                     tags: ['library'],
-                    summary: 'The library\'s search indexes for a settings panel: for each, how many segments it holds, its size, and its drift, how many times the disk pages a word lookup reads against the same index tidied into one segment, rounded down to hundredths (null where it cannot be read). Also the drift at which an index is tidied on its own (once the library sits idle), the last tidy-up (when it ended, how long it took, the indexes it tidied and whether it was asked for), the last failure since (when, the index, why, whether asked; null once a later tidy-up ends well), the one running as GET /api/maintenance answers it, what this library\'s asked tidy-up waits for (its backup, or another library\'s asked tidy-up; null when none waits), and whether automatic tidy-ups are on (the autoTidySearchIndex setting). A tidy-up that stopped is tried again in full the next time the library sits idle while automatic tidy-ups are on',
+                    summary: 'The library\'s search indexes for a settings panel: for each, how many segments it holds, its size, and its drift, how many times the disk pages a word lookup reads against the same index tidied into one segment, rounded down to hundredths (null where it cannot be read). Also the drift at which an index is tidied on its own (once the library sits idle), the last tidy-up (when it ended, how long it took, the indexes it tidied and whether it was asked for), the last failure since (when, the index, why, whether asked; null once a later tidy-up ends well), the one running as GET /api/maintenance answers it, what this library\'s asked tidy-up waits for (its backup, or another library\'s asked tidy-up; null when none waits), whether automatic tidy-ups are on (the autoTidySearchIndex setting), and whether this server lets a library be loaded into memory at all (libraryMemory). A tidy-up that stopped is tried again in full the next time the library sits idle while automatic tidy-ups are on',
                     responses: { 200: json({ type: 'object', properties: {
                         indexes: { type: 'array', items: { type: 'object', properties: { index: { ...STR, enum: ['cards', 'chats', 'lorebooks'] }, segments: { ...INT, nullable: true }, bytes: { ...INT, nullable: true }, drift: { type: 'number', nullable: true } } } },
                         driftLimit: { type: 'number' },
@@ -1471,6 +1491,7 @@ export function buildOpenApiSpec(version) {
                         running: { type: 'object', nullable: true },
                         queued: { ...STR, nullable: true, enum: ['backup', 'library', null] },
                         auto: { type: 'boolean' },
+                        libraryMemory: { type: 'boolean', description: 'false when the server\'s administrator switched loading libraries into memory off for every account' },
                     } }) },
                 },
             },
@@ -2421,7 +2442,7 @@ export function buildOpenApiSpec(version) {
                             properties: { defaultScanDepth: { ...INT, nullable: true }, caseSensitive: { type: 'boolean' }, matchWholeWords: { type: 'boolean' } },
                         },
                         scannedMessages: { ...INT, description: 'how many messages the scan window actually covered' },
-                        notes: { type: 'array', items: STR, description: 'anything matched that is not sent, and why: eg. an entry at the author\'s note while the note is not due, an outlet nothing writes' },
+                        notes: { type: 'array', items: STR, description: 'anything matched that is not sent, and why: for example an entry at the author\'s note while the note is not due, an outlet nothing writes' },
                         worlds: {
                             type: 'array',
                             items: {
@@ -2465,7 +2486,7 @@ export function buildOpenApiSpec(version) {
                         probabilityPending: { ...INT, nullable: true, description: 'a fired entry that still rolls its probability at send, in percent' },
                         groupPending: { type: 'number', nullable: true, description: 'a fired member of a weighted inclusion group: the dry run names no winner, so each member that can win is kept with its odds of winning at send, in percent (one decimal)' },
                         timed: { type: 'object', description: 'the turns left of an active sticky and cooldown, each null when not running', properties: { sticky: { ...INT, nullable: true }, cooldown: { ...INT, nullable: true } } },
-                        suppressedReason: { ...STR, nullable: true, description: "why a matching entry was held back, eg. 'trigger', 'probability', 'characterFilter', 'cooldown', 'budget' (every matched entry the lore budget left out says budget)" },
+                        suppressedReason: { ...STR, nullable: true, description: "why a matching entry was held back, for example 'trigger', 'probability', 'characterFilter', 'cooldown', 'budget' (every matched entry the lore budget left out says budget)" },
                         advanced: { type: 'object', description: "the engine fields under ST's own names (probability, sticky, cooldown, delay, the group cluster, the recursion flags, ignoreBudget, outletName, triggers, characterFilter, and matchFlags: the six match-source booleans). The bundled panel edits these, so values are raw config, never display labels" },
                         outlet: { ...STR, nullable: true, description: 'for a fired entry placed at an outlet: the outlet name, which the prompt writes as {{outlet::name}}' },
                         notHonoured: { type: 'object', description: 'stored and preserved but not acted on: vectorized, automationId' },
@@ -2589,6 +2610,7 @@ export function buildOpenApiSpec(version) {
                     provider: { type: 'boolean' }, extNamespace: { type: 'string', nullable: true },
                     bundled: { type: 'boolean', description: 'ships with the app and cannot be removed' },
                     defaultOff: { type: 'boolean', description: 'a bundled extension that is off until an account switches it on' },
+                    exclusive: { type: 'string', nullable: true, description: 'the group it shares one seat with, such as theme: switching a member on switches off the others that ran for the account' },
                     git: { type: 'boolean', description: 'a git install, which update can pull' },
                     settings: { type: 'object', description: 'the manifest-declared setting defaults' },
                     contributes: { type: 'array', items: STR, nullable: true },

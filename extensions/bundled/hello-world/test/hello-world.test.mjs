@@ -90,6 +90,28 @@ test('its client half, in the page an account\'s tab runs', async () => {
     }
 });
 
+test('its Online and reply doors, as the app asks the host', async () => {
+    const page = await me.page();
+    try {
+        await page.boot();
+        // the button on an Online result: a toggle, pressed once it has run
+        const [wave] = page.host.getActions('browseResult');
+        const result = Object.freeze({ providerId: 'chub', key: 'author/nova', hit: Object.freeze({ name: 'Nova' }), surface: 'card', anchor: null });
+        assert.equal(page.host.actionPressed(wave, result), false);
+        await new Promise((settled) => page.host.runAction(wave.key, result, { settled }));
+        assert.equal(page.host.actionPressed(wave, result), true);
+        // the list in that site's Features menu holds the result waved at
+        const [waved] = page.host.listsFor('chub');
+        assert.deepEqual(await page.host.runList(waved.key, { providerId: 'chub' }), [{ name: 'Nova' }]);
+        // a hello-world-wave block in a reply, drawn with its text
+        const el = page.dom.mountPoint();
+        page.host.renderBlock(page.host.blockFor('hello-world-wave'), el, { surface: 'creator', text: 'Hi there' });
+        assert.equal(el.querySelector('.hw-line').textContent, 'Hi there');
+    } finally {
+        page.close();
+    }
+});
+
 test('its daily schedule ticks for the account that has it on', async () => {
     // the kit arms no timers: a tick is asked for, its job queued for every account with the tour on
     assert.equal(sigma.tick('hello-world', 'tick'), 1);

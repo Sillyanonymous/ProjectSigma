@@ -22,7 +22,8 @@ export function assertHandle(handle) {
 
 const SERVER_YAML_TEMPLATE = `# project-sigma server settings. Everything here is SERVER-level; per-user state
 # lives in the sibling user folders (data/<handle>/). Env vars win over this file
-# when set: CL_PORT, CL_HOST, CL_CORS, CL_MULTI_USER, CL_HOSTS, CL_OPEN_BROWSER.
+# when set: CL_PORT, CL_HOST, CL_CORS, CL_MULTI_USER, CL_HOSTS, CL_OPEN_BROWSER,
+# CL_LIBRARY_MEMORY.
 #
 # Set only in the environment, since this file lives in the folder the first one
 # moves: CL_DATA_DIR (default data/ in the install), CL_EXTENSIONS_DIR (default
@@ -48,7 +49,7 @@ sessionTimeoutDays: 30
 
 # With multiUser off, the server answers only an IP address, localhost, and the names
 # listed here: a page on another site that points its own name at this machine (DNS
-# rebinding) is refused. List a machine name you reach the server by, eg. mypc or
+# rebinding) is refused. List a machine name you reach the server by, for example mypc or
 # mypc.tailnet.ts.net.
 #hosts: []
 
@@ -56,6 +57,12 @@ sessionTimeoutDays: 30
 # answers. false keeps them from it: a server run headless, as a service, or with a
 # tab already open.
 #openBrowser: true
+
+# Each account may have its library loaded into memory and kept there (Settings >
+# General > Search Index), and after a start the server looks a few times for a
+# library on a slow disk, to suggest it. false switches all of it off for every
+# account: no library file is read for it.
+#libraryMemory: true
 `;
 
 function loadServerYaml() {
@@ -85,10 +92,12 @@ const YAML_SETTINGS = {
     cors: [isList, 'a list of origins'],
     hosts: [isList, 'a list of names'],
     openBrowser: [(v) => typeof v === 'boolean', 'true or false'],
+    libraryMemory: [(v) => typeof v === 'boolean', 'true or false'],
 };
 const ENV_SETTINGS = {
     CL_MULTI_USER: [(v) => v === 'true' || v === 'false', 'true or false'],
     CL_OPEN_BROWSER: [(v) => v === 'true' || v === 'false', 'true or false'],
+    CL_LIBRARY_MEMORY: [(v) => v === 'true' || v === 'false', 'true or false'],
     CL_PORT: [(v) => /^\d{1,5}$/.test(v) && Number(v) > 0 && Number(v) < 65536, 'a whole number from 1 to 65535'],
     CL_ALLOW_PRIVATE_FETCH: [(v) => v === 'true' || v === 'false', 'true or false'],
     CL_EXTENSIONS: [(v) => v === 'on' || v === 'off', 'on or off'],
@@ -116,7 +125,8 @@ validateSettings(yamlSettings, process.env);
 function hostsFromEnvOrYaml() {
     const list = process.env.CL_HOSTS !== undefined ? process.env.CL_HOSTS.split(',')
         : Array.isArray(yamlSettings.hosts) ? yamlSettings.hosts : [];
-    return list.map(s => String(s).trim().toLowerCase().replace(/\.$/, '')).filter(Boolean);
+    // a pasted URL names its host: without its scheme the guard reads the entry as it reads a Host
+    return list.map(s => String(s).trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\.$/, '')).filter(Boolean);
 }
 
 function corsFromEnvOrYaml() {
@@ -138,6 +148,8 @@ export const config = {
     sessionTimeoutDays: Number(yamlSettings.sessionTimeoutDays ?? 30),
     // read by the launchers alone: false keeps them from opening the browser once the server answers
     openBrowser: process.env.CL_OPEN_BROWSER ? process.env.CL_OPEN_BROWSER === 'true' : yamlSettings.openBrowser !== false,
+    // false: no library is read into memory, kept there or looked at for a slow disk, whatever an account's settings say
+    libraryMemory: process.env.CL_LIBRARY_MEMORY ? process.env.CL_LIBRARY_MEMORY === 'true' : yamlSettings.libraryMemory !== false,
     // test-only: lets a test fetch media from its own loopback. never set in a real deployment
     allowPrivateFetch: process.env.CL_ALLOW_PRIVATE_FETCH === 'true',
     // Kill switch: CL_EXTENSIONS=off boots with the extension system fully dark (no

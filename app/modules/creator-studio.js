@@ -4,7 +4,7 @@ import CoreAPI from './core-api.js';
 import { CHAT_PURIFY_CONFIG } from './providers/provider-utils.js';
 import { cardValuesEqual } from './card-fields.js';
 import { syncRangeFill, syncFieldAvailability } from './chats/window.js';
-import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, readerState, restoreReaderState, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldCardLabel, canRetry, retryAskText, fieldEditKey, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, wirePanelComposer, followConnectionWrites } from './ai-panel.js';
+import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, personalityFieldHtml, paintPersonality, personalityContextHtml, choosePersonality, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, readerState, restoreReaderState, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldCardLabel, canRetry, retryAskText, retryChoice, fieldEditKey, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, placeProposals, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, wirePanelComposer, composePanelText, followConnectionWrites, drawExtBlocks, followBlocks } from './ai-panel.js';
 
 const esc = (s) => CoreAPI.escapeHtml(s);
 const nf = (n) => Number(n || 0).toLocaleString();
@@ -212,6 +212,7 @@ function contextViewHtml() {
             <h4 class="cl-cwin-group-title"><i class="fa-solid fa-id-card"></i>The draft</h4>
             ${draftBody}
         </section>
+        ${personalityContextHtml(_context.personality)}
         <section class="cl-cwin-group">
             <h4 class="cl-cwin-group-title"><i class="fa-solid fa-layer-group"></i>Reference cards</h4>
             <div class="cl-cwin-fields">
@@ -330,7 +331,7 @@ function poolCardBlock(char, fields) {
 }
 
 async function loadPlaylists() {
-    try { await CoreAPI.playlistsLoadPlaylists(); } catch { /* the select shows what is known */ }
+    await CoreAPI.playlistsLoadPlaylists();
     _playlists = CoreAPI.playlistsGetAll() || [];
 }
 
@@ -589,6 +590,7 @@ function settingsHtml() {
                         for each field, the rule that keeps draft text quoted rather than obeyed, and the instructions for
                         proposing changes are always added after it.</p>
                 </div>
+                ${personalityFieldHtml(PERSONALITY)}
             </div>
         </section>
         <section class="cl-cwin-group">
@@ -700,6 +702,7 @@ function render() {
         // by id: the seated connection block keeps its own plain selects
         const live = document.getElementById('ccsSet_creatorStudioLiveFormatting');
         if (live) CoreAPI.initCustomSelect(live);
+        paintPersonality(body, PERSONALITY.key, _context?.personality);
         syncLiveFormattingRow();
         return;
     }
@@ -712,6 +715,7 @@ function render() {
     if (!_messages.length) { paintBody(body, emptyHtml()); return; }
     // the older replies keep what the reader opened: a reader scrolled up through a redraw read on in a box shut under them
     redrawTranscript(body, () => paintBody(body, _messages.map((m, i) => messageHtml(m, i)).join('')));
+    drawExtBlocks(body, 'creator', (seq) => (_messages[seq]?.role === 'assistant' ? { text: _messages[seq].content, chatId: null, charId: sourceId() || null, sessionId: _sessionId } : null));
     if (_lastFailure && !_busy) body.insertAdjacentHTML('beforeend', failedHtml());
     if (_openStream && !document.getElementById('ccsStreaming')) {
         body.insertAdjacentHTML('beforeend', streamingHtml(_openStream.painting));
@@ -796,6 +800,14 @@ function clearReview() {
     review.clear();
 }
 
+// the cards and turns still on screen while a re-read in place is under way; null once it has repainted
+let _drawnBefore = null;
+
+// what the cards on screen hold: the studio's own state, or what was drawn before a re-read in place that has not repainted
+function drawnNow() {
+    return _drawnBefore?.id === _sessionId ? _drawnBefore : { proposals: _proposals, messages: _messages, edits: _edits, rejected: _rejected };
+}
+
 /** Mint the session on the first turn, never on open: peeking leaves no litter. */
 async function ensureSession() {
     if (_sessionId) return _sessionId;
@@ -819,12 +831,15 @@ async function openSession(id, { keepScroll = false, carry = null } = {}) {
     if (id !== _sessionId) _tray.clear();
     _sessionId = id;
     _lastFailure = null;
+    // a re-read in place leaves the old cards drawn until it repaints: an Apply meanwhile sends what they show
+    _drawnBefore = keepScroll ? (_drawnBefore?.id === id ? _drawnBefore : { id, proposals: new Map(_proposals), messages: _messages, edits: new Map(_edits), rejected: new Set(_rejected) }) : null;
     clearReview();
     let full;
     try {
         full = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/creator/sessions/${encodeURIComponent(id)}`, 'GET'));
     } catch (e) {
         if (_sessionId !== id) return;
+        _drawnBefore = null;
         _messages = [];
         render();
         const body = document.getElementById('ccsBody');
@@ -847,6 +862,7 @@ async function openSession(id, { keepScroll = false, carry = null } = {}) {
     }
     if (refreshes.length) await Promise.allSettled(refreshes);
     if (_sessionId !== id) return;
+    _drawnBefore = null;
     // a re-read in place leaves a Settings or Context view alone; the chat draws it on return
     if (keepScroll && _view !== 'chat') return;
     // read at the render, not the request: the reader scrolls and opens things while the session is read
@@ -879,8 +895,8 @@ async function pickSession(id) {
             const restore = formEmpty ? true : await CoreAPI.showConfirm({
                 title: 'Restore this conversation\'s draft?',
                 message: `This conversation was about a draft that differs from the form in: ${names.join(', ')}. Put that draft back into the form, or keep what the form holds now and continue the conversation over it.`,
-                confirmLabel: 'Restore the draft',
-                cancelLabel: 'Keep the form',
+                confirmLabel: 'Restore the Draft',
+                cancelLabel: 'Keep the Form',
             });
             if (restore) { deps.writeDraft(stored); void refreshContext(); }
         }
@@ -913,10 +929,8 @@ async function refreshProposals(seq, { patch = true } = {}) {
     }
     if (!patch) return;
     const host = document.querySelector(`#ccsBody .cas-msg[data-seq="${seq}"]`);
-    const existing = host?.querySelector('.cas-props');
     if (!host) return;
-    if (existing) existing.outerHTML = proposalsHtml(seq);
-    else host.querySelector('.cas-msg-body')?.insertAdjacentHTML('afterend', proposalsHtml(seq));
+    placeProposals(host, proposalsHtml(seq));
 }
 
 function findProposal(seq, id) {
@@ -949,6 +963,8 @@ async function refreshContext() {
     // only the Context view shows it; a Settings view redrawn here lost the prompt's typing and an open sheet's pick
     if (_view === 'context') render();
     else paintStatus();
+    // under Settings only the row that reads the context repaints, so the prompt's typing stays
+    if (_view === 'settings') paintPersonality(document.getElementById('ccsBody'), PERSONALITY.key, _context?.personality);
 }
 
 // ========================================
@@ -986,7 +1002,21 @@ async function send() {
             _posting = false;
         }
     }
-    await askAndGenerate(text, { fromInput: true, pictures: _tray.items });
+    return askAndGenerate(text, { fromInput: true, pictures: _tray.items });
+}
+
+/** assistant.compose: text into the studio's box; false when held: shut, an edit open, or a reply on its way. */
+export function composeText(text, mode = 'replace') {
+    const input = document.getElementById('ccsInput');
+    if (!open || _view !== 'chat' || _editing !== null || !input || busy()) return false;
+    composePanelText(input, text, mode, _fitInput);
+    return true;
+}
+
+/** assistant.send: the text sent through Send's own path; false when the box is held, the text is blank, or the line was not stored. */
+export async function sendText(text) {
+    if (!text.trim() || !composeText(text, 'replace')) return false;
+    return (await send()) === true;
 }
 
 async function generate(sid = _sessionId) {
@@ -1077,7 +1107,8 @@ async function generate(sid = _sessionId) {
         if (_livePainter === painter) _livePainter = null;
         setBusy(false);
         _abort = null;
-        if (_lastFailure) render();
+        // a Settings or Context view the author is in stays as it is, their typing with it; the chat draws the failure on return
+        if (_lastFailure && _view === 'chat') render();
     }
 }
 
@@ -1091,7 +1122,7 @@ async function retryFrom(seq) {
         const ok = await CoreAPI.showConfirm({
             title: 'Ask again',
             message: dropping === 1 ? 'This drops that reply and asks again.' : `This drops ${dropping} messages from here on, then asks again.`,
-            confirmLabel: 'Ask again',
+            confirmLabel: 'Ask Again',
         });
         if (!ok) return;
     }
@@ -1135,11 +1166,10 @@ async function fixBlock(seq) {
 // a Try again names the reply by its stamp; the server hands the model each change as written and judged now
 async function retryProposals(seq, ids) {
     if (busy() || !_sessionId) return;
-    const at = _messages[seq]?.at;
-    const chosen = retryableProposals(seq).filter(p => !ids || ids.includes(p.id));
-    if (!Number.isInteger(at) || !chosen.length) return;
-    const ask = retryAskText(chosen.map(p => ({ label: fieldCardLabel(p, fieldLabel), status: STATUS_TEXT[p.status] || p.status })));
-    await askAndGenerate(ask, { retry: { at, ids: chosen.map(p => p.id), shown: chosen.map(p => p.change) } });
+    // the cards as drawn: a re-read in place empties the studio's own copy before it repaints
+    const pick = retryChoice(drawnNow(), seq, ids);
+    if (!pick) return;
+    await askAndGenerate(retryAskText(pick.chosen.map(p => ({ label: fieldCardLabel(p, fieldLabel), status: STATUS_TEXT[p.status] || p.status }))), { retry: pick.retry });
 }
 
 // the turn and its reply belong to the session captured before the POST; _posting holds every busy gate meanwhile
@@ -1163,7 +1193,8 @@ async function askAndGenerate(ask, { fromInput = false, pictures = [], retry = n
     } finally {
         _posting = false;
     }
-    if (_sessionId !== sid) return;
+    // stored either way: a session switched meanwhile asks for no reply
+    if (_sessionId !== sid) return true;
     _messages.push(stored.message);
     if (fromInput) {
         const input = document.getElementById('ccsInput');
@@ -1171,6 +1202,7 @@ async function askAndGenerate(ask, { fromInput = false, pictures = [], retry = n
     }
     render();
     await generate(sid);
+    return true;
 }
 
 // ========================================
@@ -1248,13 +1280,19 @@ async function applyOne(seq, id) {
 
 /** The apply: the server computes over the form's draft NOW and answers the result; the form takes what moved. */
 async function runApply(seq, ids) {
+    // the reply's stamp, each change and each touch-up as the cards show them: a seq is a position, an edit elsewhere renumbers the ids
+    const drawn = drawnNow();
+    const cards = drawn.proposals.get(seq)?.proposals || [];
     const overrides = {};
     for (const id of ids) {
-        const p = findProposal(seq, id);
-        if (p && _edits.has(propKey(seq, id))) overrides[id] = { [fieldEditKey(p)]: _edits.get(propKey(seq, id)) };
+        const p = cards.find(x => x.id === id);
+        if (p && drawn.edits.has(propKey(seq, id))) overrides[id] = { [fieldEditKey(p)]: drawn.edits.get(propKey(seq, id)) };
     }
+    const at = drawn.messages[seq]?.at;
+    const shown = ids.map(id => cards.find(x => x.id === id)?.change ?? null);
+    const sid = _sessionId;
     try {
-        const out = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/creator/sessions/${encodeURIComponent(_sessionId)}/apply`, 'POST', { seq, ids, draft: deps.readDraft(), ...(Object.keys(overrides).length ? { overrides } : {}) }));
+        const out = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/creator/sessions/${encodeURIComponent(sid)}/apply`, 'POST', { seq, ids, ...(Number.isInteger(at) ? { at } : {}), shown, draft: deps.readDraft(), ...(Object.keys(overrides).length ? { overrides } : {}) }));
         const applied = out.results.filter(r => r.status === 'applied').length;
         const refused = out.results.length - applied;
         // an applied card's touch-up is spent; kept, it would hold every re-read as work in hand
@@ -1272,6 +1310,9 @@ async function runApply(seq, ids) {
         await rejudgeProposals(seq);
         void refreshContext();
     } catch (e) {
+        // the reply went or changed since it was shown: the screen reads again, unless that would drop review work in hand
+        const held = _editing !== null || _rejected.size || _edits.size || _openEdits.size;
+        if ((e.status === 404 || e.status === 409) && _sessionId === sid && !held) await openSession(sid, { keepScroll: true }).catch(() => { /* the toast below says what failed */ });
         CoreAPI.showToast(`Could not apply: ${e.message}`, 'error');
     }
 }
@@ -1420,9 +1461,10 @@ async function copyReply(seq) {
 }
 
 function toggleSettings() {
+    // only an edited box is saved: an untouched one may hold what another tab replaced
     if (_view === 'settings') {
         const box = document.getElementById('ccsPrompt');
-        if (box) CoreAPI.setSetting('creatorStudioSystemPrompt', box.value.trim());
+        if (box && box.value !== box.defaultValue) CoreAPI.setSetting('creatorStudioSystemPrompt', box.value.trim());
     }
     _view = _view === 'settings' ? 'chat' : 'settings';
     render();
@@ -1446,6 +1488,17 @@ function clearPrompt() {
     if (box) box.value = '';
     CoreAPI.setSetting('creatorStudioSystemPrompt', '');
     CoreAPI.showToast('Back to the built-in prompt', 'info');
+}
+
+// the library character whose voice the partner speaks in: the setting that holds its id, and who the hint names
+const PERSONALITY = Object.freeze({ key: 'creatorStudioPersonalityId', who: 'the partner' });
+
+/** Choose a Character and No Personality: the choice stored, then the server asked what it sends of it. */
+async function changePersonality(pick) {
+    if (!(await choosePersonality(PERSONALITY.key, pick))) return;
+    // the answer held is the last choice's: the row reads as on its way until the server's own arrives
+    paintPersonality(document.getElementById('ccsBody'), PERSONALITY.key, undefined);
+    await refreshContext();
 }
 
 // ========================================
@@ -1473,6 +1526,8 @@ function wire(panel) {
             case 'settings': return toggleSettings();
             case 'load-default': return void loadDefaultPrompt();
             case 'clear-prompt': return clearPrompt();
+            case 'pick-personality': return void changePersonality(true);
+            case 'clear-personality': return void changePersonality(false);
             case 'scope': return setScope(btn.dataset.field);
             case 'clear-selection': _selection = null; return renderScopeRow();
             case 'retry-proposals': return void refreshProposals(Number(btn.dataset.seq));
@@ -1607,6 +1662,8 @@ export function mountCreatorStudio(host, d) {
     window.registerOverlay?.({ id: 'creatorStudio', tier: 3, close: () => closeStudio() });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) _livePainter?.flush(); });
     followConnectionWrites(followConnections);
+    // a redraw rebuilds an edit box and the Settings sheet from stored state, so it waits for the chat view at rest
+    followBlocks(() => { if (open && _view === 'chat' && _editing === null && !busy()) render(); });
 }
 
 // the seam is the shared window driver; width is a percent of the body since UI Scale (body zoom) skews pixels
@@ -1724,4 +1781,4 @@ function showStudioLoadFailure(e) {
     if (body) paintBody(body, `<div class="cas-empty"><i class="fa-solid fa-triangle-exclamation"></i><p>Could not load the studio.</p><p class="cas-dim">${esc(e.message)}</p></div>`);
 }
 
-export default { mountCreatorStudio, openStudio, closeStudio, toggleStudio, resetStudioSubject, bindSessionTo, suggestTags };
+export default { mountCreatorStudio, openStudio, closeStudio, toggleStudio, resetStudioSubject, bindSessionTo, suggestTags, composeText, sendText };

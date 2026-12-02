@@ -146,6 +146,7 @@ function createPygCard(hit) {
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${hit.isSensitive ? '<span class="browse-nsfw-badge">NSFW</span>' : ''}
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -259,6 +260,7 @@ async function loadCharacters(append = false) {
 
         let hits = data?.characters || [];
         await pygmalionBrowseView.probeHits(hits);
+        if (thisToken !== pygLoadToken || !delegatesInitialized) return;
         pygTotalItems = parseInt(data?.totalItems || '0', 10);
         const totalPages = Math.ceil(pygTotalItems / PAGE_SIZE);
 
@@ -283,11 +285,9 @@ async function loadCharacters(append = false) {
             while (hits.length < PAGE_SIZE && pygCurrentPage < totalPages - 1 && autoFetches < 3 && delegatesInitialized) {
                 autoFetches++;
                 pygCurrentPage++;
-                let moreData;
-                if (pygAuthorOwnerId) {
-                    moreData = await fetchCharactersByOwner(pygAuthorOwnerId, pygAuthorSort, pygCurrentPage, pygToken || undefined);
-                } else {
-                    moreData = await searchCharacters({
+                const asking = pygAuthorOwnerId
+                    ? fetchCharactersByOwner(pygAuthorOwnerId, pygAuthorSort, pygCurrentPage, pygToken || undefined)
+                    : searchCharacters({
                         query: pygCurrentSearch,
                         orderBy: pygSortMode,
                         orderDescending: !pygFeatureState.sortAscending,
@@ -298,10 +298,13 @@ async function loadCharacters(append = false) {
                         tagsNamesInclude: [...pygIncludeTags],
                         tagsNamesExclude: mergedExclude,
                     });
-                }
+                const moreData = await asking.catch(() => null);
                 if (thisToken !== pygLoadToken || !delegatesInitialized) return;
+                // a top-up that failed loses nothing in hand: its page is the next one asked
+                if (!moreData) { pygCurrentPage--; break; }
                 let moreHits = moreData?.characters || [];
                 await pygmalionBrowseView.probeHits(moreHits);
+                if (thisToken !== pygLoadToken || !delegatesInitialized) return;
                 if (passesClientChecks) moreHits = moreHits.filter(passesClientChecks);
                 collectTagsFromResults(moreHits);
                 if (activeRows.length > 0) {
@@ -342,18 +345,24 @@ async function loadCharacters(append = false) {
             console.warn('[PygBrowse] Auth failed during NSFW search, attempting re-login:', err.message);
             // Try auto-login before falling back to SFW
             const recovered = await attemptTokenRecovery();
+            if (thisToken !== pygLoadToken) return;
             if (recovered) {
                 debugLog('[PygBrowse] Token recovered, retrying with NSFW');
-                setTimeout(() => loadCharacters(false), 0);
+                // the same ask again: a next page stays a next page
+                setTimeout(() => loadCharacters(append), 0);
             } else {
                 pygNsfwEnabled = false;
                 updateNsfwToggle();
                 showToast('Pygmalion token expired, please re-authenticate.', 'warning', 5000);
                 openPygTokenModal();
+                // without NSFW the list is another one, read from its first page
+                pygCurrentPage = 0;
                 setTimeout(() => loadCharacters(false), 0);
             }
         } else {
             console.error('[PygBrowse] Search error:', err);
+            // the page that failed is the one the next ask wants
+            if (append) pygCurrentPage = Math.max(0, pygCurrentPage - 1);
             showToast(`Pygmalion search failed: ${err.message}`, 'error');
             if (!append && grid) {
                 renderBrowseError(grid, {
@@ -2474,6 +2483,16 @@ class PygmalionBrowseView extends BrowseView {
                 },
             },
         };
+    }
+
+    /** An extension's list as the browse grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        pygLoadToken++;
+        pygIsLoading = false;
+        pygCharacters = rows;
+        pygCurrentPage = 0;
+        pygHasMore = false;
+        renderGrid(pygCharacters, false);
     }
 
     get creatorScope() {

@@ -68,20 +68,24 @@ export function registerProvider(provider) {
 /**
  * Switch a new disabledByDefault provider off for installs that predate it (a saved disabledProviders wins over the default).
  */
-function reconcileNewDisabledByDefault() {
-    const order = coreAPI?.getSetting('providerOrder');
-    const disabled = coreAPI?.getSetting('disabledProviders');
+async function reconcileNewDisabledByDefault() {
+    // judged on the stored lists: before the boot load lands, getSetting answers the defaults
+    await coreAPI.settingsReady();
+    const order = coreAPI.getSetting('providerOrder');
+    const disabled = coreAPI.getSetting('disabledProviders');
     // Nothing persisted yet: DEFAULT_SETTINGS already carries the right list.
-    if (!Array.isArray(disabled) || (!Array.isArray(order) && !disabled.length)) return;
+    if (!Array.isArray(disabled) || (!Array.isArray(order) && !disabled.length)) return false;
 
     const seen = new Set([...(Array.isArray(order) ? order : []), ...disabled]);
     const next = [...disabled];
     for (const provider of providers.values()) {
         if (!provider.disabledByDefault || seen.has(provider.id)) continue;
         next.push(provider.id);
-        coreAPI?.debugLog(`[ProviderRegistry] New disabled-by-default provider, opting out: ${provider.id}`);
+        coreAPI.debugLog(`[ProviderRegistry] New disabled-by-default provider, opting out: ${provider.id}`);
     }
-    if (next.length !== disabled.length) coreAPI?.setSetting('disabledProviders', next);
+    if (next.length === disabled.length) return false;
+    coreAPI.setSetting('disabledProviders', next);
+    return true;
 }
 
 /**
@@ -101,7 +105,8 @@ export async function initProviders(api) {
             console.error(`[ProviderRegistry] Failed to init provider "${id}":`, err);
         }
     }
-    reconcileNewDisabledByDefault();
+    // the Online list drawn before the check switched a provider off is drawn again without it
+    void reconcileNewDisabledByDefault().then(changed => { if (changed) coreAPI.refreshProviderSelector(); });
     coreAPI.onCharactersDeleted(() => rebuildAllBrowseLookups());
     // the other half of registerProvider's coverage assert; external rows are claimed later and checked by the extension host
     for (const [id, row] of Object.entries(PROVIDER_MANIFEST)) {
@@ -155,7 +160,7 @@ export async function registerExtensionProvider(provider, manifestRow = {}) {
         throw err;
     }
     _extensionProviders.add(provider.id);
-    reconcileNewDisabledByDefault();
+    await reconcileNewDisabledByDefault();
     coreAPI.refreshProviderSelector();
     // cards painted before this provider existed miss its link badge; a light resync
     // re-renders the current grid window without clearing caches

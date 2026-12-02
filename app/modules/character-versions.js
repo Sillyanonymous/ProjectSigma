@@ -1255,7 +1255,7 @@ async function handleApplyAvatar(avatarUrl) {
     const ok = await CoreAPI.showConfirm({
         title: 'Apply Avatar',
         message: `Replace "${name}"'s avatar with this version's image?`,
-        confirmLabel: 'Replace avatar',
+        confirmLabel: 'Replace Avatar',
     });
     if (!ok) return;
 
@@ -1511,14 +1511,12 @@ async function resolveVersionWorldFileStatus(containerEl, charId) {
     };
 
     try {
-        // the server answers the head of the char_worlds list; the old name-guess
-        // fallback existed only because the cache read returned null for slim chars
+        // the server answers the head of the char_worlds list
         const worldName = await CoreAPI.getCharacterWorldName(charId);
 
         if (!worldName) { clearSpinners('No linked lorebook found.'); return; }
 
-        let worldData;
-        try { worldData = await CoreAPI.getWorldInfoData(worldName); } catch (_) { /* fetch failed */ }
+        const worldData = await CoreAPI.getWorldInfoData(worldName);
 
         if (!worldData?.entries) { clearSpinners(`The linked lorebook "${worldName}" could not be read.`); return; }
 

@@ -36,6 +36,9 @@ export const AGENT_RULES = [
     'If nothing fits, don\'t work around the app: write a request in the shape of "Asking for a new door", and build the rest inside the extension.',
     'Write the app\'s data only through `ctx.stores`. Keep your own data in your settings, your storage, your `x_<your id>_` tables, or your slot on a card or a chat.',
     'Don\'t read or write another extension\'s tables, settings, storage or chat slot.',
+    'Call the Online sites the way "The sites you call" says: only what the reader asked for, from what the results already carry, never one query sent to every site.',
+    'Before proposing a change to the app, give the strongest reason not to make it: who it makes worse, and why the app works the way it does today. If you don\'t know why, say so.',
+    'Never present a guess as a measurement, or a reading of the code as a test: say what you ran, and what you only read.',
     'When relaying a maintainer\'s answer, keep what was agreed apart from what was declined: "looking into a generic door" doesn\'t mean "the app will build our feature".',
 ];
 

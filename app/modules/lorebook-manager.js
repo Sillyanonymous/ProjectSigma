@@ -1843,7 +1843,7 @@ export async function promoteEmbeddedLorebook(charId, preferredName = '') {
     const wanted = String(preferredName || '').trim()
         || String(book.name || '').trim()
         || `${char.name || 'Character'}'s Lorebook`;
-    const placed = await importBookToShelf({ name: wanted, book, existingLabel: 'Link the existing one', eventSource: 'promote-embedded', ownerCharId: charId });
+    const placed = await importBookToShelf({ name: wanted, book, existingLabel: 'Link the Existing One', eventSource: 'promote-embedded', ownerCharId: charId });
     if (!placed) return null;
     const world = placed.world;
     const linkedExisting = placed.usedExisting;
@@ -1988,7 +1988,7 @@ function syncLinkPlaylistVisibility() {
 async function populateLinkPlaylistFilter() {
     const sel = document.getElementById('lbLinkPlaylistFilter');
     if (!sel) return;
-    try { await CoreAPI.playlistsLoadPlaylists(); } catch (_) { /* filter just stays hidden */ }
+    await CoreAPI.playlistsLoadPlaylists();
     const lists = CoreAPI.playlistsGetAll() || [];
     sel.innerHTML = '';
     const all = document.createElement('option');
@@ -2974,8 +2974,7 @@ function aiHtmlToText(html) {
         const doc = new DOMParser().parseFromString(html, 'text/html');
         doc.querySelectorAll('script, style, noscript, template, svg, nav, header, footer, aside, form, .navbox, .mw-editsection, .reference, sup.reference, .toc, .infobox-image, figure, figcaption').forEach(n => n.remove());
         const root = doc.querySelector('article, main, #mw-content-text, .mw-parser-output') || doc.body || doc.documentElement;
-        const text = (root?.textContent || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-        return text;
+        return (root?.textContent || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
     } catch {
         // fallback: crude strip
         return String(html).replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();

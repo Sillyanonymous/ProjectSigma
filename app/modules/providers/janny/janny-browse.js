@@ -157,6 +157,7 @@ function createJannyCard(hit) {
             <div class="browse-card-image">
                 <img data-src="${escapeHtml(avatarUrl)}" src="${IMG_PLACEHOLDER}" alt="${escapeHtml(name)}" decoding="async" fetchpriority="low" onerror="this.dataset.failed='1';this.src='/img/no-portrait.png'">
                 ${badges.length > 0 ? `<div class="browse-feature-badges">${badges.join('')}</div>` : ''}
+                ${view.resultActionsHtml(hit)}
             </div>
             <div class="browse-card-body">
                 <div class="browse-card-name">${escapeHtml(name)}</div>
@@ -242,6 +243,7 @@ async function loadCharacters(append = false) {
         const result = data?.results?.[0];
         let hits = result?.hits || [];
         await jannyBrowseView.probeHits(hits);
+        if (thisToken !== jannyLoadToken || !delegatesInitialized) return;
         const totalPages = result?.totalPages || 1;
 
         // Client-side: persistent exclude tags from settings
@@ -272,11 +274,14 @@ async function loadCharacters(append = false) {
                     page: jannyCurrentPage,
                     limit: 80,
                     sort: jannySortMode
-                });
+                }).catch(() => null);
                 if (thisToken !== jannyLoadToken || !delegatesInitialized) return;
+                // a top-up that failed loses nothing in hand: its page is the next one asked
+                if (!moreData) { jannyCurrentPage--; break; }
                 const moreResult = moreData?.results?.[0];
                 let moreHits = moreResult?.hits || [];
                 await jannyBrowseView.probeHits(moreHits);
+                if (thisToken !== jannyLoadToken || !delegatesInitialized) return;
                 if (jannyPersistentExclude.length > 0) {
                     const lowerExclude = jannyPersistentExclude.map(t => t.toLowerCase());
                     moreHits = moreHits.filter(h => {
@@ -318,6 +323,8 @@ async function loadCharacters(append = false) {
     } catch (err) {
         if (thisToken !== jannyLoadToken) return;
         console.error('[JannyBrowse] Search error:', err);
+        // the page that failed is the one the next ask wants
+        if (append) jannyCurrentPage--;
         showToast(`JannyAI search failed: ${err.message}`, 'error');
         if (!append && grid) {
             renderBrowseError(grid, {
@@ -1223,11 +1230,10 @@ class JannyBrowseView extends BrowseView {
     loadInitial(opts = {}) {
         if (opts.append) {
             jannyCurrentPage++;
-            loadCharacters(true);
-            return;
+            return loadCharacters(true);
         }
         jannyCurrentPage = 1;
-        loadCharacters(false);
+        return loadCharacters(false);
     }
 
     // The author name rides the search term, so the one loader already lands in scope;
@@ -1258,6 +1264,16 @@ class JannyBrowseView extends BrowseView {
 
     rerenderGrid() {
         jannyGridRenderedCount = 0;
+        renderGrid(jannyCharacters, false);
+    }
+
+    /** An extension's list as the grid's results: one page, no more, the site's load in flight dropped. */
+    showResults(rows) {
+        jannyLoadToken++;
+        jannyIsLoading = false;
+        jannyCharacters = rows;
+        jannyCurrentPage = 1;
+        jannyHasMore = false;
         renderGrid(jannyCharacters, false);
     }
 

@@ -50,13 +50,13 @@ Checking a library: `docker compose -f docker/compose.yaml exec sigma npm run ve
 ## The Hosted Browser
 
 JanitorAI and JannyAI sit behind Cloudflare, which only a real browser gets past. The image has no browser of its own,
-so **Run one for me** does not work inside it. Start the optional browser beside the app instead:
+so **Run One for Me (Recommended)** does not work inside it. Start the optional browser beside the app instead:
 
 ```bash
 docker compose -f docker/compose.yaml --profile browser up -d
 ```
 
-Then set **Settings** > **Online** > **Hosted Browser** to **Use my own browser endpoint**, with the endpoint
+Then set **Settings** > **Online** > **Hosted Browser** to **Use My Own Browser Endpoint**, with the endpoint
 `http://browser:9222`, and press the test button. The browser is reachable only by the app, over the compose network.
 Whether a site lets a browser without a graphics card through varies from host to host; if it will not, run the
 browser on a desktop instead (see `tools/hosted-browser/`).

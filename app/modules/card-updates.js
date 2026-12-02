@@ -430,16 +430,16 @@ function renderDiffList(diffs) {
     `;
 }
 
+function clearsBadge(diff) {
+    return diff.clears ? '<span class="cl-tag cl-tag-warning card-update-diff-clears" title="The remote has nothing here: applying empties the field on your card">empties your field</span>' : '';
+}
+
 /**
  * Render a single diff item
  * @param {Object} diff - Diff object
  * @param {number} idx - Index for unique ID
  * @returns {string} HTML string
  */
-function clearsBadge(diff) {
-    return diff.clears ? '<span class="cl-tag cl-tag-warning card-update-diff-clears" title="The remote has nothing here: applying empties the field on your card">empties your field</span>' : '';
-}
-
 function renderDiffItem(diff, idx) {
     const checkboxId = `diff-item-${idx}`;
     const localDisplay = formatValueForDisplay(diff.local);
@@ -686,8 +686,7 @@ async function resolveWorldFileStatus(containerEl, charId) {
     };
 
     try {
-        // the server answers the head of the char_worlds list; the old name-guess
-        // fallback existed only because the cache read returned null for slim chars
+        // the server answers the head of the char_worlds list
         const worldName = await CoreAPI.getCharacterWorldName(charId);
 
         if (!worldName) {
@@ -695,10 +694,7 @@ async function resolveWorldFileStatus(containerEl, charId) {
             return;
         }
 
-        let worldData;
-        try {
-            worldData = await CoreAPI.getWorldInfoData(worldName);
-        } catch (_) { /* fetch failed */ }
+        const worldData = await CoreAPI.getWorldInfoData(worldName);
 
         if (!worldData?.entries) {
             markAllNoWorld(`The linked lorebook "${worldName}" could not be read.`);

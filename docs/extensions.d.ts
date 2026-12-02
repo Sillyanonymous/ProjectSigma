@@ -17,6 +17,12 @@
 // - Write the app's data only through `ctx.stores`. Keep your own data in your settings, your
 //   storage, your `x_<your id>_` tables, or your slot on a card or a chat.
 // - Don't read or write another extension's tables, settings, storage or chat slot.
+// - Call the Online sites the way "The sites you call" says: only what the reader asked for, from
+//   what the results already carry, never one query sent to every site.
+// - Before proposing a change to the app, give the strongest reason not to make it: who it makes
+//   worse, and why the app works the way it does today. If you don't know why, say so.
+// - Never present a guess as a measurement, or a reading of the code as a test: say what you ran,
+//   and what you only read.
 // - When relaying a maintainer's answer, keep what was agreed apart from what was declined:
 //   "looking into a generic door" doesn't mean "the app will build our feature".
 
@@ -46,7 +52,7 @@ export interface ClientExtension {
 /** What init is handed: api 2, the part promised not to break casually. */
 export interface ExtensionContext {
     /** The host's extension api, '<major>.<minor>': the minor counts the batches of doors added within the major. */
-    readonly apiVersion: '2.11';
+    readonly apiVersion: '2.12';
     /** Your row in the server's inventory: its reading of your manifest.json. */
     readonly manifest: ManifestRow;
     /** The facade the app's own modules use, every function it exports; not typed here. What you register through onViewEnter, onViewExit, onCharactersDeleted, storeWatch or onJob answers its removal and is undone when you are switched off; a notifications section from registerNotificationSection answers its node and is taken out then too, or sooner by removeNotificationSection(id); its id is yours alone, held under your extension's name, so it never replaces the app's section or another extension's. */
@@ -147,6 +153,8 @@ export interface ExtensionMessages {
     shown(msg: Readonly<Message> | null | undefined): string;
     /** FNV-1a over a text, as eight hex digits, the same as your server half's ctx.messages.digest. */
     digest(text: string): string;
+    /** Asks the open conversation to draw a message again, by its place, or every message with no place: your message.render and message.enhance run on it afresh. For what they decide on that no write to the message announces. Nothing happens for a message not on screen, or when asked from inside one of those hooks. */
+    repaint(seq?: number): void;
 }
 
 export interface ExtensionStorage {
@@ -221,6 +229,8 @@ export interface ExtensionUi {
     connectionSelect(select: HTMLSelectElement, opts?: { key?: string | null }): Promise<{ gone: boolean }>;
     /** contribute('<slot>', spec) by the menu's word: a verb in one of the app's menus. */
     addAction<W extends keyof ActionSlots>(slot: W, spec: Slots[ActionSlots[W]]['spec']): void;
+    /** Ask a slot's buttons again (when(), pressed()), or your showing browse.list; key narrows browse.result.action to one result. Throws for another slot. */
+    refresh(slotId: 'composer.action' | 'character.bulk.action' | 'browse.result.action' | 'browse.list', key?: string): void;
 }
 
 export interface ExtensionProviders {
@@ -291,6 +301,7 @@ export interface ActionSlots {
     lore: 'lore.entry.action';
     chatCard: 'chat.card.action';
     composer: 'composer.action';
+    browseResult: 'browse.result.action';
 }
 
 export interface ActionSpec<C> {
@@ -303,6 +314,36 @@ export interface ActionSpec<C> {
     /** Asked each time its surface shows it (a menu opening, the composer's strip drawing), synchronously; false hides it. */
     when?(context: C): boolean;
     run(context: C): void | Promise<void>;
+}
+
+/** A button on an Online result card and in its preview; a pressed() makes it a toggle. */
+export interface BrowseResultActionSpec extends ActionSpec<SlotContext<'browse.result.action'>> {
+    /** Whether it shows pressed, asked as it draws, synchronously; a run settling and ctx.ui.refresh ask again. */
+    pressed?(context: SlotContext<'browse.result.action'>): boolean;
+}
+
+/** A list of your own, a row in an Online site's Features menu; checked, the site's grid draws its rows. */
+export interface BrowseListSpec {
+    /** [a-z][a-z0-9-]{0,31}, unique within your extension. */
+    id: string;
+    /** Up to 40 characters. */
+    label: string;
+    /** A Font Awesome solid name, like fa-bookmark. */
+    icon: string;
+    /** The site it shows on, its provider id, or '*' for every site that can draw a list. */
+    providerId: string;
+    /** Asked as the menu is built, synchronously; false leaves the row out. */
+    when?(context: SlotContext<'browse.list'>): boolean;
+    /** The rows to draw, in the site's own row shape (what its search answers), in the order to show them. */
+    list(context: SlotContext<'browse.list'>): ReadonlyArray<object> | Promise<ReadonlyArray<object>>;
+}
+
+/** A fenced block of yours in a reply of the Assistant or the Creator Studio: its language is '<your id>-<id>'. */
+export interface AssistantBlockSpec {
+    /** [a-z][a-z0-9-]{0,31}, unique within your extension; the fence the model writes is '<your id>-<id>'. */
+    id: string;
+    /** Draws a closed block into its own element after the reply's prose, each time the transcript is drawn. */
+    render(el: HTMLElement, context: SlotContext<'assistant.block'>): void | Promise<void>;
 }
 
 export interface ChatWindowSpec {
@@ -599,6 +640,8 @@ export interface InventoryRow {
     readonly bundled: boolean;
     readonly git: boolean;
     readonly defaultOff: boolean;
+    /** The group it shares one seat with ("theme"): switching it on switches the group's others off for that account. */
+    readonly exclusive: string | null;
     readonly settings: Readonly<Record<string, unknown>>;
     readonly contributes: readonly string[] | null;
     readonly lazy: LazyBlock | null;
@@ -1327,7 +1370,7 @@ export interface ExtensionRouter {
 // ======== generated from app/modules/ext-contract.js ========
 
 /** The kinds of place a slot is. */
-export type SlotKind = 'action' | 'window' | 'section' | 'badge' | 'tab' | 'field' | 'view';
+export type SlotKind = 'action' | 'window' | 'section' | 'badge' | 'tab' | 'field' | 'view' | 'list' | 'block';
 
 /** Every command the app defines: the args run takes and what it answers. */
 export interface Commands {
@@ -1341,6 +1384,26 @@ export interface Commands {
     };
     'chat.send': {
         args: { text: string };
+        answers: boolean;
+    };
+    'chat.regenerate': {
+        args: Record<string, never>;
+        answers: boolean;
+    };
+    'chat.continue': {
+        args: Record<string, never>;
+        answers: boolean;
+    };
+    'chat.stop': {
+        args: Record<string, never>;
+        answers: boolean;
+    };
+    'assistant.compose': {
+        args: { surface: 'assistant' | 'creator'; text: string; mode?: 'replace' | 'append' };
+        answers: boolean;
+    };
+    'assistant.send': {
+        args: { surface: 'assistant' | 'creator'; text: string };
         answers: boolean;
     };
     'character.open': {
@@ -1432,6 +1495,8 @@ export interface Events {
     'generation.started': { chatId: string; mode: GenerationMode; targetSeq: number | null };
     'generation.ended': { chatId: string; mode: GenerationMode; seq: number | null; messageId: number | null };
     'generation.failed': { chatId: string; mode: GenerationMode; cancelled: boolean; error: string | null };
+    'generation.text': { chatId: string; mode: GenerationMode; delta: string; text: string };
+    'message.swiped': { chatId: string; seq: number; messageId: number | null; index: number; count: number };
     'conversation.changed': { chatId: string | null; charId: string | null };
     'lorebook.changed': { name: string | null; origin: Origin };
     'persona.changed': { scope: 'global' | 'chat' | 'delete' | null; personaId: string | null; chatId: string | null; origin: Origin };
@@ -1519,6 +1584,18 @@ export interface Slots {
     'composer.action': {
         context: { chatId: string; character: Readonly<Character> | null; anchor: HTMLElement };
         spec: ActionSpec<SlotContext<'composer.action'>>;
+    };
+    'browse.result.action': {
+        context: { providerId: string; key: string; hit: Readonly<Record<string, unknown>>; surface: 'card' | 'preview'; anchor: HTMLElement | null };
+        spec: BrowseResultActionSpec;
+    };
+    'browse.list': {
+        context: { providerId: string };
+        spec: BrowseListSpec;
+    };
+    'assistant.block': {
+        context: { surface: 'assistant' | 'creator'; chatId: string | null; charId: string | null; sessionId: string | null; seq: number; text: string };
+        spec: AssistantBlockSpec;
     };
 }
 
