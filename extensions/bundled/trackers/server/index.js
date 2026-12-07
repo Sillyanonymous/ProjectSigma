@@ -289,7 +289,7 @@ export function register(router, ctx) {
         }
     });
 
-    // a new reply, alternate or edited reply the trackers have not read queues a run; a send or a rewind never
+    // a new reply, swipe or edited reply the trackers have not read queues a run; a send or a rewind never
     ctx.events.on((records, { db }) => {
         if (!auto(db)) return;
         const chats = new Set(records.filter(r => r.entity === 'message' && r.chatId).map(r => r.chatId));

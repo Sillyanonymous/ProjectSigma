@@ -564,6 +564,7 @@ export default {
                     list('Events', ctx.events.list().map(e => row(e.name, shape(e.types)))),
                     list('Conversation hooks', ctx.hooks.list().map(h => row(h.name, h.kind === 'filter' ? `(${h.value}, ${h.context}) => ${h.answer}` : `(${h.context}) => ${h.answer}`))),
                     list('Slots', ctx.ui.slots().map(s => row(s.id, `${s.kind}: ${s.spec}`))),
+                    list('Online sites', ctx.providers.list().map(s => row(s.id, `${s.name}, links under ${s.extNamespace}${s.builtIn ? '' : ', from an extension'}${s.listed ? '' : ', not shown in Online'}`))),
                 ].join('');
             };
             const onChange = () => {

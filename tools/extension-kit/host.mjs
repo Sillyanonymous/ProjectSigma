@@ -68,7 +68,7 @@ export async function buildHost({ apiRequest = null } = {}) {
     if (!announcements.length) throw new Error('the host declares no EXT_*_EVENT announcements: re-anchor buildHost in tools/extension-kit/host.mjs');
     for (const t of announcements) add(t, (e) => announced.push([t, e.detail]));
 
-    const log = { appRender: 0, injected: [], removedSections: [], toasts: [], opened: [], providersIn: [], providersOut: [], imports: [], overlays: [] };
+    const log = { appRender: 0, injected: [], removedSections: [], toasts: [], opened: [], providersIn: [], providersOut: [], imports: [], overlays: [], galleries: [] };
     // the shell's answer reader, as it ships: the host reads its own doors' answers through it
     const lib = fs.readFileSync(path.join(repo, 'app/library.js'), 'utf8').replace(/\r\n/g, '\n');
     let answer;
@@ -93,6 +93,12 @@ export async function buildHost({ apiRequest = null } = {}) {
         removeProviderSettingsSection: (pid) => { log.removedSections.push(pid); return true; },
         registerOverlay: (cfg) => { log.overlays.push(['register', cfg]); },
         unregisterOverlay: (id) => { log.overlays.push(['unregister', id]); },
+        // the gallery hosts registered, as the app's registry holds them, until their removal
+        registerGalleryExtractor: (ext) => {
+            if (log.galleries.some(g => g.id === ext.id)) throw new Error(`a gallery host ${ext.id} is already registered`);
+            log.galleries.push(ext);
+            return () => { const at = log.galleries.indexOf(ext); if (at !== -1) log.galleries.splice(at, 1); };
+        },
     };
     const modules = new Map();
     // a URL the test cannot know ahead (a reload's generation) is answered by the resolver
@@ -105,18 +111,21 @@ export async function buildHost({ apiRequest = null } = {}) {
         throw new Error(`no module at ${url}`);
     };
     const loadModuleCSS = async (url) => { const link = { href: url, dataset: {}, removed: false, remove() { this.removed = true; } }; doc.links.push(link); return link; };
+    // the sites the extension under test registered: all ctx.providers.list() answers here, where no built-in site loads
+    const sites = new Map();
     const api = new Function('R', 'K', 'CoreAPI', 'hostBridge', 'ProviderRegistry', 'registerExtensionProvider', 'unregisterExtensionProvider', 'PROVIDER_MANIFEST',
         'document', 'CustomEvent', 'CSS', '__import', `
         const { ${names.join(', ')} } = R;
         const { ${keyNames} } = K;
         ${body}
         return { ${exported.join(', ')}, __inventory: () => _inventory };`)(
-        R, K, CoreAPI, hostBridge, { getProvider: () => null },
-        async (p) => { log.providersIn.push(p.id); }, (pid) => { log.providersOut.push(pid); return true; }, {},
+        R, K, CoreAPI, hostBridge, { getProvider: () => null, listProviderSites: () => [...sites.values()] },
+        async (p, row) => { log.providersIn.push(p.id); sites.set(p.id, { id: p.id, name: row?.name || p.id, extNamespace: row?.extNamespace || p.id, builtIn: false, listed: true }); },
+        (pid) => { log.providersOut.push(pid); sites.delete(pid); return true; }, {},
         doc, CustomEvent, { escape: (s) => s }, __import);
     return {
-        // CoreAPI is the stub the host hands every ctx: a test adds the members its extension reads
-        R, K, api, doc, domListeners, announced, log, settings, modules, loadModuleCSS, CoreAPI,
+        // CoreAPI is the stub the host hands every ctx: a test adds the members its extension reads; bridge, the shell plumbing it runs on
+        R, K, api, doc, domListeners, announced, log, settings, modules, loadModuleCSS, CoreAPI, bridge: hostBridge,
         setInventory: (inv) => { inventory = inv; },
         setModuleResolver: (fn) => { resolveModule = fn; },
         load: (id) => api.loadNow(id, loadModuleCSS),

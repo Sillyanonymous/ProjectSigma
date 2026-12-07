@@ -547,7 +547,7 @@ function messageHtml(m, seq) {
     // a read answer is our data on a user-role turn, shown as a chip
     if (m.extra?.data === 'read') {
         const bits = [];
-        if (m.extra.seqs?.length) bits.push(`the alternate drafts of ${m.extra.seqs.map(s => `#${s}`).join(', ')}`);
+        if (m.extra.seqs?.length) bits.push(`the swipes of ${m.extra.seqs.map(s => `#${s}`).join(', ')}`);
         if (m.extra.lore?.length) bits.push(`${m.extra.lore.length} lorebook entr${m.extra.lore.length === 1 ? 'y' : 'ies'} in full`);
         return `
         <div class="cas-msg is-data" data-seq="${seq}">

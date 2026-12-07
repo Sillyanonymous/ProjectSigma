@@ -4,7 +4,7 @@ import CoreAPI, { hostBridge } from './core-api.js';
 import ProviderRegistry, { registerExtensionProvider, unregisterExtensionProvider, PROVIDER_MANIFEST } from './providers/provider-registry.js';
 import {
     guardExtensionCall, callOwner, recordOwnerCall, trackRegistration, disposeOwner, ownerRegistrations, ownerStats,
-    defineSlot, getSlot, listSlots, defineEvent, getEvent, listEvents, onEvent, emitEvent, watchListeners,
+    defineSlot, getSlot, listSlots, defineEvent, getEvent, listEvents, onEvent, emitEvent, fireEvent, watchListeners,
     defineCommand, runCommand, listCommands, wrapCommand, commandConflicts,
     defineHook, addHook, listHooks,
 } from './ext-registry.js';
@@ -14,8 +14,8 @@ import { browserFetch } from './providers/provider-utils.js';
 // re-exported on a line of its own: the kit's host splits this file on it
 export { guardExtensionCall };
 
-// '<major>.<minor>', the server's SERVER_EXT_API_VERSION: the minor moves with each batch of new doors
-export const EXT_API_VERSION = '2.12';
+// '<major>.<minor>', the server's SERVER_EXT_API_VERSION: the minor moves once per public release, with the doors added since the last
+export const EXT_API_VERSION = '2.13';
 
 // id -> { manifest, state: 'loaded'|'failed', error?, module?, styleLink? }
 const _status = new Map();
@@ -148,6 +148,8 @@ defineEvent('extensions.ready', { legacy: 'cl-extensions-settled', map: () => ({
 defineEvent('ui.formFactorChanged', { legacy: 'cl-mobile-mode-change', map: d => ({ mobile: !!d?.mobile }) });
 // the DOM event fires on every refresh; the public one hands on a change only, in three levels (the notice reads as none)
 defineEvent('notifications.changed', { legacy: 'cl-notifications-changed', map: d => ({ level: ['warning', 'activity'].includes(d?.level) ? d.level : 'none', visible: !!d?.visible }), dedupe: true });
+// a site an extension registered joined Online or left it; the built-in ones are there before any listener
+defineEvent('providers.changed');
 // emitted by the conversation (fireEvent), which loads after every extension: defined here so a
 // listener at init finds them
 defineEvent('generation.started');
@@ -326,6 +328,9 @@ function registerSpec(kind, owner, manifest, spec, { slot = null, build = null, 
 // half, the connection picker, a dialog in the app's shell, a chat's data read while it is shown,
 // and the text a message shows with its digest. Built per extension from the facade alone.
 
+// the name an extension gives a command, a key or a gallery host, before its id is put in front
+const DOTTED_NAME_RE = /^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*$/;
+
 /** ctx.server.call and stream: a request to this extension's server half, answered whole or a line at a time as it lands. */
 function serverDoor(id) {
     const serverCall = async (path, method = 'GET', body = null, { signal } = {}) => {
@@ -491,7 +496,90 @@ function followDoor(spec) {
     return { show, reload, reloadSoon, rest, isOpen: () => open, chatId: () => chatId };
 }
 
-/** ctx.messages.shown: the text a message shows, its active alternate when it has several, else mes. */
+/** ctx.galleries: an extension's own gallery hosts, asked before the app's; each answers the pictures a page holds. */
+function galleryDoor(owner, manifest) {
+    return {
+        register(spec = {}) {
+            const name = String(spec?.id ?? '');
+            if (!DOTTED_NAME_RE.test(name)) throw new Error(`galleries.register: "${name}" must be lowercase words joined by dots or dashes`);
+            if (typeof spec.extract !== 'function') throw new Error('galleries.register needs extract(url, { signal, character })');
+            const patterns = Array.isArray(spec.patterns) ? spec.patterns : [spec.patterns];
+            if (!patterns.length || !patterns.every(p => p instanceof RegExp)) throw new Error('galleries.register: patterns must be a RegExp or a list of them');
+            const timeout = spec.timeout == null ? undefined : Number(spec.timeout);
+            if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) throw new Error('galleries.register: timeout is a number of milliseconds above 0');
+            const full = `${owner}.${name}`;
+            const host = String(spec.name || manifest.name || owner);
+            const off = hostBridge.registerGalleryExtractor({
+                id: full, name: host, extractTimeout: timeout,
+                // a g or y flag would carry lastIndex from one link's test to the next
+                patterns: patterns.map(p => new RegExp(p.source, p.flags.replace(/[gy]/g, ''))),
+                extractImages: (url, opts = {}) => galleryImages(owner, name, spec, url, opts),
+            });
+            if (typeof off !== 'function') throw new Error('galleries.register: the gallery registry is not loaded');
+            trackRegistration(owner, 'gallery', full, off);
+            return full;
+        },
+    };
+}
+
+// an extension's work left when its signal aborts, the signal's reason thrown: a host that never looks at it is not waited for
+function leavingAt(signal, run) {
+    if (!signal) return Promise.resolve().then(run);
+    return new Promise((resolve, reject) => {
+        const leave = () => reject(signal.reason);
+        if (signal.aborted) return leave();
+        signal.addEventListener('abort', leave, { once: true });
+        Promise.resolve().then(run).then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+    });
+}
+
+// a gallery host's call, counted for its extension: a throw passes on as itself, a stop its signal asked for is no error
+async function galleryCall(owner, label, signal, run) {
+    let stopped = false, reason;
+    const out = await callOwner(owner, label, async () => {
+        try { return await leavingAt(signal, run); } catch (e) {
+            if (!signal?.aborted) throw e;
+            stopped = true;
+            reason = e;
+            return null;
+        }
+    });
+    if (stopped) throw reason;
+    return out;
+}
+
+// one page asked of an extension's host, its answer read as the pipeline reads an extractor's
+async function galleryImages(owner, name, spec, url, { signal = null, character = null }) {
+    const out = await galleryCall(owner, `gallery ${name}`, signal, () => spec.extract(url, { signal, character }));
+    if (out?.error) return { images: [], error: String(out.error) };
+    if (!Array.isArray(out?.images)) return { images: [], error: 'the gallery host answered no images list' };
+    const images = [];
+    let dropped = 0;
+    for (const img of out.images) {
+        const { url: given, download } = img || {};
+        const at = typeof given === 'string' ? given.trim() : '';
+        if (!/^https?:\/\//i.test(at)) { dropped++; continue; }
+        const fetched = (sig) => galleryCall(owner, `gallery ${name} download`, sig ?? null, () => readDownload(download, sig ?? null));
+        images.push(typeof download === 'function' ? { url: at, downloadFn: fetched } : { url: at });
+    }
+    if (dropped) console.warn(`[ext:${owner}] gallery ${name}: ${dropped} picture(s) with no http(s) url left out`);
+    return { images };
+}
+
+// a picture's own download, in the shape the pipeline posts: a Blob, a Response, an ArrayBuffer or a view of one
+async function readDownload(download, signal) {
+    const got = await download(signal);
+    if (got instanceof ArrayBuffer) return { success: true, arrayBuffer: got };
+    if (ArrayBuffer.isView(got)) return { success: true, arrayBuffer: got.buffer.slice(got.byteOffset, got.byteOffset + got.byteLength) };
+    if (got instanceof Response) {
+        if (!got.ok) return { success: false, error: `HTTP ${got.status}` };
+        return { success: true, arrayBuffer: await got.arrayBuffer(), contentType: got.headers.get('content-type') || '' };
+    }
+    if (got instanceof Blob) return { success: true, arrayBuffer: await got.arrayBuffer(), contentType: got.type };
+    return { success: false, error: 'the download answered no Blob, Response or ArrayBuffer' };
+}
+
+/** ctx.messages.shown: the text a message shows, its active swipe when it has several, else mes. */
 function shownText(msg) {
     if (!msg || typeof msg !== 'object') return '';
     const swipes = Array.isArray(msg.swipes) ? msg.swipes : null;
@@ -596,7 +684,7 @@ function buildCtx(manifest) {
             run: (commandId, args) => runCommand(commandId, args),
             list: () => listCommands(),
             register(name, fn, meta = {}) {
-                if (!/^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*$/.test(String(name))) {
+                if (!DOTTED_NAME_RE.test(String(name))) {
                     throw new Error(`commands.register: "${name}" must be lowercase words joined by dots or dashes`);
                 }
                 return defineCommand(`${id}.${name}`, fn, { title: meta.title || '', owner: id });
@@ -607,7 +695,7 @@ function buildCtx(manifest) {
         keys: {
             register(spec = {}) {
                 const name = String(spec.id ?? '');
-                if (!/^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*$/.test(name)) {
+                if (!DOTTED_NAME_RE.test(name)) {
                     throw new Error(`keys.register: "${name}" must be lowercase words joined by dots or dashes`);
                 }
                 if (typeof spec.run !== 'function') throw new Error('keys.register needs run()');
@@ -620,6 +708,7 @@ function buildCtx(manifest) {
                 return full;
             },
         },
+        galleries: galleryDoor(id, manifest),
         // the host's pipelines: a filter answers the value to hand on (undefined leaves it), an action is told
         hooks: {
             add: (name, fn, opts) => addHook(id, name, fn, opts),
@@ -793,9 +882,14 @@ function buildCtx(manifest) {
                     throw new Error(`the provider's id "${provider?.id}" must be its namespace "${extNamespace}" (manifest.json's extNamespace, else the extension id)`);
                 }
                 const out = await registerExtensionProvider(provider, { extNamespace, ...(manifestRow || {}) });
-                trackRegistration(id, 'provider', provider.id, () => unregisterExtensionProvider(provider.id));
+                trackRegistration(id, 'provider', provider.id, () => {
+                    if (unregisterExtensionProvider(provider.id)) fireEvent('providers.changed', { ids: [provider.id] });
+                });
+                fireEvent('providers.changed', { ids: [provider.id] });
                 return out;
             },
+            // every registered site, Online's order first: id, name, the namespace its links are kept under, built-in or not, listed in Online or not
+            list: () => ProviderRegistry.listProviderSites(),
         },
     };
     return ctx;

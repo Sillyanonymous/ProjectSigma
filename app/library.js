@@ -295,6 +295,34 @@ window.addEventListener('resize', () => {
     relockTimer = setTimeout(relockWidths, 150);
 });
 
+// the text a searchable list's row is found by
+const selectRowText = (option) => `${option.textContent} ${option.value}`.toLowerCase();
+
+/**
+ * Narrow a searchable list to the rows holding the typed text; a group's title stays while a row under it does.
+ * @param {Iterable<HTMLElement>} children the list's children: rows carry _hay (selectRowText), the rest is left alone
+ * @param {string} text the typed text, trimmed
+ * @param {HTMLSelectElement} select the select whose options decide offerTyped
+ * @param {function(HTMLElement): boolean} isTitle names a group's title among the children
+ * @returns {{shown: number, offerTyped: boolean}} offerTyped: the text is no option's value, for a select that takes any
+ */
+function filterSelectRows(children, text, select, isTitle) {
+    const q = text.toLowerCase();
+    let shown = 0, title = null, under = 0;
+    for (const el of children) {
+        if (isTitle(el)) {
+            if (title) title.hidden = !under;
+            title = el;
+            under = 0;
+        } else if (el._hay !== undefined) {
+            el.hidden = !!q && !el._hay.includes(q);
+            if (!el.hidden) { shown++; under++; }
+        }
+    }
+    if (title) title.hidden = !under;
+    return { shown, offerTyped: !!text && ![...select.options].some(o => o.value === text) };
+}
+
 // Native <select> is hidden but remains the data model - .value and 'change'
 // events work transparently so existing code needs no changes.
 function initCustomSelect(select) {
@@ -340,9 +368,41 @@ function initCustomSelect(select) {
     menu.setAttribute('role', 'listbox');
     menu.tabIndex = -1;
 
+    // a long list asks for a search of its own (data-search, its value the placeholder): the rows then scroll under the field
+    const searchable = select.dataset.search !== undefined;
+    let list = menu;
+    let search = null, emptyNote = null, typedItem = null;
+    if (searchable) {
+        menu.classList.add('has-search');
+        menu.setAttribute('role', 'presentation');
+        const bar = document.createElement('label');
+        bar.className = 'custom-select-search';
+        bar.innerHTML = `<i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input type="search" class="custom-select-search-input" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="${uid}-list"
+                autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false">`;
+        search = bar.querySelector('input');
+        search.placeholder = select.dataset.search || 'Search';
+        list = document.createElement('div');
+        list.className = 'custom-select-list';
+        list.id = `${uid}-list`;
+        list.setAttribute('role', 'listbox');
+        emptyNote = document.createElement('div');
+        emptyNote.className = 'custom-select-empty';
+        emptyNote.setAttribute('role', 'presentation');
+        emptyNote.textContent = 'Nothing matches';
+        emptyNote.hidden = true;
+        menu.append(bar, list, emptyNote);
+        trigger.setAttribute('aria-controls', list.id);
+        search.addEventListener('input', () => {
+            // the list keeps the height it opened at while it narrows: one standing above its field would slide the field down
+            if (!menu.style.minHeight) menu.style.minHeight = `${menu.offsetHeight}px`;
+            applySearch();
+        });
+    }
+
     let itemSeq = 0;
     function buildMenu() {
-        menu.innerHTML = '';
+        list.innerHTML = '';
         itemSeq = 0;
         for (const child of select.children) {
             if (child.tagName === 'OPTGROUP') {
@@ -350,14 +410,54 @@ function initCustomSelect(select) {
                 title.className = 'dropdown-section-title';
                 title.setAttribute('role', 'presentation');
                 title.textContent = child.label;
-                menu.appendChild(title);
+                list.appendChild(title);
                 for (const opt of child.children) {
-                    menu.appendChild(createItem(opt));
+                    list.appendChild(createItem(opt));
                 }
             } else if (child.tagName === 'OPTION') {
-                menu.appendChild(createItem(child));
+                list.appendChild(createItem(child));
             }
         }
+        if (!search) return;
+        // a select that takes any text (data-search-free) offers what was typed as its last row
+        typedItem = null;
+        if (select.dataset.searchFree !== undefined) {
+            typedItem = document.createElement('button');
+            typedItem.type = 'button';
+            typedItem.className = 'dropdown-item custom-select-item custom-select-typed';
+            typedItem.id = `${uid}-typed`;
+            typedItem.setAttribute('role', 'option');
+            typedItem.tabIndex = -1;
+            typedItem.innerHTML = '<i class="fa-solid fa-pen item-icon"></i><span></span>';
+            typedItem.addEventListener('click', (e) => { e.stopPropagation(); pickTyped(); });
+            list.appendChild(typedItem);
+        }
+        search.value = '';
+        applySearch();
+    }
+
+    // the rows the typed text is found in, a group's title with them, and the first one made the row Enter picks
+    function applySearch() {
+        const text = search.value.trim();
+        const { shown, offerTyped } = filterSelectRows(list.children, text, select, el => el.classList.contains('dropdown-section-title'));
+        if (typedItem) {
+            typedItem.hidden = !offerTyped;
+            typedItem.querySelector('span').textContent = `Use "${text}"`;
+        }
+        emptyNote.hidden = shown > 0 || (!!typedItem && !typedItem.hidden);
+        setActive(text ? enabledItems()[0] : null);
+    }
+
+    function pickTyped() {
+        const text = search.value.trim();
+        if (!text) return;
+        let option = [...select.options].find(o => o.value === text);
+        if (!option) {
+            option = new Option(text, text);
+            select.appendChild(option);
+            buildMenu();
+        }
+        pick(option);
     }
 
     function createItem(option) {
@@ -369,6 +469,7 @@ function initCustomSelect(select) {
         item.setAttribute('role', 'option');
         item.tabIndex = -1;
         item._option = option;
+        if (searchable) item._hay = selectRowText(option);
 
         const isSelected = option.value === nativeValueGetter.call(select);
         if (isSelected) item.classList.add('selected');
@@ -419,8 +520,9 @@ function initCustomSelect(select) {
         const label = customSelectLabel(select, container);
         if (label) {
             trigger.setAttribute('aria-label', `${label}, ${selectedOpt?.textContent?.trim() ?? ''}`);
-            menu.setAttribute('aria-label', label);
+            list.setAttribute('aria-label', label);
         }
+        search?.setAttribute('aria-label', label ? `Search ${label}` : 'Search');
         if (triggerText && selectedOpt) {
             trigger.querySelectorAll('.trigger-icon-img, .trigger-icon').forEach(el => el.remove());
             const iconUrl = selectedOpt.dataset.iconUrl;
@@ -486,12 +588,24 @@ function initCustomSelect(select) {
         });
         TOPBAR_DROPDOWN_IDS.forEach(id => document.getElementById(id)?.classList.add('hidden'));
         window.closeActiveBrowseDropdowns?.();
+        // the list sits on the body, so a host that names a surface for its lists (data-list-surface) is read here
+        const surface = select.closest('[data-list-surface]')?.dataset.listSurface;
+        if (surface) menu.dataset.surface = surface;
+        else delete menu.dataset.surface;
         menu.classList.remove('hidden');
         trigger.setAttribute('aria-expanded', 'true');
         openedAt = Date.now();
+        if (search) {
+            // placed by its whole height over an empty search, never by what the last search left of it
+            search.value = '';
+            menu.style.minHeight = '';
+            menu.style.maxHeight = '';
+            applySearch();
+        }
         positionMenu();
         syncVisuals();
         openTriggerRect = trigger.getBoundingClientRect();
+        search?.focus({ preventScroll: true });
         reveal(menu.querySelector('.custom-select-item.selected'));
     }
 
@@ -500,21 +614,22 @@ function initCustomSelect(select) {
         if (!item) return;
         const itemTop = item.offsetTop;
         const itemBottom = itemTop + item.offsetHeight;
-        if (itemTop < menu.scrollTop) menu.scrollTop = itemTop;
-        else if (itemBottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = itemBottom - menu.clientHeight;
+        if (itemTop < list.scrollTop) list.scrollTop = itemTop;
+        else if (itemBottom > list.scrollTop + list.clientHeight) list.scrollTop = itemBottom - list.clientHeight;
     }
 
-    // the list keeps the focus and names the row the arrows are on, so no row ever takes the focus
+    // the list, or its search field, keeps the focus and names the row the arrows are on: no row ever takes the focus
     let activeItem = null;
+    const focusHolder = search || menu;
     function setActive(item) {
         activeItem?.classList.remove('is-active');
         activeItem = item || null;
-        if (!activeItem) { menu.removeAttribute('aria-activedescendant'); return; }
+        if (!activeItem) { focusHolder.removeAttribute('aria-activedescendant'); return; }
         activeItem.classList.add('is-active');
-        menu.setAttribute('aria-activedescendant', activeItem.id);
+        focusHolder.setAttribute('aria-activedescendant', activeItem.id);
         reveal(activeItem);
     }
-    const enabledItems = () => [...menu.querySelectorAll('.custom-select-item:not(.disabled)')];
+    const enabledItems = () => [...menu.querySelectorAll('.custom-select-item:not(.disabled)')].filter(i => !i.hidden);
 
     function close() {
         menu.classList.add('hidden');
@@ -552,19 +667,23 @@ function initCustomSelect(select) {
         const items = enabledItems();
         const chosen = items.find(i => i.classList.contains('selected'));
         setActive(chosen || (e.key === 'ArrowUp' ? items[items.length - 1] : items[0]));
-        menu.focus({ preventScroll: true });
+        focusHolder.focus({ preventScroll: true });
     });
     menu.addEventListener('keydown', (e) => {
         if (menu.classList.contains('hidden')) return;
         const items = enabledItems();
         const at = items.indexOf(activeItem);
+        // in the search field Space, Home and End are the text's own
+        const typing = e.target === search;
         if (e.key === 'ArrowDown') setActive(items[Math.min(at + 1, items.length - 1)]);
         else if (e.key === 'ArrowUp') setActive(items[at < 0 ? items.length - 1 : Math.max(at - 1, 0)]);
-        else if (e.key === 'Home') setActive(items[0]);
-        else if (e.key === 'End') setActive(items[items.length - 1]);
-        else if (e.key === 'Enter' || e.key === ' ') {
-            if (activeItem?._option) pick(activeItem._option);
-            trigger.focus();
+        else if (e.key === 'Home' && !typing) setActive(items[0]);
+        else if (e.key === 'End' && !typing) setActive(items[items.length - 1]);
+        else if (e.key === 'Enter' || (e.key === ' ' && !typing)) {
+            if (activeItem && activeItem === typedItem) pickTyped();
+            else if (activeItem?._option) pick(activeItem._option);
+            // Enter over no row leaves the field its focus
+            if (!typing || menu.classList.contains('hidden')) trigger.focus();
         } else if (e.key === 'Escape') {
             close();
             trigger.focus();
@@ -589,7 +708,7 @@ function initCustomSelect(select) {
     // Close on scroll - only if the trigger's viewport position actually changed
     // (avoids false closes from unrelated scrolls behind fixed-position modals)
     const onWindowScroll = (e) => {
-        if (menu.classList.contains('hidden') || e.target === menu || Date.now() - openedAt <= 150) return;
+        if (menu.classList.contains('hidden') || e.target === menu || e.target === list || Date.now() - openedAt <= 150) return;
         if (!openTriggerRect) { close(); return; }
         const r = trigger.getBoundingClientRect();
         if (Math.abs(r.top - openTriggerRect.top) > 1 || Math.abs(r.left - openTriggerRect.left) > 1) close();
@@ -1036,6 +1155,7 @@ const DEFAULT_SETTINGS = {
     includeLorebook: false,
     richCreatorNotes: true,
     expandCreatorNotes: false,
+    fitPreviewImages: false,
     highlightColor: '#4a9eff',
     mediaLocalizationEnabled: true,
     importMediaAction: 'background',
@@ -1121,6 +1241,9 @@ const DEFAULT_SETTINGS = {
     chatStreaming: true,
     // The caret that breathes at the end of a reply being written.
     chatAmbientMotion: true,
+    // The Prompt manager's group and sub-group colours.
+    chatPromptGroupColor: '#4caf50',
+    chatPromptSubgroupColor: '#ff9800',
     // Off, a reply shows as it arrives; on, a bursty connection's text is spread across its gaps, at most a second behind.
     chatSmoothStreaming: false,
     // Off, code blocks, HTML blocks and tables take their shape when a reply finishes; on, as it arrives.
@@ -1783,7 +1906,7 @@ async function streamChatGeneration(chatId, opts = {}, onEvent = null) {
     if (Number.isInteger(targetSeq)) body.targetSeq = targetSeq;
     // the message the reader was shown at targetSeq: another one there now is refused before the model is asked
     if (Number.isInteger(targetId)) body.targetId = targetId;
-    // and its active alternate as shown (place, count, text): another one stored is refused the same way
+    // and its active swipe as shown (place, count, text): another one stored is refused the same way
     if (targetShown) body.targetShown = targetShown;
     if (Number.isInteger(firstShown)) body.firstShown = firstShown;
 
@@ -3003,10 +3126,10 @@ function computeWordDiff(oldLine, newLine) {
 
 /**
  * Side-by-side diff of every review and comparison surface: line hunks, each one word diff, unchanged lines folded to a gap.
- * @param {{ heads?: [string, string] }} [opts] the two columns' heads
+ * @param {{ heads?: [string, string], tones?: ['del'|'add', 'del'|'add'] }} [opts] the two columns' heads, and the tone each is painted in
  * @returns {{ html: string, changed: number, added: number, removed: number }} html '' when nothing differs; the counts in lines
  */
-function diffSplitView(before, after, { heads = ['Now', 'Proposed'] } = {}) {
+function diffSplitView(before, after, { heads = ['Now', 'Proposed'], tones = ['del', 'add'] } = {}) {
     // an empty side has no lines, not one empty line (which would pair with a blank line as context)
     const lines = (s) => { const t = String(s ?? ''); return t ? t.split('\n') : []; };
     const groups = [];
@@ -3055,13 +3178,13 @@ function diffSplitView(before, after, { heads = ['Now', 'Proposed'] } = {}) {
         counts.removed += g.old.length - paired;
         counts.added += g.new.length - paired;
         const d = computeWordDiff(g.old.join('\n'), g.new.join('\n'));
-        const left = g.old.length ? linesOf(d.old, 'removed', 'cl-diff-word-del') : [];
-        const right = g.new.length ? linesOf(d.new, 'added', 'cl-diff-word-add') : [];
-        for (let k = 0; k < Math.max(left.length, right.length); k++) out.push(cell(left[k], 'is-del') + cell(right[k], 'is-add'));
+        const left = g.old.length ? linesOf(d.old, 'removed', `cl-diff-word-${tones[0]}`) : [];
+        const right = g.new.length ? linesOf(d.new, 'added', `cl-diff-word-${tones[1]}`) : [];
+        for (let k = 0; k < Math.max(left.length, right.length); k++) out.push(cell(left[k], `is-${tones[0]}`) + cell(right[k], `is-${tones[1]}`));
     });
     if (elided) out.push(gap);
     const html = `<div class="cl-diff">
-        <div class="cl-diff-col-head is-del">${escapeHtml(heads[0])}</div><div class="cl-diff-col-head is-add">${escapeHtml(heads[1])}</div>
+        <div class="cl-diff-col-head is-${tones[0]}">${escapeHtml(heads[0])}</div><div class="cl-diff-col-head is-${tones[1]}">${escapeHtml(heads[1])}</div>
         ${out.join('')}
     </div>`;
     return { html, ...counts };
@@ -3159,6 +3282,26 @@ function goToView(view) {
 function switchViewFrom({ view } = {}) {
     if (!document.querySelector(`.view-toggle-btn[data-view="${CSS.escape(String(view))}"]`)) throw new Error(`view.switch: unknown view "${view}"`);
     window.switchView(view);
+    return true;
+}
+
+// online.open's door: Online on a site, and on one creator where the site has a creator view; false before anything moves otherwise
+async function openOnlineFrom({ provider, creator } = {}) {
+    const registry = window.ProviderRegistry;
+    const site = registry?.getProvider(String(provider ?? ''));
+    if (!site) throw new Error(`online.open: unknown site "${provider}"`);
+    if (creator != null && (typeof creator !== 'object' || typeof creator.id !== 'string' || !creator.id)) throw new Error('online.open: creator needs the id the site knows them by');
+    const view = site.browseView;
+    if (!registry.getViewProviders().includes(site) || (creator && !view.browsesCreators)) return false;
+    if (currentView === 'online') await activateOnlineProvider(site.id, 'characters');
+    else {
+        onlineKind = 'characters';
+        lastOnlineProviderId = site.id;
+        await window.switchView('online');
+    }
+    // the reader moved on while the site loaded
+    if (currentView !== 'online' || registry.getActiveProviderId() !== site.id || registry.getActiveKind() !== 'characters' || registry.getProvider(site.id) !== site) return false;
+    if (creator) view.browseCreatorFromManager({ id: creator.id, name: typeof creator.name === 'string' && creator.name ? creator.name : creator.id });
     return true;
 }
 
@@ -3477,7 +3620,10 @@ function switchView(view) {
     if (enteredView !== null) {
         const exitCallbacks = viewExitCallbacks[currentView];
         if (exitCallbacks) {
-            for (const cb of [...exitCallbacks]) cb();
+            // one that throws (an extension's) must not strand the switch, nor skip the callbacks after it
+            for (const cb of [...exitCallbacks]) {
+                try { cb(); } catch (e) { console.error('[View] a leave callback failed:', e); }
+            }
         }
         viewDescriptor(currentView)?.leave();
     }
@@ -3522,7 +3668,9 @@ function switchView(view) {
 
     const callbacks = viewEnterCallbacks[view];
     if (callbacks) {
-        for (const cb of [...callbacks]) cb();
+        for (const cb of [...callbacks]) {
+            try { cb(); } catch (e) { console.error('[View] an enter callback failed:', e); }
+        }
     }
     relockShownWidths();
     return loaded;
@@ -3630,6 +3778,7 @@ function defineShellCommands() {
     const reg = window.ExtRegistry;
     if (!reg) return;
     reg.defineCommand('view.switch', switchViewFrom, { title: 'Switch to a view' });
+    reg.defineCommand('online.open', openOnlineFrom, { title: 'Open Online on a site' });
     reg.defineCommand('settings.open', openSettingsFrom, { title: 'Open settings' });
     reg.defineCommand('character.open', openCharacterFrom, { title: 'Open a character' });
     reg.defineCommand('character.delete', ({ ids, filter, expect } = {}) => (filter === undefined ? deleteCharactersNow(ids) : deleteCharactersByFilter({ ids, filter, expect })), { title: 'Delete characters' });
@@ -8838,16 +8987,80 @@ function setupRelatedFilters(sourceChar) {
 // DELETE CHARACTER
 // ========================================
 
-async function showDeleteConfirmation(char) {
+// The gallery's choice in the delete dialog when another copy can take it: move or delete, and the copies as cards
+function galleryMoveSectionHtml(targets, targetId) {
+    const cards = targets.map(t => {
+        const creator = t.data?.creator || t.creator || '';
+        const added = getCharDateMs(t);
+        const media = typeof t.mediaCount === 'number' ? t.mediaCount : null;
+        return `
+                <div class="char-dup-card pre-import-match-card del-confirm-target${t.id === targetId ? ' is-selected' : ''}" data-move-target="${escapeHtml(t.id)}" role="radio" aria-checked="${t.id === targetId}" tabindex="0">
+                    <img class="char-dup-card-avatar" src="${getCharacterAvatarSmallThumbUrl(t.id)}" alt="" loading="lazy" onerror="this.src='${AVATAR_FALLBACK_SVG}'">
+                    <div class="char-dup-card-title">
+                        <div class="char-dup-card-name">${escapeHtml(getCharacterName(t))}</div>
+                        <div class="char-dup-card-creator">${creator ? `by ${escapeHtml(creator)}` : 'No creator named'}</div>
+                    </div>
+                    <div class="char-dup-card-meta">
+                        <div class="char-dup-card-meta-item" title="Added to the library"><i class="fa-solid fa-calendar"></i> ${added ? new Date(added).toLocaleDateString() : 'Unknown'}</div>
+                        <div class="char-dup-card-meta-item" title="${media === null ? 'Its gallery could not be read' : 'Gallery files it holds now'}"><i class="fa-solid fa-images"></i> ${media ?? '?'}</div>
+                    </div>
+                </div>`;
+    }).join('');
+    return `
+        <div class="del-confirm-move">
+            <div class="del-confirm-move-head"></div>
+            <div class="cl-seg" role="group" aria-label="What happens to the gallery">
+                <button type="button" class="cl-seg-btn" data-gallery-choice="move">Move to a Copy</button>
+                <button type="button" class="cl-seg-btn" data-gallery-choice="delete">Delete It Too</button>
+            </div>
+            <div class="del-confirm-move-note" hidden>Gallery media is deleted together with the character.</div>
+            <div class="del-confirm-targets" role="radiogroup" aria-label="The copy that takes the gallery">${cards}
+            </div>
+        </div>
+    `;
+}
+
+// A character's gallery copied into another copy ahead of its delete; answers the counts, or null with nothing to delete and the reason said
+async function moveGalleryToCopy(char, target) {
+    let out;
+    try {
+        out = await readAnswer(await apiRequest(`/characters/${encodeURIComponent(target.id)}/media/copy`, 'POST', { from: char.id, keepDates: true }));
+        // a file that arrived while the copy ran is in none of its counts, and the delete would take it
+        const now = (await getCharacterGalleryInfo(char, { countOnly: true })).count;
+        if (now > out.copied + out.skipped + out.missing + out.restored) throw new Error('files were added to the gallery while it was moved; try again');
+    } catch (e) {
+        showToast(`Nothing was deleted. The gallery was not fully moved: ${e.message}`, 'error', 8000);
+        return null;
+    }
+    await refreshCharacterLibraryMeta(target);
+    return out;
+}
+
+/**
+ * The one delete dialog for a character.
+ * @param {object} char
+ * @param {{moveTo?: object[]}} [opts] moveTo: other copies of it, any of which can take its gallery first
+ */
+async function showDeleteConfirmation(char, { moveTo = [] } = {}) {
     const charName = getCharacterName(char);
     const creatorName = char.data?.creator || char.creator || '';
+    const targets = (Array.isArray(moveTo) ? moveTo : []).filter(t => t?.id && t.id !== char.id);
+    let targetId = targets[0]?.id || null;
+    let moving = targets.length > 0;
+    // null until known, false when the read failed; a caller that counted already spares the section a flash
+    let galleryCount = targets.length && typeof char.mediaCount === 'number' ? char.mediaCount : null;
+    // undefined until read, null when the read failed
+    let chatCount;
+    let busy = false;
+    let left = false;
+    const movingNow = () => moving && galleryCount !== 0;
 
     // Show modal immediately with a loading placeholder for gallery info
     const deleteModal = document.createElement('div');
     deleteModal.className = 'confirm-modal cl-modal-drawer';
     deleteModal.id = 'deleteConfirmModal';
     deleteModal.innerHTML = `
-        <div class="confirm-modal-content del-confirm-content">
+        <div class="confirm-modal-content del-confirm-content${targets.length ? ' has-copies' : ''}">
             <div class="confirm-modal-header del-confirm-header">
                 <h3>
                     <i class="fa-solid fa-triangle-exclamation text-error-bright"></i>
@@ -8863,10 +9076,10 @@ async function showDeleteConfirmation(char) {
                     <h4 class="del-confirm-name">${escapeHtml(charName)}</h4>
                     ${creatorName ? `<div class="del-confirm-meta">by ${escapeHtml(creatorName)}</div>` : ''}
                 </div>
-                <div id="deleteGallerySection">
-                    <div class="del-confirm-note">
+                <div id="deleteGallerySection" class="del-confirm-gallery${targets.length > 1 ? ' is-many' : ''}">
+                    ${targets.length ? '' : `<div class="del-confirm-note">
                         <i class="fa-solid fa-spinner fa-spin"></i> Checking gallery...
-                    </div>
+                    </div>`}
                 </div>
                 <div class="del-confirm-warning">
                     <i class="fa-solid fa-triangle-exclamation"></i>
@@ -8899,36 +9112,105 @@ async function showDeleteConfirmation(char) {
     const cancelBtn = deleteModal.querySelector('#cancelDeleteBtn');
     const confirmBtn = deleteModal.querySelector('#confirmDeleteBtn');
     
+    // a close while the gallery is being copied lets the copy end and holds the delete back
     const closeDeleteModal = () => {
+        left = true;
         deleteModal.remove();
     };
-    
+    // Escape and the phone's back close through the overlay registry, which calls this
+    deleteModal._closeFn = closeDeleteModal;
+
     closeBtn.addEventListener('click', closeDeleteModal);
     cancelBtn.addEventListener('click', closeDeleteModal);
     deleteModal.addEventListener('click', (e) => {
         if (e.target === deleteModal) closeDeleteModal();
     });
-    
+
+    const paintChats = () => {
+        if (chatCount === undefined || chatCount === 0) return;
+        const said = Number.isInteger(chatCount)
+            ? `All chat history will be deleted too (${chatCount} chat${chatCount === 1 ? '' : 's'}), with any pictures in the chats`
+            : 'The chats could not be counted; any this character has are deleted too, with any pictures in them';
+        const label = deleteModal.querySelector('#deleteChatsLabel');
+        if (label) label.textContent = movingNow() ? `Chats are not moved. ${said}` : said;
+        const section = deleteModal.querySelector('#deleteChatsSection');
+        if (section) section.hidden = false;
+    };
+
+    // the choice as it stands, on the section, the chats line and the button that acts on it
+    const paintChoice = () => {
+        const section = deleteModal.querySelector('#deleteGallerySection');
+        for (const b of section.querySelectorAll('[data-gallery-choice]')) {
+            const on = (b.dataset.galleryChoice === 'move') === moving;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-pressed', String(on));
+        }
+        const list = section.querySelector('.del-confirm-targets');
+        if (list) list.hidden = !moving;
+        const note = section.querySelector('.del-confirm-move-note');
+        if (note) note.hidden = moving;
+        for (const card of section.querySelectorAll('[data-move-target]')) {
+            const on = card.dataset.moveTarget === targetId;
+            card.classList.toggle('is-selected', on);
+            card.setAttribute('aria-checked', String(on));
+        }
+        paintChats();
+        if (!busy) confirmBtn.innerHTML = `<i class="fa-solid fa-trash"></i> ${movingNow() ? 'Move and Delete' : 'Delete'}`;
+    };
+
+    // with copies to move to: nothing for an empty gallery, else the choice under what the gallery holds
+    const paintMoveSection = () => {
+        const section = deleteModal.querySelector('#deleteGallerySection');
+        if (galleryCount === 0) section.innerHTML = '';
+        else {
+            if (!section.querySelector('.del-confirm-move')) section.innerHTML = galleryMoveSectionHtml(targets, targetId);
+            section.querySelector('.del-confirm-move-head').innerHTML = galleryCount === null
+                ? '<i class="fa-solid fa-spinner fa-spin"></i><strong>Checking gallery...</strong>'
+                : `<i class="fa-solid fa-images"></i><strong>${galleryCount === false ? 'Gallery could not be read' : `Gallery of ${galleryCount} file${galleryCount !== 1 ? 's' : ''}`}</strong>`;
+        }
+        paintChoice();
+    };
+
+    if (targets.length) {
+        const section = deleteModal.querySelector('#deleteGallerySection');
+        const pick = (el) => {
+            if (busy) return;
+            const choice = el.closest('[data-gallery-choice]');
+            const card = el.closest('[data-move-target]');
+            if (choice) moving = choice.dataset.galleryChoice === 'move';
+            else if (card) targetId = card.dataset.moveTarget;
+            else return;
+            paintChoice();
+        };
+        section.addEventListener('click', (e) => pick(e.target));
+        section.addEventListener('keydown', (e) => {
+            if ((e.key !== 'Enter' && e.key !== ' ') || !e.target.matches('[data-move-target]')) return;
+            e.preventDefault();
+            pick(e.target);
+        });
+        paintMoveSection();
+    }
+
     // the chats die with the character: the list's count off a one-row page, an unread count still warns
     apiRequest(`/chats?charId=${encodeURIComponent(char.id)}&limit=1`, 'GET')
         .then(async resp => (resp.ok ? (await resp.json())?.total : null))
         .catch(() => null)
         .then(count => {
-            if (count === 0) return;
-            const label = deleteModal.querySelector('#deleteChatsLabel');
-            if (label) label.textContent = Number.isInteger(count)
-                ? `All chat history will be deleted too (${count} chat${count === 1 ? '' : 's'})`
-                : 'The chats could not be counted; any this character has are deleted too';
-            const section = deleteModal.querySelector('#deleteChatsSection');
-            if (section) section.hidden = false;
+            chatCount = count;
+            paintChats();
         });
 
-    // Gallery media dies with the character (server DELETE cascades); the section
-    // just states that so the user isnt surprised.
-    (async () => {
+    // Gallery media dies with the character (server DELETE cascades), so the section says so,
+    // or offers the move when a copy can take it instead.
+    const galleryRead = (async () => {
         const info = await getCharacterGalleryInfo(char, { countOnly: true }).catch(() => null);
         const section = deleteModal.querySelector('#deleteGallerySection');
         if (!section) return; // Modal was closed before fetch finished
+        if (targets.length) {
+            galleryCount = info ? info.count : false;
+            paintMoveSection();
+            return;
+        }
         if (!info) {
             section.innerHTML = `
                 <div class="del-confirm-warning is-note">
@@ -8958,16 +9240,40 @@ async function showDeleteConfirmation(char) {
 
     confirmBtn.addEventListener('click', async () => {
         confirmBtn.disabled = true;
+        busy = true;
+        const restore = () => {
+            busy = false;
+            confirmBtn.disabled = false;
+            confirmBtn.innerHTML = `<i class="fa-solid fa-trash"></i> ${movingNow() ? 'Move and Delete' : 'Delete'}`;
+        };
+        // the choice is acted on once the gallery is counted, so a quick press never deletes what it showed no count for
+        if (targets.length) await galleryRead;
+        if (left) return;
+        const target = movingNow() ? targets.find(t => t.id === targetId) : null;
+        let moved = null;
+        if (target) {
+            confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Moving gallery...';
+            moved = await moveGalleryToCopy(char, target);
+            if (!moved) return restore();
+            if (left) {
+                showToast('The gallery was copied to the other copy. Nothing was deleted.', 'info', 8000);
+                return;
+            }
+        }
         confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting character...';
         const success = await deleteCharacter(char);
-        
-        if (success) {
-            closeDeleteModal();
-            showToast(`Character "${charName}" deleted`, 'success');
-        } else {
-            confirmBtn.disabled = false;
-            confirmBtn.innerHTML = '<i class="fa-solid fa-trash"></i> Delete';
+
+        if (!success) {
+            if (moved) showToast('The gallery is in the other copy already; the character was not deleted', 'info', 8000);
+            return restore();
         }
+        closeDeleteModal();
+        const landed = moved ? moved.copied + moved.restored : 0;
+        const movedWords = !moved ? ''
+            : landed ? ` ${landed} gallery file${landed === 1 ? '' : 's'} moved to the copy kept${moved.skipped ? `, ${moved.skipped} already there` : ''}.`
+                : moved.skipped ? ' The copy kept already had its gallery files.' : '';
+        showToast(`Character "${charName}" deleted${movedWords ? `.${movedWords}` : ''}`, 'success');
+        if (moved?.missing) showToast(`${moved.missing} gallery file${moved.missing === 1 ? ' was' : 's were'} not moved: already gone from the gallery's folder`, 'warning', 8000);
     });
 }
 
@@ -18572,7 +18878,7 @@ async function downloadEmbeddedMediaForCharacter(mediaUrls, options = {}) {
             // a cancel takes the file in flight with it, and that file is no failure
             if (abortSignal?.aborted) return stopped();
             errorCount++;
-            onLog?.(`Failed: ${url} (${e.message})`, 'error');
+            onLog?.(`Failed: ${url} (${e?.message || e})`, 'error');
         }
     }
 
@@ -19149,8 +19455,8 @@ async function downloadExternalGalleryForCharacter(character, options = {}) {
                 if (onLogUpdate && logEntry) onLogUpdate(logEntry, `No images found at ${displayUrl}`, 'info');
             }
         } catch (err) {
-            if (err.name === 'AbortError') { result.aborted = true; return result; }
-            if (onLogUpdate && logEntry) onLogUpdate(logEntry, `Error extracting ${displayUrl}: ${err.message}`, 'error');
+            if (err?.name === 'AbortError') { result.aborted = true; return result; }
+            if (onLogUpdate && logEntry) onLogUpdate(logEntry, `Error extracting ${displayUrl}: ${err?.message || err}`, 'error');
             result.errors++;
         }
     }
@@ -19303,6 +19609,8 @@ async function downloadCharacterMedia(charOrId, options = {}) {
     if (!hasEmbedded && !hasLorebook && !hasProviderGallery && !hasExtGallery) {
         return result;
     }
+    // an extractor reads the card's text (imgchest's password), and an import hands only the list row
+    if (hasExtGallery && character?._slim) await hydrateCharacter(character);
 
     const sharedOpts = { shouldAbort, abortSignal: signal, charId, hostStrikes: options.hostStrikes || new Map() };
 
@@ -20313,8 +20621,8 @@ function renderFieldDiff(fieldName, valueA, valueB, labelA = 'Keep', labelB = 'D
         return { html, isSame: true, isEmpty: false, normalizedAway };
     }
     
-    // different: the shared side-by-side diff, each changed word marked and unchanged lines folded (an empty side faces holes)
-    const diff = diffSplitView(normA, normB, { heads: [labelA, labelB] });
+    // different: the shared side-by-side diff; two copies have no before and after, so each column wears its card's colour
+    const diff = diffSplitView(normA, normB, { heads: [labelA, labelB], tones: ['add', 'del'] });
     const html = `<div class="char-dup-diff-section"><div class="char-dup-diff-label"><i class="${icon}"></i> ${escapeHtml(fieldName)}</div>${diff.html}</div>`;
     return { html, isSame: false, isEmpty: false, normalizedAway: false };
 }
@@ -20361,11 +20669,11 @@ function renderTagsDiff(tagsA, tagsB) {
     
     const keepTagsHtml = arrA.length === 0 
         ? '<span class="diff-empty">(no tags)</span>'
-        : arrA.map(t => renderTagPill(t, setB.has(t) ? 'dup-tag-same' : 'dup-tag-removed')).join('');
+        : arrA.map(t => renderTagPill(t, setB.has(t) ? 'dup-tag-same' : 'dup-tag-only-keep')).join('');
     
     const dupTagsHtml = arrB.length === 0
         ? '<span class="diff-empty">(no tags)</span>'
-        : arrB.map(t => renderTagPill(t, setA.has(t) ? 'dup-tag-same' : 'dup-tag-added')).join('');
+        : arrB.map(t => renderTagPill(t, setA.has(t) ? 'dup-tag-same' : 'dup-tag-only-dup')).join('');
     
     const diffSummary = [];
     if (onlyInA.length > 0) diffSummary.push(`${onlyInA.length} only in Keep`);
@@ -20588,11 +20896,12 @@ async function renderDuplicateGroups(groups) {
     if (!modalEl?.classList.contains('visible')) return; // closed while results were being prepared
     const resultsEl = document.getElementById('charDuplicatesResults');
     const statusEl = document.getElementById('charDuplicatesScanStatus');
-    
+
     if (groups.length === 0) {
         statusEl.innerHTML = '<i class="fa-solid fa-check-circle"></i> No duplicates found in your library';
         statusEl.className = 'char-duplicates-status no-results';
         resultsEl.innerHTML = '';
+        duplicateShownGroups = groups;
         return;
     }
     
@@ -20790,9 +21099,10 @@ async function renderDuplicateGroups(groups) {
             </div>
         `;
     });
-    
+
     resultsEl.innerHTML = html;
-    
+    duplicateShownGroups = groups;
+
     // Attach playlist-all button handler (Exact mode only)
     const playlistAllBtn = statusEl.querySelector('.dup-playlist-all-btn');
     if (playlistAllBtn) {
@@ -20930,103 +21240,18 @@ async function viewCharFromDuplicates(charId) {
     if (!await openCharacterById(charId)) dupModal.classList.add('visible');
 }
 
-/**
- * Delete a duplicate character with option to transfer gallery images
- */
-async function deleteDuplicateChar(charId) {
-    const char = getCharacterById(charId);
-    if (!char) return;
-    
-    const name = getCharField(char, 'name') || charId;
-    const avatarPath = getCharacterAvatarSmallThumbUrl(charId);
-    
-    const galleryInfo = await getCharacterGalleryInfo(char, { countOnly: true }).catch(() => null);
-    const hasImages = galleryInfo?.count > 0;
+// the groups as last drawn, through the minimum score: what a card's delete offers its gallery to
+let duplicateShownGroups = [];
 
-    const deleteModal = document.createElement('div');
-    deleteModal.className = 'confirm-modal cl-modal-drawer';
-    deleteModal.id = 'deleteDuplicateModal';
-
-    // Media rows are keyed to this character; the server DELETE cascades them
-    const galleryNoticeHtml = (hasImages || !galleryInfo) ? `
-            <div class="dup-delete-transfer-section warning-only">
-                <div class="dup-delete-transfer-header">
-                    <i class="fa-solid fa-images"></i>
-                    <strong>${galleryInfo ? `Gallery Contains ${galleryInfo.count} File${galleryInfo.count !== 1 ? 's' : ''}` : 'The Gallery Could Not Be Read'}</strong>
-                </div>
-                <div class="dup-delete-shared-warning">
-                    <i class="fa-solid fa-info-circle"></i>
-                    <span>${galleryInfo ? 'Gallery media is deleted together with the character.' : 'Any media it holds is deleted with the character.'}</span>
-                </div>
-            </div>
-        ` : '';
-
-    deleteModal.innerHTML = `
-        <div class="confirm-modal-content dup-delete-modal-content">
-            <div class="confirm-modal-header dup-delete-header">
-                <h3>
-                    <i class="fa-solid fa-trash"></i>
-                    Delete Character
-                </h3>
-                <button class="close-confirm-btn" id="closeDuplicateDeleteModal">&times;</button>
-            </div>
-            <div class="confirm-modal-body">
-                <div class="dup-delete-char-info">
-                    <img src="${avatarPath}" 
-                         alt="${escapeHtml(name)}" 
-                         class="dup-delete-avatar"
-                         onerror="this.src='/img/no-portrait.png'">
-                    <div class="dup-delete-char-details">
-                        <h4>${escapeHtml(name)}</h4>
-                        <p>by ${escapeHtml(getCharField(char, 'creator') || 'Unknown')}</p>
-                    </div>
-                </div>
-                
-                ${galleryNoticeHtml}
-
-                <p class="dup-delete-confirm-text">
-                    <i class="fa-solid fa-exclamation-circle"></i>
-                    Are you sure you want to delete this character? This cannot be undone.
-                </p>
-            </div>
-            <div class="confirm-modal-footer">
-                <button class="cl-btn cl-btn-secondary" id="cancelDuplicateDeleteBtn">
-                    <i class="fa-solid fa-xmark"></i> Cancel
-                </button>
-                <button class="cl-btn cl-btn-danger" id="confirmDuplicateDeleteBtn">
-                    <i class="fa-solid fa-trash"></i> Delete
-                </button>
-            </div>
-        </div>
-    `;
-    
-    document.body.appendChild(deleteModal);
-    
-    const closeModal = () => deleteModal.remove();
-    
-    deleteModal.querySelector('#closeDuplicateDeleteModal').addEventListener('click', closeModal);
-    deleteModal.querySelector('#cancelDuplicateDeleteBtn').addEventListener('click', closeModal);
-    deleteModal.addEventListener('click', (e) => {
-        if (e.target === deleteModal) closeModal();
-    });
-    
-    const confirmBtn = deleteModal.querySelector('#confirmDuplicateDeleteBtn');
-    confirmBtn.addEventListener('click', async () => {
-        confirmBtn.disabled = true;
-        confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting...';
-
-        const success = await deleteCharacter(char);
-        
-        if (success) {
-            showToast(`Deleted "${name}"`, 'success');
-            // the purge took it out of the groups and repainted them (pruneDuplicateGroups)
-            closeModal();
-        } else {
-            showToast(`Failed to delete "${name}"`, 'error');
-            confirmBtn.disabled = false;
-            confirmBtn.innerHTML = '<i class="fa-solid fa-trash"></i> Delete';
-        }
-    });
+// The clicked card's character and the other members of its group still in the library, the one it is compared with first
+function duplicateCardAndCopies(card) {
+    const id = card.dataset.charId;
+    const besideId = [...(card.closest('.char-dup-comparison')?.querySelectorAll('.char-dup-card') || [])].find(c => c !== card)?.dataset.charId;
+    // the group is found by the two cards, never by its place: the list can be redrawn under a card still on screen
+    const members = duplicateShownGroups.map(g => [g.reference, ...g.duplicates.map(d => d.char)])
+        .find(m => m.some(c => c.id === id) && m.some(c => c.id === besideId)) || [];
+    const char = getCharacterById(id) ? members.find(c => c.id === id) || getCharacterById(id) : null;
+    return { char, copies: [...new Set([members.find(c => c.id === besideId), ...members])].filter(c => c && c.id !== id && getCharacterById(c.id)) };
 }
 
 /**
@@ -21101,7 +21326,8 @@ document.getElementById('charDuplicatesResults')?.addEventListener('click', (e) 
 
     const deleteBtn = e.target.closest('.dup-delete-btn');
     if (deleteBtn) {
-        deleteDuplicateChar(charId);
+        const { char, copies } = duplicateCardAndCopies(card);
+        if (char) showDeleteConfirmation(char, { moveTo: copies });
     }
 });
 
@@ -21332,7 +21558,20 @@ const CreatorNotesConfig = {
     MIN_CHARS_FOR_EXPAND: 500, // Or when content exceeds this character count
     BODY_PADDING: 10, // 5px top + 5px bottom
     RESIZE_DEBOUNCE: 16, // ~60fps
+    MEDIA_MARGIN: 20, // a picture's 10px above and below
 };
+
+// a loaded card frame's fit height, read again once its pane is laid out: the one built into its document may predate that
+const CARD_FRAME_FIT_HEIGHT = '--cl-fit-height';
+
+/** The height a card frame drawn in a container shows at once: the frame's cap, or less where the pane it scrolls in shows less. */
+function cardFrameShownHeight(container, maxHeight) {
+    let pane = container;
+    while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+    // a pane not laid out yet reads 0, which is unknown, not small
+    const shown = [maxHeight, pane?.clientHeight, window.innerHeight / uiZoom()].filter(h => h > 0);
+    return Math.max(CreatorNotesConfig.MIN_HEIGHT, Math.min(...shown) - CreatorNotesConfig.BODY_PADDING - CreatorNotesConfig.MEDIA_MARGIN);
+}
 
 /**
  * Sanitize CSS content to remove dangerous patterns
@@ -21571,13 +21810,16 @@ function getCreatorNotesBaseStyles() {
 /**
  * Build complete iframe HTML document
  * @param {string} content - Sanitized content
+ * @param {number} [fitHeight] - Cap on a picture's height in px, 0 for none
  * @returns {string} - Complete HTML document
  */
-function buildCreatorNotesIframeDoc(content) {
+function buildCreatorNotesIframeDoc(content, fitHeight = 0) {
     const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'none'; object-src 'none'; form-action 'none'; img-src * data: blob:; media-src * data: blob:; style-src 'self' 'unsafe-inline'; font-src * data:;">`;
     const styles = getCreatorNotesBaseStyles();
-    
-    return `<!DOCTYPE html><html><head><meta charset="UTF-8">${csp}${styles}</head><body><div id="content-wrapper">${content}</div></body></html>`;
+    // :where() weighs nothing, so any size a card gives a picture stands; in the document, so it holds before a picture loads
+    const fit = fitHeight ? `<style>:where(img, video) { max-height: var(${CARD_FRAME_FIT_HEIGHT}, ${fitHeight}px); object-fit: contain; }</style>` : '';
+
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8">${csp}${styles}${fit}</head><body><div id="content-wrapper">${content}</div></body></html>`;
 }
 
 function estimateCreatorNotesHeight(html) {
@@ -21641,10 +21883,12 @@ function setupCreatorNotesResize(iframe, onSettled, opts = {}) {
             
             let currentHeight = 0;
             let resizeObserver = null;
-            
+
+            if (getSetting('fitPreviewImages')) doc.documentElement.style.setProperty(CARD_FRAME_FIT_HEIGHT, `${cardFrameShownHeight(iframe.parentElement, maxHeight)}px`);
+
             const measureAndApply = () => {
                 if (!wrapper) return;
-                
+
                 const rect = wrapper.getBoundingClientRect();
                 const contentHeight = Math.ceil(rect.height) + CreatorNotesConfig.BODY_PADDING;
                 
@@ -21763,7 +22007,8 @@ function renderCardHtmlSecure(content, charName, container, opts = {}) {
     const sanitizedCSS = sanitizeCreatorNotesCSS(sanitizedHTML);
     const hardened = hardenCreatorNotesMedia(sanitizedCSS);
 
-    const iframeDoc = buildCreatorNotesIframeDoc(hardened);
+    const fitHeight = getSetting('fitPreviewImages') ? cardFrameShownHeight(container, opts.maxHeight ?? CreatorNotesConfig.MAX_HEIGHT) : 0;
+    const iframeDoc = buildCreatorNotesIframeDoc(hardened, fitHeight);
     const initialHeight = estimateCreatorNotesHeight(hardened);
 
     // Bridge only for the same character; a new identity or empty container holds the slot with
@@ -22228,6 +22473,8 @@ document.addEventListener('keydown', (e) => {
     // an open confirm keeps its keys, so PageDown scrolls a long one instead of the grid behind it
     const confirmOverlay = document.getElementById('clConfirmOverlay');
     if (confirmOverlay && !confirmOverlay.classList.contains('hidden')) return;
+    // a conversation on screen has its own End, and its page keys are its transcript's
+    if (document.documentElement.classList.contains('cl-chat-open')) return;
 
     const scrollContainer = document.querySelector('.gallery-content');
     if (!scrollContainer) return;
@@ -23356,8 +23603,7 @@ window.registerOverlay?.({ id: 'providerLinkModal',         tier: 7, close: _hid
 window.registerOverlay?.({ id: 'confirmSaveModal', tier: 7, close: (el) => el?.classList.add('hidden') });
 
 // Dynamic confirm-modals (created/removed each invocation; registry entry persists).
-window.registerOverlay?.({ id: 'deleteConfirmModal',  tier: 7, static: false, close: (el) => el?.remove() });
-window.registerOverlay?.({ id: 'deleteDuplicateModal', tier: 7, static: false, close: (el) => el?.remove() });
+window.registerOverlay?.({ id: 'deleteConfirmModal',  tier: 7, static: false, close: (el) => el?._closeFn ? el._closeFn() : el?.remove() });
 
 // Emergency console escape hatches when custom CSS has broken the UI.
 window.clDisableCSS = function () {
@@ -23418,12 +23664,13 @@ function getTopmostOverlay() {
     return top;
 }
 
-// Whether any registered overlay is open, the ids in except aside (a bar that is itself registered).
+// Whether any registered overlay is open, the ids in except aside (a bar itself registered), or those a function there answers for.
 function hasOpenOverlay(except = []) {
+    const ask = typeof except === 'function' ? except : null;
     for (const reg of (window._overlayRegistry || [])) {
-        if (except.includes(reg.id)) continue;
+        if (!ask && except.includes(reg.id)) continue;
         const el = document.getElementById(reg.id);
-        if (el && _isOverlayVisible(reg, el)) return true;
+        if (el && _isOverlayVisible(reg, el) && !ask?.(el)) return true;
     }
     return false;
 }
@@ -23436,12 +23683,42 @@ function fieldOwningEscape(el) {
 document.addEventListener('keydown', (e) => {
     // Shift+Escape is the conversation's stop, never a close
     if (e.key !== 'Escape' || e.shiftKey) return;
+    // an open dropdown list takes the Escape wherever the focus is: it closes, and nothing under it hears the key
+    const openList = document.querySelector('.custom-select-menu:not(.hidden)');
+    if (openList) {
+        e.stopPropagation();
+        e.preventDefault();
+        const owner = openList._ownerSelect?._customSelect;
+        if (owner) {
+            owner.close();
+            owner.trigger.focus();
+        } else openList.classList.add('hidden');
+        return;
+    }
+    // an open tag suggestion list takes it the same way: the list closes, its dialog and the typed text stay
+    const suggestions = [...document.querySelectorAll('.tag-autocomplete.visible, .bt-suggestions:not(.hidden)')].find(l => l.getClientRects().length);
+    if (suggestions) {
+        e.stopPropagation();
+        e.preventDefault();
+        const batch = suggestions.classList.contains('bt-suggestions');
+        // batch tagging's keys read the rows its list holds, so that one is emptied too
+        if (batch) suggestions.replaceChildren();
+        suggestions.classList.toggle(batch ? 'hidden' : 'visible', batch);
+        return;
+    }
     const top = getTopmostOverlay();
     if (top) {
         // an inline edit in the dialog cancels first, before its blur would save it; the next Escape closes the dialog
         const owner = fieldOwningEscape(e.target);
         if (owner && top.el.contains(owner)) return;
         e.stopPropagation();
+        // a filter field with text in it clears first; the next Escape closes its dialog
+        if (e.target.matches?.('[data-escape-clears]') && e.target.value && top.el.contains(e.target)) {
+            e.preventDefault();
+            e.target.value = '';
+            e.target.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
         // a search field clears itself on Escape; one whose blur stores it opts out, or the close would store the emptied text
         if (e.target.matches?.('input[type="search"][data-escape-keeps]')) e.preventDefault();
         // a view is no dialog: Escape in one of its fields leaves the field, the next one closes the view
@@ -23476,6 +23753,8 @@ window.savePresetPicker = savePresetPicker;
 window.escapeHtml = escapeHtml;
 window.safePurify = safePurify;
 window.initCustomSelect = initCustomSelect;
+window.filterSelectRows = filterSelectRows;
+window.selectRowText = selectRowText;
 window.lockMinWidth = lockMinWidth;
 window.unavailableReason = unavailableReason;
 window.fitRow = fitRow;

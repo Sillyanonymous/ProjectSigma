@@ -428,6 +428,18 @@
     flex-direction: column;
 }
 
+/* a resized dialog gives its spare height to the list */
+html:not(.cl-mobile) .tgm-impact-content.fw-sized .tgm-impact-body {
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) .tgm-impact-content.fw-sized .tgm-impact-body > :not(.tgm-impact-list) { flex-shrink: 0; }
+html:not(.cl-mobile) .tgm-impact-content.fw-sized .tgm-impact-list {
+    height: auto;
+    flex: 1;
+    min-height: 0;
+}
+
 .tgm-impact-row {
     display: flex;
     align-items: center;

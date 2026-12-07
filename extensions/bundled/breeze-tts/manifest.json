@@ -23,6 +23,7 @@
         "decode": "cuda_graphs",
         "profileId": "",
         "autoRead": false,
+        "blockPlay": false,
         "tone": false,
         "toneDetail": "quote",
         "autoVoices": true,

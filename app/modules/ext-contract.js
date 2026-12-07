@@ -28,6 +28,7 @@ export const COMMAND_TYPES = freeze({
     'tags.apply': { args: '({ ids: string[] } | { filter: string }) & { add?: string[]; remove?: string[] }', answers: '{ affected: string[]; skipped: string[]; deltas: Array<{ charId: string; added: string[]; removed: string[] }> } | { changed: number; added: Array<{ name: string; count: number }>; removed: Array<{ name: string; count: number }>; stopped?: true }' },
     'settings.open': { args: '{ section?: string }', answers: 'boolean' },
     'view.switch': { args: '{ view: ViewName }', answers: 'true' },
+    'online.open': { args: '{ provider: string; creator?: { id: string; name?: string } }', answers: 'boolean' },
     'lorebook.open': { args: '{ name?: string; uid?: number }', answers: 'boolean' },
 });
 
@@ -59,6 +60,7 @@ export const EVENT_TYPES = freeze({
     'extensions.ready': {},
     'ui.formFactorChanged': { mobile: 'boolean' },
     'notifications.changed': { level: "'warning' | 'activity' | 'none'", visible: 'boolean' },
+    'providers.changed': { ids: 'readonly string[]' },
 });
 
 // a filter has a value it hands on; an action is only told

@@ -43,15 +43,15 @@ const PROXY_REFUSALS = {
 const TRANSCRIPT_UNREADABLE = 'this session\'s transcript could not be read';
 // the check a write by seq carries: the id of the message the reader was shown there
 const SHOWN_CHANGED = 'another message than the one named holds that seq now (a delete renumbered the chat since it was read): that message changed since it was shown; nothing was written';
-// the check an edit and a generate carry beside it: the active alternate the reader was shown, which the body names
-const ACTIVE_CHANGED = 'the message holds another active alternate, count of alternates or active text than the one named as shown (an alternate added, dropped, picked or rewritten since it was read): that message changed since it was shown; nothing was written';
+// the check an edit and a generate carry beside it: the active swipe the reader was shown, which the body names
+const ACTIVE_CHANGED = 'the message holds another active swipe, count of swipes or active text than the one named as shown (a swipe added, dropped, picked or rewritten since it was read): that message changed since it was shown; nothing was written';
 const SHOWN_ACTIVE = (what) => ({
     type: 'object', required: ['index', 'count', 'text'],
-    description: `optional: what the reader was shown of ${what}: its active alternate's place, the alternates counted and that alternate's text. When the stored message differs in any of them the request is refused with 409 and nothing is written; left out, it acts on whatever alternate is active`,
+    description: `optional: what the reader was shown of ${what}: its active swipe's place, the swipes counted and that swipe's text. When the stored message differs in any of them the request is refused with 409 and nothing is written; left out, it acts on whatever swipe is active`,
     properties: {
-        index: { ...INT, description: 'the active alternate\'s place, 0 to count - 1 (0 for a message with none)' },
-        count: { ...INT, description: 'the alternates shown: swipes.length, 1 for a message with none' },
-        text: { ...STR, description: 'the active alternate\'s text as shown (mes for a message with none)' },
+        index: { ...INT, description: 'the active swipe\'s place, 0 to count - 1 (0 for a message with none)' },
+        count: { ...INT, description: 'the swipes shown: swipes.length, 1 for a message with none' },
+        text: { ...STR, description: 'the active swipe\'s text as shown (mes for a message with none)' },
     },
 });
 const MESSAGE_ID = p('messageId', INT, 'the id of the message the reader was shown at this seq: another message there now refuses the write (409). Left out, the write goes to whichever message holds the seq');
@@ -633,10 +633,10 @@ export function buildOpenApiSpec(version) {
             },
             '/api/characters/{id}/media/copy': {
                 post: {
-                    tags: ['media'], summary: 'Copy another character\'s whole gallery into this one, on the server: each file gets a new row and a new stored file, a file whose bytes or source url this character already holds is skipped, and a row whose file is gone is counted as missing. Display names are kept unless this character holds one already, and source urls ride along, so a later download of the same url is a skip',
+                    tags: ['media'], summary: 'Copy another character\'s whole gallery into this one, on the server: each file gets a new row and a new stored file, a file whose bytes or source url this character already holds is skipped (or, when this character lists it and its own stored file is gone, put back from the source and counted as restored; or, when the url is held with other bytes, copied in without its source url), and a row whose file is gone from the source is counted as missing. Display names are kept unless this character holds one already, and source urls ride along, so a later download of the same url is a skip',
                     parameters: [pathId()],
-                    requestBody: body({ type: 'object', required: ['from'], properties: { from: { ...STR, description: 'the character whose gallery is copied' } } }),
-                    responses: { 200: json({ type: 'object', properties: { copied: INT, skipped: INT, missing: INT } }, '{copied, skipped, missing}'), 400: err('from missing, or the same character'), 404: err('character not found (either one)') },
+                    requestBody: body({ type: 'object', required: ['from'], properties: { from: { ...STR, description: 'the character whose gallery is copied' }, keepDates: { type: 'boolean', description: 'true keeps the added date of each copied item; otherwise the copies are added now' } } }),
+                    responses: { 200: json({ type: 'object', properties: { copied: INT, skipped: INT, missing: INT, restored: INT } }, '{copied, skipped, missing, restored}'), 400: err('from missing, the same character, or keepDates not a boolean'), 404: err('character not found (either one)') },
                 },
             },
             '/api/characters/{id}/media/from-url': {
@@ -905,10 +905,10 @@ export function buildOpenApiSpec(version) {
                     parameters: [pathId('id', 'chat uuid')],
                     requestBody: body({ type: 'object', required: ['seq'], properties: {
                         seq: { ...INT, description: 'the message the branch ends on' },
-                        swipeId: { ...INT, description: 'optional: the alternate the branch\'s last message shows, selected as a swipe pick selects it (its generation record with it), in the same write' },
+                        swipeId: { ...INT, description: 'optional: the swipe the branch\'s last message shows, selected as a swipe pick selects it (its generation record with it), in the same write' },
                         messageId: { ...INT, description: 'optional: the id of the message the reader branched from; another message at that seq now refuses the branch (409), no chat made' },
                     } }),
-                    responses: { 200: json(ref('ChatDetail')), 400: err('seq is not a message seq, swipeId is not an alternate of that message, or a messageId that is not a message id'), 404: err('chat or message not found'), 409: err(SHOWN_CHANGED) },
+                    responses: { 200: json(ref('ChatDetail')), 400: err('seq is not a message seq, swipeId is not a swipe of that message, or a messageId that is not a message id'), 404: err('chat or message not found'), 409: err(SHOWN_CHANGED) },
                 },
             },
             '/api/chats/{id}/messages': {
@@ -928,15 +928,15 @@ export function buildOpenApiSpec(version) {
             '/api/chats/{id}/messages/{seq}': {
                 patch: {
                     tags: ['chats'],
-                    summary: 'Patch ONE message by row seq (shallow merge; null value deletes a key). extra MERGES key by key, a null leaf deleting it, because the bag is shared with the server\'s own generation record (reasoning, usage, interrupted, edited, guidance) and a whole-object write would put back whatever the caller\'s copy predates; extra.hidden is boolean or null, extra: null drops the bag, and a dotted key is refused (message fields are not dot-paths). mes always tracks the active alternate: a supplied mes is written into swipes[swipe_id], otherwise mes is re-read from it. A supplied mes that differs from the stored text first passes the chat\'s regex scripts that rewrite a message as it is written and run on edit (alterSaved with runOnEdit), and the active alternate is stamped extra.edited (ms epoch): from then on a regex script changing the text itself (neither markdownOnly nor promptOnly) and not set to runOnEdit leaves that message as written, on screen and in the prompt. So does the generation record of each alternate (extra.reasoning, usage, interrupted, edited and guidance): when another alternate becomes the active one (a swipe_id picked, one added, the active draft dropped), the one left keeps its record in the extra of its swipe_info entry and the record of the chosen one comes into extra, none when it has none; an edit of the active text moves nothing. The body is SillyTavern row fields: a seq or raw key is refused (the native shape\'s keys; a stored row is exported verbatim as JSONL). shown is not a field: it names the active alternate the reader was shown, and a message holding another refuses the patch with 409, so an edit from a screen that is behind the server never rewrites an alternate it did not show. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded (SillyTavern expands a chat\'s first message as it shows), whatever the patch changed',
+                    summary: 'Patch ONE message by row seq (shallow merge; null value deletes a key). extra MERGES key by key, a null leaf deleting it, because the bag is shared with the server\'s own generation record (reasoning, usage, interrupted, edited, guidance) and a whole-object write would put back whatever the caller\'s copy predates; extra.hidden is boolean or null, extra: null drops the bag, and a dotted key is refused (message fields are not dot-paths). mes always tracks the active swipe: a supplied mes is written into swipes[swipe_id], otherwise mes is re-read from it. A supplied mes that differs from the stored text first passes the chat\'s regex scripts that rewrite a message as it is written and run on edit (alterSaved with runOnEdit), and the active swipe is stamped extra.edited (ms epoch): from then on a regex script changing the text itself (neither markdownOnly nor promptOnly) and not set to runOnEdit leaves that message as written, on screen and in the prompt. So does the generation record of each swipe (extra.reasoning, usage, interrupted, edited and guidance): when another swipe becomes the active one (a swipe_id picked, one added, the active one dropped), the one left keeps its record in the extra of its swipe_info entry and the record of the chosen one comes into extra, none when it has none; an edit of the active text moves nothing. The body is SillyTavern row fields: a seq or raw key is refused (the native shape\'s keys; a stored row is exported verbatim as JSONL). shown is not a field: it names the active swipe the reader was shown, and a message holding another refuses the patch with 409, so an edit from a screen that is behind the server never rewrites a swipe it did not show. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded (SillyTavern expands a chat\'s first message as it shows), whatever the patch changed',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq'), MESSAGE_ID],
                     requestBody: body({
                         type: 'object',
                         properties: {
                             mes: STR,
-                            swipes: { type: 'array', items: STR, description: 'alternates; index swipe_id is the active one' },
+                            swipes: { type: 'array', items: STR, description: 'swipes; index swipe_id is the active one' },
                             swipe_id: INT,
-                            swipe_info: { type: 'array', items: { type: 'object' }, description: 'one entry per alternate, as SillyTavern keeps them; the extra of an entry holds the generation record of its alternate (reasoning, usage, interrupted, edited, guidance)' },
+                            swipe_info: { type: 'array', items: { type: 'object' }, description: 'one entry per swipe, as SillyTavern keeps them; the extra of an entry holds the generation record of its swipe (reasoning, usage, interrupted, edited, guidance)' },
                             extra: { type: 'object', nullable: true, description: 'per-message flags, MERGED key by key: { hidden: true } hides the row from the prompt, { hidden: null } deletes that leaf and touches nothing else; hidden must be boolean or null; null for the whole field drops the bag' },
                             name: STR,
                             is_system: { type: 'boolean' },
@@ -965,37 +965,37 @@ export function buildOpenApiSpec(version) {
             '/api/chats/{id}/messages/{seq}/swipes': {
                 post: {
                     tags: ['chats'],
-                    summary: 'Add ONE alternate to a message and make it the active one (mes is its text), as a swipe adds one; a message with none first takes its text as its first alternate. The alternate left keeps its generation record (extra.reasoning, usage, interrupted, edited and guidance) in its swipe_info entry, and the new one starts with none. count names the alternates the reader was shown: when the message holds another count now (an alternate added or dropped elsewhere since it was read), the write is refused with 409 and nothing is written. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
+                    summary: 'Add ONE swipe to a message and make it the active one (mes is its text), as a generation of the swipe type adds one; a message with none first takes its text as its first swipe. The swipe left keeps its generation record (extra.reasoning, usage, interrupted, edited and guidance) in its swipe_info entry, and the new one starts with none. The message\'s time (send_date, a ChatMessage\'s createdAt) becomes the new swipe\'s, the swipe left keeping its own in its swipe_info entry, and the chat\'s lastMesAt follows. count names the swipes the reader was shown: when the message holds another count now (a swipe added or dropped elsewhere since it was read), the write is refused with 409 and nothing is written. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq')],
                     requestBody: body({ type: 'object', required: ['text', 'count'], properties: {
-                        text: { ...STR, description: 'the alternate added, not blank' },
-                        count: { ...INT, description: 'the alternates the reader was shown: swipes.length, 1 for a message with none' },
+                        text: { ...STR, description: 'the swipe added, not blank' },
+                        count: { ...INT, description: 'the swipes the reader was shown: swipes.length, 1 for a message with none' },
                         messageId: { ...INT, description: 'optional: the id of the message the reader was shown at this seq; another message there now refuses the write (409)' },
                     } }),
                     responses: {
                         200: json({ type: 'object', properties: { id: { ...INT, description: 'the message\'s id' }, seq: INT, message: ref('ChatMessage'), swipeId: INT } }),
                         400: err('bad seq, a blank or missing text, a count that is not a positive integer, or a messageId that is not a message id'),
                         404: err('chat or message not found'),
-                        409: err(`${SHOWN_CHANGED}; or the message holds another count of alternates than the one named: that message's alternates changed since they were shown; nothing was written`),
+                        409: err(`${SHOWN_CHANGED}; or the message holds another count of swipes than the one named: that message's swipes changed since they were shown; nothing was written`),
                     },
                 },
             },
             '/api/chats/{id}/messages/{seq}/swipes/delete': {
                 post: {
                     tags: ['chats'],
-                    summary: 'Drop ONE alternate of a message, named by its index AND the text it holds, beside the alternates count the reader was shown: when any of the three differs from the stored message (an alternate added, dropped or rewritten elsewhere since it was read) the write is refused with 409 and nothing is removed, so a reader is never made to drop an alternate it did not see. The selection stays on its alternate; dropping the active one makes the next the active one (the new last when it was last), mes follows it, and its generation record (extra.reasoning, usage, interrupted, edited and guidance) comes into extra while the dropped one\'s goes with it. A message keeps one alternate: the last goes only with the message (DELETE /api/chats/{id}/messages/{seq}). Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
+                    summary: 'Drop ONE swipe of a message, named by its index AND the text it holds, beside the swipes count the reader was shown: when any of the three differs from the stored message (a swipe added, dropped or rewritten elsewhere since it was read) the write is refused with 409 and nothing is removed, so a reader is never made to drop a swipe it did not see. The selection stays on its swipe; dropping the active one makes the next the active one (the new last when it was last), mes follows it, and its generation record (extra.reasoning, usage, interrupted, edited and guidance) comes into extra while the dropped one\'s goes with it. A message keeps one swipe: the last goes only with the message (DELETE /api/chats/{id}/messages/{seq}). Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq')],
                     requestBody: body({ type: 'object', required: ['index', 'text', 'count'], properties: {
-                        index: { ...INT, description: 'the alternate dropped, 0 to count - 1' },
-                        text: { ...STR, description: 'the text that alternate held as shown' },
-                        count: { ...INT, description: 'the alternates the reader was shown, 2 or more' },
+                        index: { ...INT, description: 'the swipe dropped, 0 to count - 1' },
+                        text: { ...STR, description: 'the text that swipe held as shown' },
+                        count: { ...INT, description: 'the swipes the reader was shown, 2 or more' },
                         messageId: { ...INT, description: 'optional: the id of the message the reader was shown at this seq; another message there now refuses the write (409)' },
                     } }),
                     responses: {
                         200: json({ type: 'object', properties: { id: { ...INT, description: 'the message\'s id' }, seq: INT, message: ref('ChatMessage'), swipeId: INT } }),
                         400: err('bad seq, a count under 2, an index outside the count, a text that is not a string, or a messageId that is not a message id'),
                         404: err('chat or message not found'),
-                        409: err(`${SHOWN_CHANGED}; or the message holds another count of alternates, or another text at that index: that message's alternates changed since they were shown; nothing was written`),
+                        409: err(`${SHOWN_CHANGED}; or the message holds another count of swipes, or another text at that index: that message's swipes changed since they were shown; nothing was written`),
                     },
                 },
             },
@@ -1004,6 +1004,7 @@ export function buildOpenApiSpec(version) {
                     tags: ['chats'],
                     summary: 'Generate the next assistant turn: server-side prompt assembly (card + history + persona + lore) streamed as normalized SSE (chunk/done/error). '
                         + 'The reply and its reasoning pass the chat\'s regex scripts that rewrite a message as it is written (alterSaved) before they are stored; a continue stores the text so far and the new part as the message\'s text scripts write them. '
+                        + 'A reply written into a message that exists (a regenerate, a swipe, a continue) stamps the message with the time it was written, so the chat\'s lastMesAt, and its place under the recent sort, follow every stored reply. '
                         + 'The row is stored server-side before the done event, which carries {message, id, seq, swipeId, budget} on top of the usual finishReason/usage (message a ChatMessage; firstMessage, when the build expanded and stored the greeting, the same). An impersonation stores nothing; its done carries draft, the text with the chat\'s regex scripts for user input applied. '
                         + 'budget is {tokens, trimmed, maxContext, reserve, firstSeq, windowed}; firstSeq is the seq of the oldest message that still fit, which is the only value a client can draw a context marker from. '
                         + 'A timed-out or mid-stream-failed generation stores what streamed, marked extra.interrupted with the error kind (timeout | upstream | network | rate_limit | auth | context | quota | bad_request | error). '
@@ -1020,14 +1021,14 @@ export function buildOpenApiSpec(version) {
                             mode: {
                                 type: 'string', enum: GENERATE_MODES,
                                 description: 'append (default) adds a message; regenerate rewrites targetSeq in place (without a targetSeq, the trailing message when it is a reply; a chat ending on the user\'s turn gains a new reply); '
-                                    + 'swipe pushes an alternate onto targetSeq and excludes it from the prompt; continue appends into targetSeq and clears its interrupted marker; '
+                                    + 'swipe pushes a swipe onto targetSeq and excludes it from the prompt; continue appends into targetSeq and clears its interrupted marker; '
                                     + "impersonate writes the USER's next line as a draft: it streams back and stores NOTHING",
                             },
                             targetSeq: { ...INT, description: 'regenerate/swipe/continue; defaults to the trailing row. Must be a non-user, non-system message' },
                             targetId: { ...INT, description: 'optional, beside targetSeq: the id of the message the reader was shown there (without targetSeq, of the trailing message). Another message there now refuses the generation with a 409 before the model is asked; left out, the target is whichever message holds the seq at the resolve' },
-                            targetShown: SHOWN_ACTIVE('the target message (regenerate/swipe/continue), checked before the model is asked, so a reroll, a swipe or a continue from a screen that is behind the server never rewrites or grows an alternate it did not show'),
+                            targetShown: SHOWN_ACTIVE('the target message (regenerate/swipe/continue), checked before the model is asked, so a reroll, a swipe or a continue from a screen that is behind the server never rewrites or grows a swipe it did not show'),
                             firstShown: { ...INT, description: 'the first message the reader\'s screen shows, which {{firstDisplayedMessageId}} answers' },
-                            guidance: { ...STR, description: "steering text that rides as a trailing budget-measured system instruction, never as transcript content. On impersonate it directs the user-side draft; on append it makes a GUIDED REPLY: the character's next turn follows the direction (template: the preset's guidedInstruction setting), and the reply stores it as extra.guidance. A swipe or a regenerate that sends none follows its target's own (the shown alternate's extra.guidance), so another take on a directed reply is directed the same way; one that sends its own uses that. Ignored by continue" },
+                            guidance: { ...STR, description: "steering text that rides as a trailing budget-measured system instruction, never as transcript content. On impersonate it directs the user-side draft; on append it makes a GUIDED REPLY: the character's next turn follows the direction (template: the preset's guidedInstruction setting), and the reply stores it as extra.guidance. A swipe or a regenerate that sends none follows its target's own (the shown swipe's extra.guidance), so another take on a directed reply is directed the same way; one that sends its own uses that. Ignored by continue" },
                         },
                     }),
                     responses: { 200: { description: 'text/event-stream' }, 400: err('bad chat/profile/mode/target, firstShown is not a message seq, a targetId that is not a message id, or a targetShown that is not { index, count, text }'), 404: err('chat or target message not found'), 409: err(`${SHOWN_CHANGED}; or ${ACTIVE_CHANGED}`), 502: err('upstream failure') },
@@ -1101,7 +1102,7 @@ export function buildOpenApiSpec(version) {
                 post: {
                     tags: ['assistant'],
                     summary: 'Stream the assistant\'s next reply as normalized SSE (chunk/row/done/error), storing it server-side before the done event. '
-                        + 'When a shown roleplay message carries alternate drafts (swipes), the excerpt marks it and a cl-read directive is taught; a reply may then end with a cl-read block naming message seqs, and the route answers it once (depth cap 1): the request turn and a quarantined data turn carrying those drafts are stored and emitted as row events, then the model is called again and the follow-up is the reply the done event carries. Only seqs inside the shown excerpt are served; others get an honest refusal line. '
+                        + 'When a shown roleplay message carries swipes, the excerpt marks it and a cl-read directive is taught; a reply may then end with a cl-read block naming message seqs, and the route answers it once (depth cap 1): the request turn and a quarantined data turn carrying those swipes are stored and emitted as row events, then the model is called again and the follow-up is the reply the done event carries. Only seqs inside the shown excerpt are served; others get an honest refusal line. '
                         + 'The prompt is assembled here: an out-of-character system prompt, then the story material (card, the context sources switched on in assistantContextSources, lorebooks, recent messages) as user-role DATA inside a fence sized past any fence run in the content, then the session transcript. '
                         + 'Story text is never system text, because a card is a stranger\'s file. '
                         + 'Editable things carry an ANCHOR (8 hex of sha256 over the exact content shown) and the reply is stored with a context snapshot naming what was shown in full; the apply path validates against that snapshot and never against a fresh build, or a model naming its own target would authorise a blind rewrite. '
@@ -1122,7 +1123,7 @@ export function buildOpenApiSpec(version) {
                         + 'Recomputed per request, never stored: a card reporting "ready" because it was ready when it was written is exactly what the anchors exist to prevent. An already-applied proposal is not re-judged, since applying it is what changed the content. '
                         + 'A lore verdict that read its entry carries title (the entry name as it is NOW; a blind verdict reads nothing and carries none) and, on an update, fields (each non-content key the set moves, with before and after as the write will land them); an applied lore proposal carries title too, read live, else as the write recorded it. '
                         + 'A lore edit whose world/uid was not shown resolves on its anchor (resolved on the verdict), because the anchor is proof-of-read; one whose world/uid WAS shown but whose anchor belongs to a different shown entry is ambiguous, refused naming both, since nothing can tell which half the model got wrong. '
-                        + 'A chat replace is placed exact, then with quotes, dashes and whitespace folded, then (approximate: true on the verdict) with markup tags read as spaces and on the best word window (at least 80% of the words on both sides, the find\'s first and last words at the edges, one window only); the after is always the exact live span replaced. A find nowhere in the named message but in exactly one other message of the shown excerpt is judged and applied there (resolved: {seq}); one that sits in a non-active draft says which',
+                        + 'A chat replace is placed exact, then with quotes, dashes and whitespace folded, then (approximate: true on the verdict) with markup tags read as spaces and on the best word window (at least 80% of the words on both sides, the find\'s first and last words at the edges, one window only); the after is always the exact live span replaced. A find nowhere in the named message but in exactly one other message of the shown excerpt is judged and applied there (resolved: {seq}); one that sits in a non-active swipe says which',
                     parameters: [pathId('sid', 'session uuid'), pathId('seq', 'transcript index of the assistant turn')],
                     responses: {
                         200: json({ type: 'object', properties: { seq: INT, proposals: { type: 'array', items: { type: 'object' } }, errors: { type: 'array', items: { type: 'object' } } } }),
@@ -2352,7 +2353,7 @@ export function buildOpenApiSpec(version) {
                         createdAt: { ...INT, nullable: true, description: 'when it was written, unix ms: the stored send_date (a number, an ISO string, SillyTavern\'s "June 19, 2023 4:13pm" and "2023-6-19 @14h 33m 07s 123ms"), a date without a zone read on the reader\'s clock (X-Time-Zone, else X-UTC-Offset, else the server\'s zone); null when unreadable' },
                         role: { type: 'string', enum: ['user', 'assistant', 'system'], description: 'system when the message is a system note, else user when it is the reader\'s, else assistant' },
                         name: { ...STR, nullable: true, description: 'the stored speaker name' },
-                        content: { ...STR, description: 'the text: the stored mes, which every write keeps equal to the active alternate' },
+                        content: { ...STR, description: 'the text: the stored mes, which every write keeps equal to the active swipe' },
                         attachments: { type: 'array', items: ref('Attachment'), description: 'the pictures the message shows, in order, from its chat\'s gallery' },
                         raw: { type: 'object', description: 'the stored SillyTavern row, verbatim (mes, swipes, swipe_id, swipe_info, extra, send_date, ...), with extra.attachments naming its pictures\' ids when it shows any. A write sends row fields, never this object; a row written back with extra.attachments keeps its pictures, and a patch\'s extra.attachments sets them (null clears)' },
                     },

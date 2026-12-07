@@ -43,8 +43,10 @@ characterMediaRouter.post('/copy', express.json(), async (req, res) => {
     const from = req.body?.from;
     if (typeof from !== 'string' || !from) return res.status(400).json({ error: 'from names the character whose gallery is copied' });
     if (from === req.params.id) return res.status(400).json({ error: 'a gallery cannot be copied onto itself' });
+    const keepDates = req.body?.keepDates;
+    if (keepDates !== undefined && typeof keepDates !== 'boolean') return res.status(400).json({ error: 'keepDates must be a boolean' });
     if (!getCharacter(db, req.params.id) || !getCharacter(db, from)) return res.status(404).json({ error: 'character not found' });
-    res.json(await copyMediaFrom(db, req.paths, req.params.id, from));
+    res.json(await copyMediaFrom(db, req.paths, req.params.id, from, { keepDates: keepDates === true }));
 });
 
 // Server-side localization download: no CORS, no proxy chain, dedup is a url_hash lookup.

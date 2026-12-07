@@ -557,6 +557,40 @@ html.cl-mobile .mobile-sheet-item i { width: 20px; text-align: center; color: va
 html.cl-mobile .mobile-sheet-item.danger,
 html.cl-mobile .mobile-sheet-item.danger i { color: var(--cl-danger-text); }
 html.cl-mobile .mobile-sheet-item:disabled { opacity: var(--op-disabled); }
+/* A long selector's own search, over the rows it filters */
+html.cl-mobile .mobile-sheet-searchbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: var(--space-xs) var(--space-xl) var(--space-sm);
+    background: var(--cl-sheet-bg-mobile);
+}
+html.cl-mobile .mobile-sheet-search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-md);
+    min-height: var(--touch-target-min);
+    padding: 0 var(--space-md);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-lg);
+    background: var(--cl-shade-30);
+    color: var(--text-secondary);
+}
+html.cl-mobile .mobile-sheet-search:focus-within { border-color: var(--accent); }
+html.cl-mobile .mobile-sheet-search-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--mobile-input-size);
+}
+html.cl-mobile .mobile-sheet-empty {
+    padding: var(--space-lg) var(--space-xl);
+    color: var(--text-secondary);
+    font-size: var(--font-md);
+}
 /* --- Provider quick switch button --- */
 html.cl-mobile .mobile-provider-quick-switch {
     display: flex;
@@ -2316,27 +2350,6 @@ html.cl-mobile .char-dup-card-label {
     padding: 1px var(--space-sm);
 }
 
-/* Delete duplicate confirmation modal */
-html.cl-mobile .dup-delete-char-info {
-    gap: var(--space-sm-md);
-    padding: var(--space-md);
-}
-html.cl-mobile .dup-delete-avatar {
-    width: 50px;
-    height: 50px;
-    border-radius: var(--radius-lg);
-    border-width: 2px;
-}
-html.cl-mobile .dup-delete-char-details h4 { font-size: var(--font-pre-base); }
-html.cl-mobile .dup-delete-char-details p { font-size: var(--font-sm); }
-
-/* Gallery transfer section in delete modal */
-html.cl-mobile .dup-delete-transfer-section {
-    padding: var(--space-md);
-    margin-bottom: var(--space-md-lg);
-}
-html.cl-mobile .dup-delete-transfer-header { font-size: var(--font-sm); margin-bottom: var(--space-sm); }
-
 /* --- Pre-import duplicate warning --- */
 html.cl-mobile .pre-import-info { font-size: var(--font-md); }
 html.cl-mobile .pre-import-matches { gap: var(--space-sm); max-height: 40vh; }
@@ -2389,6 +2402,13 @@ html.cl-mobile .dc-relink-progress {
     flex-basis: 100%;
 }
 
+/* --- Delete confirmation --- */
+/* A copy the gallery can move to: its date and count under the name */
+html.cl-mobile .char-dup-card.del-confirm-target { grid-template-columns: auto minmax(0, 1fr); }
+html.cl-mobile .del-confirm-target .char-dup-card-meta { grid-column: 2; }
+html.cl-mobile .del-confirm-target .char-dup-card-name { white-space: nowrap; }
+html.cl-mobile .del-confirm-gallery.is-many .del-confirm-targets { min-height: calc(var(--avatar-md) * 3.2); }
+
 /* --- Save confirmation (diff view) --- */
 html.cl-mobile .changes-diff {
     font-size: var(--font-sm);
@@ -2406,6 +2426,7 @@ html.cl-mobile .settings-modal-content {
     border-radius: var(--radius-2xl) var(--radius-2xl) 0 0 !important;
     border: none !important;
 }
+html.cl-mobile .settings-unread-band { margin: var(--space-sm) var(--space-md) 0; }
 html.cl-mobile .settings-layout {
     flex-direction: column !important;
     height: 100% !important;
@@ -2509,6 +2530,10 @@ html.cl-mobile .browser-check-list {
 
 /* --- Provider Order & Defaults ---
    Restructured as stacked cards on mobile. */
+/* each card names its own controls, so the desktop table's column heads go */
+html.cl-mobile .provider-order-head {
+    display: none;
+}
 html.cl-mobile .provider-order-list {
     gap: var(--space-sm);
 }
@@ -2577,8 +2602,8 @@ html.cl-mobile .provider-order-item .provider-order-badge {
     grid-area: default;
     justify-self: end;
 }
-/* only the first row's badge shows, so the others give its room to the name */
-html.cl-mobile .provider-order-item:not(:first-child) .provider-order-badge {
+/* only the first switched-on row's badge shows, so the others give its room to the name */
+html.cl-mobile .provider-order-item:not(:nth-child(1 of .provider-order-item:not(.provider-disabled))) .provider-order-badge {
     display: none;
 }
 /* Two-column grid so every row's controls align; a lone select spans both columns. */

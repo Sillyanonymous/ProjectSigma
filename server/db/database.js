@@ -1324,7 +1324,7 @@ export const MIGRATIONS = [
     ALTER TABLE worlds ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;
     UPDATE worlds SET created_at = COALESCE(imported_at, updated_at);
     `,
-    // 53: mes is the active alternate on every stored message (mes wins, as in ST); the rule frozen here
+    // 53: mes is the active swipe on every stored message (mes wins, as in ST); the rule frozen here
     (db) => {
         const update = db.prepare('UPDATE chat_messages SET data = ? WHERE chat_id = ? AND seq = ?');
         for (const r of db.prepare("SELECT chat_id, seq, data FROM chat_messages WHERE json_type(data, '$.swipes') = 'array' AND json_array_length(data, '$.swipes') > 0").all()) {

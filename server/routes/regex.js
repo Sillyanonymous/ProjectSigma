@@ -28,7 +28,7 @@ function refuseRunaway(script, sample) {
 // the newest rows a chat opens on, which the page's own pass meets first
 const SCREEN_TRIED = 50;
 
-// a shown row's texts with the placement each takes on screen (mes is the active alternate)
+// a shown row's texts with the placement each takes on screen (mes is the active swipe)
 function shownTexts(db, chatId) {
     const out = [];
     for (const { raw: m } of getChatDetail(db, chatId, { msgTail: SCREEN_TRIED })?.messages || []) {

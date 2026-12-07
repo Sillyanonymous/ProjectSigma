@@ -33,7 +33,7 @@ export const heardOf = (people) => (Array.isArray(people) ? people.filter(p => p
 // the other names a person is known by
 const akaOf = (p) => (Array.isArray(p?.aka) ? p.aka.filter(a => typeof a === 'string') : []);
 // a person by their name or one they are also called
-const called = (p, name) => { const n = String(name || '').toLowerCase(); return p.name.toLowerCase() === n || akaOf(p).some(a => a.toLowerCase() === n); };
+export const called = (p, name) => { const n = String(name || '').toLowerCase(); return p.name.toLowerCase() === n || akaOf(p).some(a => a.toLowerCase() === n); };
 
 /** The messages for one reply: its lines numbered, the people heard so far, the card's own character, and a scenario card's setting. */
 export function storyMessages({ lines, people = [], setting = '', userName = '', charName = '', lore = [], fence, tone = true, instructions = '' }) {

@@ -1066,9 +1066,10 @@ export function deleteCharacter(...args) {
 /**
  * Open the single-character delete confirmation dialog (gallery info + chat-cascade notice).
  * @param {Object} char
+ * @param {{moveTo?: Object[]}} [opts] moveTo: other copies of it, any of which can take its gallery first
  */
-export function showDeleteConfirmation(char) {
-    return window.showDeleteConfirmation?.(char);
+export function showDeleteConfirmation(char, opts) {
+    return window.showDeleteConfirmation?.(char, opts);
 }
 
 /**
@@ -1540,10 +1541,12 @@ function removeProviderSettingsSection(...args) {
 function registerOverlay(cfg) { return window.registerOverlay?.(cfg); }
 /** Take an overlay out of the stack, for one that leaves before the page does. */
 function unregisterOverlay(id) { return window.unregisterOverlay?.(id); }
+/** Add an extension's gallery extractor, asked before the app's own; answers its removal. */
+function registerGalleryExtractor(extractor) { return window.registerGalleryExtractor?.(extractor); }
 
 /** The shell plumbing the extension host runs on, kept off the facade an extension is handed (it uses ctx doors). */
-export const hostBridge = Object.freeze({ renderExtensionAppActions, injectProviderSettingsSection, removeProviderSettingsSection, registerOverlay, unregisterOverlay });
-/** Whether a registered overlay is open, the ids in except aside. */
+export const hostBridge = Object.freeze({ renderExtensionAppActions, injectProviderSettingsSection, removeProviderSettingsSection, registerOverlay, unregisterOverlay, registerGalleryExtractor });
+/** Whether a registered overlay is open, the ids in except aside, or those a function given there answers for (asked each open one's element). */
 export function hasOpenOverlay(...args) { return window.hasOpenOverlay?.(...args) ?? false; }
 
 /**

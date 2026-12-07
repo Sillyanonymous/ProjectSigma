@@ -4,18 +4,24 @@ const SETTING = 'keybindings';
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 const MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift'];
 
-/** Where a shortcut works: an action's keys clash only with those of its own place and Everywhere. */
+/** Where a shortcut works. A place `within` another is in front along with it; a `field` place is a box being typed in. */
 export const SCOPES = Object.freeze([
     { id: 'global', label: 'Everywhere' },
     { id: 'library', label: 'Library' },
     { id: 'conversation', label: 'Conversation' },
-    { id: 'chatGallery', label: 'Chat Gallery' },
+    // screen: the place Settings > Keyboard lists this one under
+    { id: 'messageEdit', label: 'Editing a message', within: 'conversation', field: true, screen: 'conversation' },
+    { id: 'composerEmpty', label: 'Cursor in the empty message box', within: 'conversation', field: true, screen: 'conversation' },
+    { id: 'chatGallery', label: 'Chat Gallery', screen: 'conversation' },
     { id: 'viewer', label: 'Image viewer' },
 ]);
 // the places an extension's key may name; it runs there while that place is in front
 export const EXTENSION_SCOPES = Object.freeze(['global', 'library', 'conversation']);
 
-// aliases answer only while the action keeps its default: a rebinding replaces them too
+// the arrows that step a reply's swipes: the one job a bare arrow may be given
+const STEP_KEYS = Object.freeze(['ArrowLeft', 'ArrowRight']);
+
+// aliases answer only while the action keeps its default: a rebinding replaces them too; `bare` names the reserved keys an action may hold
 const CORE = [
     { id: 'palette.toggle', scope: 'global', label: 'Search everything', key: 'Backquote' },
     { id: 'library.selectionMode', scope: 'library', label: 'Selection mode', key: 'Space' },
@@ -26,6 +32,11 @@ const CORE = [
     { id: 'conversation.impersonate', scope: 'conversation', label: 'Impersonate', key: 'I' },
     { id: 'conversation.editLast', scope: 'conversation', label: 'Edit the last message', key: 'E' },
     { id: 'conversation.stop', scope: 'conversation', label: 'Stop generating', key: 'Shift+Escape' },
+    { id: 'conversation.previousSwipe', scope: 'conversation', label: 'Previous swipe', key: 'ArrowLeft', bare: STEP_KEYS },
+    { id: 'conversation.nextSwipe', scope: 'conversation', label: 'Next swipe', key: 'ArrowRight', bare: STEP_KEYS },
+    { id: 'messageEdit.save', scope: 'messageEdit', label: 'Save the edit', key: 'Mod+Enter' },
+    { id: 'composerEmpty.previousSwipe', scope: 'composerEmpty', label: 'Previous swipe', key: '', bare: STEP_KEYS },
+    { id: 'composerEmpty.nextSwipe', scope: 'composerEmpty', label: 'Next swipe', key: '', bare: STEP_KEYS },
     { id: 'chatGallery.grid', scope: 'chatGallery', label: 'Grid or single image', key: 'G' },
     { id: 'chatGallery.search', scope: 'chatGallery', label: 'Search the grid', key: '/' },
     { id: 'chatGallery.viewer', scope: 'chatGallery', label: 'Full screen', key: 'F' },
@@ -43,9 +54,13 @@ const actions = new Map(CORE.map(a => [a.id, Object.freeze({ ...a, aliases: a.al
 const listeners = new Set();
 
 // what the keymap reads of the app, handed over by the module loader; a node test or the extension kit hands its own
-let app = { getSetting: () => undefined, setSetting: () => {}, view: () => null, overlayOpen: () => false };
+let app = {
+    getSetting: () => undefined, setSetting: () => {}, view: () => null, overlayOpen: () => false,
+    // a conversation presents under this class, until the chats module hands over its own test
+    chatInFront: () => document.documentElement.classList.contains('cl-chat-open'),
+};
 
-/** Hand the keymap the app's settings, its view and whether a layer is open over it. */
+/** Hand the keymap the app's settings, its view, whether a layer is open over it and whether a chat is in front. */
 export function configure(next) {
     app = { ...app, ...next };
 }
@@ -147,14 +162,20 @@ export function capsOf(combo) {
     return parts.map(p => (MAC ? MAC_LABELS[p] : null) || (p === 'Mod' ? 'Ctrl' : Object.hasOwn(PLACES, p) ? placeLabel : LABELS[p] || p));
 }
 
-// keys with jobs of their own everywhere (closing, sending, focus, the arrows' walks): never a shortcut's bare key
-const RESERVED = new Set(['Escape', 'Enter', 'Tab', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
-/** Whether a key keeps its own job and can be no shortcut's: Esc, Enter, Tab, Backspace and the arrows, pressed alone. */
-export const isReserved = (combo) => RESERVED.has(normalize(combo) ?? '');
-
 // a key that may fire in a field: one held with Mod, Ctrl or Alt, Escape, or a function key
 const fieldSafe = (combo) => /^(?:Mod|Ctrl|Alt)\+/.test(combo) || /(?:^|\+)(?:Escape|F\d{1,2})$/.test(combo);
 const inField = (e) => !!e.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+const PLACE = Object.freeze(Object.fromEntries(SCOPES.map(s => [s.id, s])));
+const fieldPlace = (action) => !!PLACE[action?.scope]?.field;
+
+// keys with jobs of their own everywhere (closing, sending, focus, the arrows' walks): no shortcut's bare key but an action's own
+const RESERVED = new Set(['Escape', 'Enter', 'Tab', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+// in a place that is a field, every key that types has a job as well
+const refuses = (action, key) => (RESERVED.has(key) || (fieldPlace(action) && !fieldSafe(key))) && !action?.bare?.includes(key);
+/** Whether a key cannot be this action's: a reserved key, or in a field place one that types, its own bare keys aside. */
+export const isReserved = (combo, id) => refuses(actions.get(id), normalize(combo) ?? '');
+// the one single key that passes the typing gate: an action's own bare key, in a place that is a field
+const ownKeyInField = (id, combo) => fieldPlace(actions.get(id)) && !!actions.get(id).bare?.includes(combo);
 
 // ========================================
 // BINDINGS
@@ -176,7 +197,7 @@ export function bindingOf(id) {
 
 const isDefault = (id) => bindingOf(id) === normalize(actions.get(id)?.key);
 
-/** Whether an event presses an action's key, a single key never while the reader types in a field. */
+/** Whether an event presses an action's key; in a field a single key never does, but an action's own in its field place. */
 export function is(e, id) {
     const binding = bindingOf(id);
     if (!binding || e.isComposing) return false;
@@ -186,10 +207,12 @@ export function is(e, id) {
     const combo = comboOf(e);
     if (!combo) return false;
     const hit = combo === binding || (isDefault(id) && actions.get(id).aliases.some(a => normalize(a) === combo));
-    return hit && (fieldSafe(combo) || !inField(e));
+    return hit && (fieldSafe(combo) || ownKeyInField(id, combo) || !inField(e));
 }
 
-const overlaps = (a, b) => a === b || a === 'global' || b === 'global';
+// a place inside another shares only the keys that fire in a field: the outer place's single keys never reach it
+const nested = (a, b) => PLACE[a]?.within === b || PLACE[b]?.within === a;
+const overlaps = (a, b, key) => a === b || a === 'global' || b === 'global' || (nested(a, b) && fieldSafe(key));
 // a key bound by its place is the same key as the character that place prints on this layout
 const spelledAt = (combo) => combo && normalize(combo.split('+').map(p => (Object.hasOwn(PLACES, p) ? placeLabel : p)).join('+'));
 const sameKey = (a, b) => !!a && !!b && (a === b || spelledAt(a) === spelledAt(b));
@@ -199,15 +222,21 @@ export function clashesOf(id, combo) {
     const action = actions.get(id);
     const key = normalize(combo);
     if (!action || !key) return [];
-    return [...actions.values()].filter(a => a.id !== id && overlaps(a.scope, action.scope) && sameKey(bindingOf(a.id), key)).map(a => a.id);
+    return [...actions.values()].filter(a => a.id !== id && overlaps(a.scope, action.scope, key) && sameKey(bindingOf(a.id), key)).map(a => a.id);
+}
+
+/** The key a swap hands every action this one would clash with: this action's own, or null when one of them may not hold it. */
+export function swapLeaves(id, combo) {
+    const mine = bindingOf(id);
+    return mine && clashesOf(id, combo).every(other => !refuses(actions.get(other), mine)) ? mine : null;
 }
 
 function writeOverrides(next) {
     const clean = {};
     for (const [id, v] of Object.entries(next)) {
         const action = actions.get(id);
-        // a stored key equal to the default is no override; an unknown id stays, for an extension switched off
-        if (action && v !== '' && normalize(v) === normalize(action.key)) continue;
+        // a stored key equal to the default is no override, no key included; an unknown id stays, for an extension switched off
+        if (action && (v === '' ? !normalize(action.key) : normalize(v) === normalize(action.key))) continue;
         if (v === '' || normalize(v)) clean[id] = v === '' ? '' : normalize(v);
     }
     app.setSetting(SETTING, clean);
@@ -223,7 +252,7 @@ export function setBinding(id, combo) {
     else {
         const key = normalize(combo);
         if (!key) throw new Error(`keymap: "${combo}" is not a key`);
-        if (RESERVED.has(key)) throw new Error(`keymap: ${key} keeps its own job`);
+        if (refuses(actions.get(id), key)) throw new Error(`keymap: ${key} keeps its own job`);
         next[id] = key;
     }
     writeOverrides(next);
@@ -234,10 +263,10 @@ export function setBinding(id, combo) {
 export function takeKey(id, combo) {
     const key = normalize(combo);
     if (!actions.has(id) || !key) throw new Error(`keymap: no action ${id}, or "${combo}" is no key`);
-    if (RESERVED.has(key)) throw new Error(`keymap: ${key} keeps its own job`);
-    const mine = bindingOf(id);
+    if (refuses(actions.get(id), key)) throw new Error(`keymap: ${key} keeps its own job`);
+    const left = swapLeaves(id, key);
     const next = { ...overrides(), [id]: key };
-    for (const other of clashesOf(id, key)) next[other] = mine ?? '';
+    for (const other of clashesOf(id, key)) next[other] = left ?? '';
     writeOverrides(next);
 }
 
@@ -276,7 +305,7 @@ export function defineKey({ id, label, key, scope = 'global', run, owner, ownerN
     if (key && !combo) throw new Error(`keys.register: "${key}" is not a key`);
     if (combo && RESERVED.has(combo)) throw new Error(`keys.register: ${combo} keeps its own job`);
     if (combo) {
-        const clash = [...actions.values()].find(a => overlaps(a.scope, scope) && (sameKey(normalize(a.key), combo) || sameKey(bindingOf(a.id), combo)));
+        const clash = [...actions.values()].find(a => overlaps(a.scope, scope, combo) && (sameKey(normalize(a.key), combo) || sameKey(bindingOf(a.id), combo)));
         if (clash) throw new Error(`keys.register: ${capsOf(combo).join('+')} is ${clash.owner ? `${clash.ownerName || clash.owner}'s` : 'the app\'s'} "${clash.label}" (${clash.id})`);
     }
     const action = Object.freeze({ id, scope, label: String(label || id), key: combo || '', aliases: [], owner, ownerName, run });
@@ -293,14 +322,15 @@ export function defineKey({ id, label, key, scope = 'global', run, owner, ownerN
 const SCOPE_ACTIVE = {
     global: () => true,
     library: () => app.view() === 'characters' && !app.overlayOpen(),
-    // a conversation presents under this class; parked, it has none
-    conversation: () => document.documentElement.classList.contains('cl-chat-open'),
+    // parked, or under another screen's dialog, a conversation has no key
+    conversation: () => app.chatInFront(),
 };
 
 function dispatchExtensionKeys(e) {
     if (e.defaultPrevented || e.repeat) return;
     for (const a of actions.values()) {
-        if (!a.run || !SCOPE_ACTIVE[a.scope]?.() || !is(e, a.id)) continue;
+        // the key first: a place's answer may read the page
+        if (!a.run || !is(e, a.id) || !SCOPE_ACTIVE[a.scope]?.()) continue;
         e.preventDefault();
         a.run();
         return;
@@ -334,4 +364,4 @@ if (typeof document !== 'undefined') {
 export const scopeOf = (id) => actions.get(id)?.scope ?? null;
 export const SCOPE_LABEL = Object.freeze(Object.fromEntries(SCOPES.map(s => [s.id, s.label])));
 
-export default { configure, isReserved, SCOPES, EXTENSION_SCOPES, DEFAULTS, normalize, comboOf, positionComboOf, learnPlaceLabel, capsOf, bindingOf, is, clashesOf, setBinding, takeKey, resetAll, onChange, list, defineKey, install, keyboardSeen, scopeOf, SCOPE_LABEL };
+export default { configure, isReserved, SCOPES, EXTENSION_SCOPES, DEFAULTS, normalize, comboOf, positionComboOf, learnPlaceLabel, capsOf, bindingOf, is, clashesOf, swapLeaves, setBinding, takeKey, resetAll, onChange, list, defineKey, install, keyboardSeen, scopeOf, SCOPE_LABEL };

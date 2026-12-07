@@ -107,8 +107,6 @@
 .cpm-l1 { margin-left: var(--space-md); }
 .cpm-l2 { margin-left: var(--space-2xl); }
 
-.cpm-head:hover { background: var(--cl-ghost-mid); }
-
 .cpm-row.cpm-off .cpm-name,
 .cpm-row.cpm-off .cpm-glyph,
 .cpm-row.cpm-off .cpm-tok {
@@ -130,15 +128,40 @@
 
 .cpm-head {
     cursor: pointer;
-    background: var(--cl-ghost-soft);
-    border-color: var(--cl-ghost-mid);
     user-select: none;
 }
 
-.cpm-head.cpm-l1 {
-    background: transparent;
-    border-color: var(--cl-ghost-mid);
+/* Group colours: the reader's two, handed over as rgb triples; a group's heading and rows wear one, a sub-group's the other. */
+.cpm-head:not(.cpm-l1),
+.cpm-row.cpm-l1:not(.is-active) { --cpm-tone: var(--cpm-group-rgb); }
+
+.cpm-head.cpm-l1,
+.cpm-row.cpm-l2:not(.is-active) { --cpm-tone: var(--cpm-sub-rgb); }
+
+.cpm-head {
+    background: rgba(var(--cpm-tone), 0.16);
+    border-color: rgba(var(--cpm-tone), 0.3);
+    box-shadow: inset 3px 0 0 rgba(var(--cpm-tone), 0.75);
 }
+
+.cpm-head:hover { background: rgba(var(--cpm-tone), 0.24); }
+
+.cpm-head .cpm-caret { color: rgba(var(--cpm-tone), 0.95); }
+
+.cpm-head .cpm-badge {
+    color: rgba(var(--cpm-tone), 0.95);
+    background: rgba(var(--cpm-tone), 0.15);
+}
+
+.cpm-row.cpm-l1:not(.is-active),
+.cpm-row.cpm-l2:not(.is-active) {
+    background: rgba(var(--cpm-tone), 0.06);
+    border-color: rgba(var(--cpm-tone), 0.2);
+    box-shadow: inset 2px 0 0 rgba(var(--cpm-tone), 0.5);
+}
+
+.cpm-row.cpm-l1:not(.is-active):hover,
+.cpm-row.cpm-l2:not(.is-active):hover { background: rgba(var(--cpm-tone), 0.11); }
 
 .cpm-dragging { opacity: 0.45; }
 

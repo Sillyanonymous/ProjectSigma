@@ -502,7 +502,7 @@ function repairTrailingCommas(s) {
 
 // ---------------------------------------------------------------- what a state was read against
 
-/** Every text a message holds (its alternates, else mes): a state read against none of them is gone. */
+/** Every text a message holds (its swipes, else mes): a state read against none of them is gone. */
 export function heldTexts(msg) {
     if (!isObj(msg)) return [];
     const swipes = Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes : [msg.mes];

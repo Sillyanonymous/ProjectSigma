@@ -17,6 +17,9 @@ This page is the tour and the common questions; [the user guide](https://sillyan
 guide is one page that opens in any browser: online at that link, in the app under **More Options** > **User Guide**, or
 `docs/guide.html` in the install folder.
 
+Bug reports, questions and requests: the issue tracker, for now, is the reports-and-requests forum on
+[the project's Discord](https://discord.gg/YpWrpqT4DF).
+
 ## What it does
 
 - <img src="docs/assets/icons/users.svg" width="16" height="16" alt=""> [A library that scales](https://sillyanonymous.github.io/ProjectSigma/guide.html#library). A fast grid with eleven sort orders, favorites, playlists with icons
@@ -30,7 +33,7 @@ guide is one page that opens in any browser: online at that link, in the app und
 - <img src="docs/assets/icons/id-card.svg" width="16" height="16" alt=""> [Every card detail, editable](https://sillyanonymous.github.io/ProjectSigma/guide.html#characters). Read and edit every field of a card, its embedded and
   linked lorebooks, and its picture. Each edit can be snapshotted first, so version history shows a field-by-field diff
   and restores any earlier state.
-- <img src="docs/assets/icons/comments.svg" width="16" height="16" alt=""> [Chats that run here](https://sillyanonymous.github.io/ProjectSigma/guide.html#chats). A full conversation screen: streaming replies, alternates you swipe
+- <img src="docs/assets/icons/comments.svg" width="16" height="16" alt=""> [Chats that run here](https://sillyanonymous.github.io/ProjectSigma/guide.html#chats). A full conversation screen: streaming replies, swipes you page
   through, continue, regenerate, "write my next message", branching a chat from any message, hidden messages, thinking
   shown in a fold, and export to JSONL. Attach pictures to a message when the model sees them, and keep a gallery for
   each chat beside its character's. Around the conversation sit a prompt manager (it imports SillyTavern chat-completion presets and builds
@@ -135,6 +138,8 @@ read, never changed.
 The easy way is the wizard: **Settings** > **Account** > **Bring your SillyTavern library**. Point it at the folder,
 press **Check** to read the plan, run it, and finalize when you are satisfied. Re-running is always safe until you
 finalize: every character heals in place and nothing duplicates.
+
+![The migration wizard once Check has read a SillyTavern folder: the folder it was pointed at, what it found there, and the options before the run](docs/assets/screenshots/migration.webp)
 
 From a terminal, the same tool:
 

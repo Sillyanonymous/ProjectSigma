@@ -204,7 +204,7 @@
 
 .cas-msg.is-assistant:first-child { border-top: none; padding-top: var(--space-2xs); }
 
-/* A swipe-read data turn: one quiet chip, not a wall of drafts the chat already shows. */
+/* A swipe-read data turn: one quiet chip, not a wall of swipes the chat already shows. */
 .cas-msg.is-data { padding: var(--space-2xs) 0; }
 
 .cas-data-chip {

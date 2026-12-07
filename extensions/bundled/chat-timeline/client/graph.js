@@ -72,7 +72,7 @@ export function createTrie() {
             node.ends.push(chat.id);
         },
         finish() {
-            // an alternate a sibling continued is a real branch, and one two siblings carry is shown once
+            // a swipe a sibling continued is a real branch, and one two siblings carry is shown once
             const stack = [root];
             while (stack.length) {
                 const node = stack.pop();
@@ -107,7 +107,7 @@ export function buildTrie(chats) {
 }
 
 /**
- * Fold the trie into runs ending where it branches, a chat ends or roads split; unused alternates are a run's ghost.
+ * Fold the trie into runs ending where it branches, a chat ends or roads split; unused swipes are a run's ghost.
  */
 export function buildSegments(root, { collapse = true, roads = true } = {}) {
     let nextId = 0;

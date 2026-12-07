@@ -1594,7 +1594,7 @@ html.cl-overlay-scrollbars:not(.cl-mobile) .chat-conv-messages {
 
 .chat-conv-swipe-btn:hover { opacity: 1; color: var(--accent); background: var(--cl-veil-1); }
 
-/* the combiner sits right of the pager behind a hairline: paging browses, combining makes a new alternate */
+/* the combiner sits right of the pager behind a hairline: paging browses, combining makes a new swipe */
 .chat-conv-swipe-combine {
     margin-left: var(--space-2xs);
     padding-left: var(--space-2xs);
@@ -2427,6 +2427,23 @@ html.cl-no-ambient .chat-conv-msg.streaming.is-live-format:has(> .chat-conv-swip
     background: var(--accent);
 }
 .chat-conv-options-menu .dropdown-item.danger:hover { color: var(--cl-error); }
+
+/* A list opened from a chat surface wears the menus' glass, so a window never shows two kinds of list. */
+.dropdown-menu[data-surface="chat"] {
+    background: var(--cl-menu-bg);
+    backdrop-filter: blur(var(--cl-blur-panel));
+    border: 1px solid var(--cl-menu-border);
+    border-radius: var(--cl-menu-radius);
+    box-shadow: var(--cl-shadow-menu);
+}
+
+:where(.dropdown-menu[data-surface="chat"]) .dropdown-item { font-size: var(--font-sm); }
+
+:where(.dropdown-menu[data-surface="chat"]) .dropdown-item:hover,
+:where(.dropdown-menu[data-surface="chat"]) .custom-select-item.is-active {
+    background: rgba(var(--accent-rgb), 0.2);
+    color: var(--text-primary);
+}
 
 /* the Windows grid: a phone's only door to the panels; tiles keep eight to two lines, verbs in thumb reach */
 .chat-conv-win-grid {
@@ -4251,6 +4268,31 @@ html.cl-mobile .chats-view .chats-loading { padding: 40px; font-size: var(--font
     flex: 0 1 55%;
     min-width: 0;
 }
+
+/* A colour field: the swatch that opens the picker, and its way back to the default */
+.cl-cwin-color {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    flex-shrink: 0;
+}
+
+.cl-cwin-color-input {
+    width: calc(var(--cl-cwin-btn) * 1.6);
+    height: var(--cl-cwin-btn);
+    padding: 0;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    cursor: pointer;
+}
+
+.cl-cwin-color-input::-webkit-color-swatch-wrapper { padding: var(--space-2xs); }
+.cl-cwin-color-input::-webkit-color-swatch { border: none; border-radius: var(--radius-sm); }
+.cl-cwin-color-input::-moz-color-swatch { border: none; border-radius: var(--radius-sm); }
+.cl-cwin-color-input:hover { border-color: var(--accent); }
+
+html.cl-mobile .cl-cwin-color-input { min-height: var(--touch-target-min); }
 
 .cl-cwin-range {
     flex: 1;

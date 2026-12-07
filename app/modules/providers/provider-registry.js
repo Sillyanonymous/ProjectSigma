@@ -251,6 +251,17 @@ export function getViewProviders(kind = 'characters') {
 }
 
 /**
+ * Every registered site as an extension reads it: Online's order first, then the sites Online does not list.
+ * @returns {Array<{ id: string, name: string, extNamespace: string, builtIn: boolean, listed: boolean }>}
+ */
+export function listProviderSites() {
+    const shown = getViewProviders();
+    const rest = getAllProviders().filter(p => !shown.includes(p));
+    const site = (p, listed) => ({ id: p.id, name: p.name, extNamespace: p.extNamespace, builtIn: !_extensionProviders.has(p.id), listed });
+    return [...shown.map(p => site(p, true)), ...rest.map(p => site(p, false))];
+}
+
+/**
  * Get the currently active provider (the one visible in the Online tab).
  * @returns {import('./provider-interface.js').ProviderBase|null}
  */
@@ -558,6 +569,7 @@ export default {
     getProvider,
     getAllProviders,
     getViewProviders,
+    listProviderSites,
     getActiveProvider,
     getActiveProviderId,
     getActiveKind,

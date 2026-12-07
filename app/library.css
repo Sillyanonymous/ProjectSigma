@@ -313,10 +313,6 @@ html.cl-ios { --mobile-input-size: 16px; }
 }
 
 .custom-select-item {
-    padding: var(--space-xs-sm) var(--space-sm);
-    gap: var(--space-sm);
-    font-size: var(--font-sm);
-    border-radius: var(--radius-sm);
     white-space: nowrap;
 }
 
@@ -375,6 +371,58 @@ html.cl-ios { --mobile-input-size: 16px; }
 }
 .dropdown-menu.custom-select-menu:focus {
     outline: none;
+}
+
+/* A long list's own search: the field stays put and the rows scroll in a box under it */
+.dropdown-menu.custom-select-menu.has-search {
+    overflow: hidden;
+}
+
+/* weighted over the menu's own rule for a label, which the bar is */
+.dropdown-menu .custom-select-search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    flex-shrink: 0;
+    padding: var(--space-xs-sm) var(--space-sm);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: var(--cl-shade-30);
+    color: var(--text-secondary);
+    font-size: var(--font-xs);
+    cursor: text;
+}
+
+.dropdown-menu .custom-select-search:focus-within {
+    border-color: var(--accent);
+}
+
+.custom-select-search-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--font-sm);
+}
+
+.custom-select-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.custom-select-list > * { flex-shrink: 0; }
+
+.custom-select-empty {
+    padding: var(--space-xs-sm) var(--space-sm);
+    color: var(--text-secondary);
+    font-size: var(--font-sm);
 }
 
 .custom-select-item.disabled {
@@ -6418,16 +6466,17 @@ html.cl-mobile .char-portrait-container.editing-unlocked .portrait-edit-overlay 
     color: var(--text-secondary);
 }
 
-.dup-tag-pill.dup-tag-removed {
-    background: rgba(var(--cl-error-bright-rgb), 0.25);
-    border-color: rgba(var(--cl-error-bright-rgb), 0.5);
-    color: #ff9a8d;
-}
-
-.dup-tag-pill.dup-tag-added {
+/* A tag one copy alone has wears that copy's colour: the kept copy's green, the duplicate's red. */
+.dup-tag-pill.dup-tag-only-keep {
     background: rgba(var(--cl-success-bright-rgb), 0.25);
     border-color: rgba(var(--cl-success-bright-rgb), 0.5);
     color: #5dfc8d;
+}
+
+.dup-tag-pill.dup-tag-only-dup {
+    background: rgba(var(--cl-error-bright-rgb), 0.25);
+    border-color: rgba(var(--cl-error-bright-rgb), 0.5);
+    color: #ff9a8d;
 }
 
 .dup-diff-summary {
@@ -6576,118 +6625,6 @@ html.cl-mobile .char-portrait-container.editing-unlocked .portrait-edit-overlay 
     opacity: 0.8;
 }
 
-/* Delete Duplicate Modal */
-.dup-delete-modal-content {
-    max-width: calc(500px * var(--modal-scale, 1));
-}
-
-.dup-delete-header {
-    background: linear-gradient(135deg, rgba(var(--cl-error-bright-rgb), 0.15) 0%, rgba(var(--cl-error-bright-darker-rgb), 0.15) 100%);
-}
-
-.dup-delete-header h3 {
-    color: var(--cl-error-bright);
-}
-
-.dup-delete-char-info {
-    display: flex;
-    align-items: center;
-    gap: var(--space-md);
-    padding: var(--space-lg);
-    background: var(--cl-shade-20);
-    border-radius: var(--radius-2xl);
-    margin-bottom: var(--space-xl);
-}
-
-.dup-delete-avatar {
-    width: 80px;
-    height: 80px;
-    border-radius: var(--radius-2xl);
-    object-fit: cover;
-    border: 3px solid rgba(var(--cl-error-bright-rgb), 0.5);
-    flex-shrink: 0;
-}
-
-.dup-delete-char-details h4 {
-    margin: 0 0 var(--space-xs) 0;
-    font-size: var(--font-lg);
-    color: var(--text-primary);
-}
-
-.dup-delete-char-details p {
-    margin: 0;
-    font-size: var(--font-md-lg);
-    color: var(--text-secondary);
-}
-
-.dup-delete-transfer-section {
-    background: rgba(241, 196, 15, 0.1);
-    border: 1px solid rgba(241, 196, 15, 0.3);
-    border-radius: var(--radius-xl);
-    padding: var(--space-lg);
-    margin-bottom: var(--space-xl);
-}
-
-.dup-delete-transfer-section.warning-only {
-    background: rgba(var(--cl-error-bright-rgb), 0.1);
-    border-color: rgba(var(--cl-error-bright-rgb), 0.3);
-}
-
-.dup-delete-transfer-section.warning-only .dup-delete-transfer-header {
-    color: var(--cl-error-bright);
-}
-
-.dup-delete-transfer-header {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-sm-md);
-    color: #f1c40f;
-    margin-bottom: var(--space-md-lg);
-    font-size: var(--font-base);
-}
-
-/* Shared folder warning */
-.dup-delete-shared-warning {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-sm-md);
-    padding: var(--space-md) var(--space-md-lg);
-    margin-bottom: var(--space-md-lg);
-    background: rgba(var(--cl-error-bright-rgb), 0.15);
-    border: 1px solid rgba(var(--cl-error-bright-rgb), 0.4);
-    border-radius: var(--radius-lg);
-    color: #f8d7da;
-    font-size: var(--font-md);
-    line-height: 1.4;
-}
-
-.dup-delete-shared-warning i {
-    color: var(--cl-error-bright);
-    font-size: var(--font-lg);
-    flex-shrink: 0;
-    margin-top: var(--space-2xs);
-}
-
-.dup-delete-shared-warning strong {
-    color: var(--cl-error-bright);
-}
-
-.dup-delete-confirm-text {
-    text-align: center;
-    color: var(--text-secondary);
-    font-size: var(--font-md-lg);
-    margin: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-sm);
-}
-
-.dup-delete-confirm-text i {
-    color: var(--cl-error-bright);
-}
-
 /* Pre-Import Duplicate Modal */
 .cl-modal-content.pre-import-duplicate-content {
     max-width: calc(850px * var(--modal-scale, 1));
@@ -6736,6 +6673,20 @@ html.cl-mobile .char-portrait-container.editing-unlocked .portrait-edit-overlay 
 .pre-import-matches {
     max-height: 400px;
     overflow-y: auto;
+}
+
+/* a resized dialog gives its spare height to the matches */
+html:not(.cl-mobile) .pre-import-duplicate-content.fw-sized .cl-modal-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) .pre-import-duplicate-content.fw-sized .pre-import-info { flex-shrink: 0; }
+html:not(.cl-mobile) .pre-import-duplicate-content.fw-sized .pre-import-matches {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
 }
 
 /* DataCat -> JanitorAI re-link modal */
@@ -7061,6 +7012,107 @@ html.cl-mobile .char-portrait-container.editing-unlocked .portrait-edit-overlay 
 
 .del-confirm-warning.is-note > i { color: var(--cl-warning-bright); }
 
+/* The gallery's choice when another copy can take it: the consequence tier again, stacked over the copies */
+.del-confirm-move {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm-md);
+    text-align: left;
+    background: rgba(var(--cl-warning-bright-rgb), 0.08);
+    border: 1px solid rgba(var(--cl-warning-bright-rgb), 0.3);
+    border-radius: var(--radius-lg);
+    padding: var(--space-sm-md) var(--space-md);
+    margin-bottom: var(--space-lg);
+}
+
+.del-confirm-move-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm-md);
+    color: var(--text-primary);
+    font-size: var(--font-md-lg);
+}
+
+.del-confirm-move-head > i {
+    color: var(--cl-warning-bright);
+    font-size: var(--font-lg);
+}
+
+.del-confirm-move .cl-seg-btn { flex: 1; }
+
+.del-confirm-move-note {
+    color: var(--text-secondary);
+    font-size: var(--font-sm);
+}
+
+/* A copy the gallery can move to, on one row: picture, name and creator, then its added date and file count */
+.char-dup-card.del-confirm-target {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-xs) var(--space-md);
+    min-width: 0;
+    padding: var(--space-sm-md);
+}
+
+.del-confirm-target .char-dup-card-avatar {
+    width: var(--avatar-md);
+    height: var(--avatar-md);
+}
+
+.char-dup-card.del-confirm-target,
+.del-confirm-target .char-dup-card-meta { margin-bottom: 0; }
+
+/* The dialog with copies to choose from: a column in which nothing is squeezed */
+.del-confirm-content.has-copies .confirm-modal-body,
+.has-copies .del-confirm-gallery,
+.del-confirm-targets {
+    display: flex;
+    flex-direction: column;
+}
+
+.has-copies .confirm-modal-body > *,
+.del-confirm-move > *,
+.del-confirm-targets > * { flex-shrink: 0; }
+
+.del-confirm-targets {
+    gap: var(--space-sm);
+    overflow-y: auto;
+}
+
+/* Several copies: their list alone gives way, so a short window scrolls it and the warnings stay whole */
+.has-copies .confirm-modal-body > .del-confirm-gallery.is-many,
+.del-confirm-gallery.is-many > .del-confirm-move,
+.del-confirm-gallery.is-many .del-confirm-targets {
+    flex-shrink: 1;
+    min-height: 0;
+}
+
+.del-confirm-gallery.is-many .del-confirm-targets { min-height: calc(var(--avatar-md) * 2.4); }
+
+.has-copies .del-confirm-hero {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--space-md);
+    align-items: center;
+    text-align: left;
+}
+
+.has-copies .del-confirm-avatar {
+    grid-row: span 2;
+    width: var(--avatar-xl);
+    height: var(--avatar-xl);
+    margin-bottom: 0;
+    border-width: 2px;
+    border-radius: var(--radius-lg);
+}
+
+.has-copies .del-confirm-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .changes-diff {
     display: flex;
     flex-direction: column;
@@ -7365,12 +7417,14 @@ html.cl-mobile .char-portrait-container.editing-unlocked .portrait-edit-overlay 
     font-weight: 700;
     letter-spacing: -0.01em;
     line-height: 1.3;
+    overflow-wrap: anywhere;
 }
 
 .cl-confirm-overlay .cl-confirm-text .cl-confirm-message,
 .cl-confirm-overlay .cl-confirm-text .cl-confirm-message p {
     margin: 0;
     line-height: 1.5;
+    overflow-wrap: anywhere;
     color: var(--text-secondary);
     font-size: var(--font-md);
 }
@@ -7762,6 +7816,12 @@ html.cl-mobile .cl-confirm-notes { max-height: 260px; }
     max-width: 95vw;
     height: min(calc(700px * var(--modal-scale, 1)), 97vh);
     max-height: min(calc(90vh * var(--modal-scale, 1)), 97vh);
+}
+
+/* between the header and the layout, inset like the header */
+.settings-unread-band {
+    margin: var(--space-md) var(--space-xl) 0;
+    flex-shrink: 0;
 }
 
 .settings-layout {
@@ -8281,7 +8341,7 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
     white-space: nowrap;
 }
 
-/* it takes the row's free width and wraps its controls, never narrower than its widest: with no room it moves to its own line */
+/* the shared base: each platform's rule below lays the controls out over it; the desktop keeps only its centring and row gap */
 .provider-order-item .provider-order-defaults {
     display: flex;
     align-items: center;
@@ -8344,8 +8404,131 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
     transition: opacity var(--dur-base) ease;
 }
 
-.provider-order-item:first-child .provider-order-badge {
+/* the first site that is switched on wears the badge */
+.provider-order-item:nth-child(1 of .provider-order-item:not(.provider-disabled)) .provider-order-badge {
     opacity: 1;
+}
+
+/* its star shows on a desktop beside a status badge alone */
+.provider-order-badge > i {
+    display: none;
+}
+
+/* On a desktop the list is a table: one row of column heads, so no row repeats its controls' labels. */
+:is(.provider-order-head, .provider-order-list) {
+    --provider-order-view: 82px;
+    --provider-order-rest: 120px 44px 52px;
+}
+
+.provider-order-head {
+    display: flex;
+    align-items: flex-end;
+    padding: 0 calc(var(--space-md) + 1px) var(--space-xs);
+    font-size: var(--font-3xs);
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.provider-order-cols {
+    display: grid;
+    grid-template-columns: var(--provider-order-view) var(--provider-order-rest);
+    column-gap: var(--space-xs-sm);
+    align-items: end;
+    margin-left: auto;
+    text-align: center;
+}
+
+.provider-order-cols span:nth-child(-n+2) {
+    text-align: left;
+    padding-left: var(--space-sm);
+}
+
+/* only that row's badge shows, so the others give its room to the name */
+html:not(.cl-mobile) .provider-order-item:not(:nth-child(1 of .provider-order-item:not(.provider-disabled))) .provider-order-badge {
+    display: none;
+}
+
+/* beside a status badge the word becomes a star, so the row keeps its one line */
+html:not(.cl-mobile) .provider-order-item:has(.provider-beta-badge) .provider-order-badge {
+    padding-inline: var(--space-xs);
+}
+
+html:not(.cl-mobile) .provider-order-item:has(.provider-beta-badge) .provider-order-badge > i {
+    display: inline-block;
+}
+
+/* the word stays for a screen reader */
+html:not(.cl-mobile) .provider-order-item:has(.provider-beta-badge) .provider-order-badge > span {
+    font-size: 0;
+}
+
+/* a name takes the room its line leaves and is cut there, so it never sends a part of its row to another line */
+html:not(.cl-mobile) .provider-order-item .provider-order-name {
+    flex: 1 1 0%;
+    max-width: max-content;
+}
+
+/* the rows are laid out by the list's own width, whatever the window's */
+html:not(.cl-mobile) .provider-order-list {
+    container-type: inline-size;
+}
+
+/* each control has its column by name; in a narrow list every row has them on a second line, under their heads */
+html:not(.cl-mobile) .provider-order-item .provider-order-defaults {
+    display: grid;
+    grid-template-columns: var(--provider-order-view) var(--provider-order-rest);
+    grid-template-areas: "view sort owned possible";
+    column-gap: var(--space-xs-sm);
+    justify-content: end;
+    flex: 0 0 100%;
+    min-width: 0;
+    margin-left: auto;
+}
+
+/* a list wide enough for every site as shipped keeps each row on one line */
+@container (min-width: 584px) {
+    html:not(.cl-mobile) .provider-order-item {
+        flex-wrap: nowrap;
+    }
+
+    html:not(.cl-mobile) .provider-order-item .provider-order-defaults {
+        flex-basis: auto;
+    }
+}
+
+/* a site with no view gives that column's room to its name */
+html:not(.cl-mobile) .provider-order-item .provider-order-defaults:not(:has(.provider-default-view)) {
+    grid-template-columns: var(--provider-order-rest);
+    grid-template-areas: "sort owned possible";
+}
+
+html:not(.cl-mobile) .provider-order-item .provider-default-view {
+    grid-area: view;
+    width: 100%;
+    max-width: none;
+}
+
+html:not(.cl-mobile) .provider-order-item .provider-default-sort {
+    grid-area: sort;
+    width: 100%;
+    max-width: none;
+}
+
+/* the column head names it, so the label's own words stay for a screen reader alone */
+html:not(.cl-mobile) .provider-order-item .provider-default-hide {
+    justify-content: center;
+    gap: 0;
+    font-size: 0;
+}
+
+html:not(.cl-mobile) .provider-order-item .provider-default-hide:nth-of-type(1) { grid-area: owned; }
+html:not(.cl-mobile) .provider-order-item .provider-default-hide:nth-of-type(2) { grid-area: possible; }
+
+html:not(.cl-mobile) .provider-order-item .provider-default-hide input {
+    width: 15px;
+    height: 15px;
 }
 
 /* @canonical provider-beta-badge */
@@ -8579,6 +8762,22 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
     display: flex;
     flex-direction: column;
     gap: var(--space-xs);
+}
+
+/* a place inside its screen's card, or an extension inside the Extensions card: a smaller heading over its own rows */
+.keymap-list + .keymap-sub,
+.keymap-sub + .keymap-sub {
+    margin-top: var(--space-lg);
+}
+
+.keymap-sub-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    margin-bottom: var(--space-sm);
+    color: var(--text-secondary);
+    font-size: var(--font-sm);
+    font-weight: 600;
 }
 
 .keymap-label {
@@ -10494,6 +10693,27 @@ html.cl-mobile .cl-cwin-fold-summary {
     font-family: var(--font-stack-mono);
 }
 
+/* Download Remote Media, resized: its spare height goes to the log */
+html:not(.cl-mobile) .localize-modal-content.fw-sized .cl-modal-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) .localize-modal-content.fw-sized .import-progress:not(.hidden) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+html:not(.cl-mobile) .localize-modal-content.fw-sized .cl-modal-body > p { flex-shrink: 0; }
+html:not(.cl-mobile) .localize-modal-content.fw-sized .import-progress > :not(.import-log) { flex-shrink: 0; }
+html:not(.cl-mobile) .localize-modal-content.fw-sized .import-log {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+}
+
 /* Import media progress */
 .import-media-progress {
     margin-top: var(--space-md);
@@ -10890,6 +11110,26 @@ html.cl-mobile .cl-cwin-fold-summary {
 .bulk-auto-link-list-container {
     max-height: 400px;
     overflow-y: auto;
+}
+
+/* the results of a resized dialog give its spare height to the list; the scan keeps the body as it is */
+html:not(.cl-mobile) .bulk-auto-link-modal-content.fw-sized .cl-modal-body:has(> .bulk-auto-link-results:not(.hidden)) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) .bulk-auto-link-modal-content.fw-sized .bulk-auto-link-results:not(.hidden) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+html:not(.cl-mobile) .bulk-auto-link-modal-content.fw-sized .bulk-auto-link-results > :not(.bulk-auto-link-list-container) { flex-shrink: 0; }
+html:not(.cl-mobile) .bulk-auto-link-modal-content.fw-sized .bulk-auto-link-list-container {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
 }
 
 .bulk-auto-link-actions {
@@ -11976,6 +12216,14 @@ html.cl-view-pending .gallery-content > :not(.loading-spinner) {
     --cl-modal-scrim-light: var(--cl-shade-60);
     --cl-modal-scrim:       var(--cl-shade-70);
     --cl-modal-scrim-heavy: var(--cl-shade-80);
+}
+
+/* THE MENU MATERIAL: set on the menus themselves, so each token resolves on its own menu, never once at the root. */
+:where(.cl-context-menu, .dropdown-menu[data-surface="chat"]) {
+    --cl-menu-bg: var(--cl-sheet-bg);
+    --cl-menu-border: rgba(var(--accent-rgb), 0.2);
+    --cl-menu-radius: var(--radius-2xl);
+    --cl-shadow-menu: var(--cl-shadow-xl), 0 0 40px var(--cl-shade-30), inset 0 1px 0 var(--cl-ghost-mid);
 }
 
 

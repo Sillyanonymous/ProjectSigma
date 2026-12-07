@@ -2110,6 +2110,9 @@ export class BrowseView {
      */
     browseCreatorFromManager(creator) {}
 
+    /** Whether the view shows one creator's characters when asked: it has its own browseCreatorFromManager. */
+    get browsesCreators() { return this.browseCreatorFromManager !== BrowseView.prototype.browseCreatorFromManager; }
+
     /**
      * Provider-specific sort options for the manager list.
      * @returns {Array<{value: string, label: string}>}

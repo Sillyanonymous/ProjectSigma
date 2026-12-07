@@ -52,7 +52,7 @@ export interface ClientExtension {
 /** What init is handed: api 2, the part promised not to break casually. */
 export interface ExtensionContext {
     /** The host's extension api, '<major>.<minor>': the minor counts the batches of doors added within the major. */
-    readonly apiVersion: '2.12';
+    readonly apiVersion: '2.13';
     /** Your row in the server's inventory: its reading of your manifest.json. */
     readonly manifest: ManifestRow;
     /** The facade the app's own modules use, every function it exports; not typed here. What you register through onViewEnter, onViewExit, onCharactersDeleted, storeWatch or onJob answers its removal and is undone when you are switched off; a notifications section from registerNotificationSection answers its node and is taken out then too, or sooner by removeNotificationSection(id); its id is yours alone, held under your extension's name, so it never replaces the app's section or another extension's. */
@@ -70,6 +70,7 @@ export interface ExtensionContext {
     readonly chats: ExtensionChats;
     readonly ui: ExtensionUi;
     readonly providers: ExtensionProviders;
+    readonly galleries: ExtensionGalleries;
     readonly browser: ExtensionBrowser;
 }
 
@@ -149,7 +150,7 @@ export interface ExtensionServer {
 }
 
 export interface ExtensionMessages {
-    /** The text a message shows: its active alternate when it has several (swipe_id held to the list), else mes; '' for anything else. Your server half's ctx.messages.shown answers alike. */
+    /** The text a message shows: its active swipe when it has several (swipe_id held to the list), else mes; '' for anything else. Your server half's ctx.messages.shown answers alike. */
     shown(msg: Readonly<Message> | null | undefined): string;
     /** FNV-1a over a text, as eight hex digits, the same as your server half's ctx.messages.digest. */
     digest(text: string): string;
@@ -236,6 +237,52 @@ export interface ExtensionUi {
 export interface ExtensionProviders {
     /** A character source: its ProviderBase instance and its provider row. Needs provider: true in manifest.json. */
     register(provider: ProviderLike, manifestRow?: ProviderRow): Promise<void>;
+    /** Every registered site, built-in or an extension's: Online's order first, then the sites Online does not list. */
+    list(): ProviderSite[];
+}
+
+/** A site of Online as ctx.providers.list answers it; extNamespace is the key its links are kept under on a card. */
+export interface ProviderSite {
+    readonly id: string;
+    readonly name: string;
+    readonly extNamespace: string;
+    readonly builtIn: boolean;
+    /** Whether Online shows the site now: false for one switched off in Settings > Online, or with no character listing. */
+    readonly listed: boolean;
+}
+
+export interface ExtensionGalleries {
+    /** A gallery host of your own, registered as <your id>.<id>: a link in a card's text that one of its patterns matches is handed to extract when the character's media is downloaded, and the pictures it answers join the character's gallery. Asked before the app's own hosts, so a pattern of yours can take one of them over; gone when you are switched off. Throws on a bad spec or a taken id; answers the full id. */
+    register(spec: GalleryHostSpec): string;
+}
+
+/** An external gallery host: the pages it opens and how it reads one. */
+export interface GalleryHostSpec {
+    /** Lowercase words joined by dots or dashes. */
+    id: string;
+    /** The host's name, as the import window lists the galleries a card links; your extension's name by default. */
+    name?: string;
+    /** The links it opens, tested against every link in a card's text; a g or y flag is dropped. */
+    patterns: RegExp | RegExp[];
+    /** How long one extract may take, in milliseconds, before its signal aborts and the page counts as failed; 15000 by default. */
+    timeout?: number;
+    /** The pictures one page holds. signal aborts past the page's time (the page counts as failed) and at the reader's cancel (the download stops); the app stops waiting for you then, so hand it to your requests. Anything you throw while it is live is logged as the page's failure, a timeout of your own included. */
+    extract(url: string, opts: { signal: AbortSignal; character: Character | null }): GalleryAnswer | Promise<GalleryAnswer>;
+}
+
+/** What extract answers: the pictures, or the reason the page could not be read. */
+export interface GalleryAnswer {
+    images?: GalleryImage[];
+    /** Said in the download log in place of the pictures. */
+    error?: string;
+}
+
+/** One picture of a page. */
+export interface GalleryImage {
+    /** Its direct http(s) address, which the server downloads (and skips when the character already holds it). */
+    url: string;
+    /** Fetch it yourself instead: for a host that needs a header the server does not send, or bytes to decrypt. What it answers is stored under url. signal is the reader's cancel, null when the download has none; the app stops waiting for you when it aborts. */
+    download?(signal: AbortSignal | null): Promise<Blob | Response | ArrayBuffer | ArrayBufferView>;
 }
 
 export interface ExtensionBrowser {
@@ -545,7 +592,7 @@ export interface ChatMessage {
     createdAt: number | null;
     role: 'user' | 'assistant' | 'system';
     name: string | null;
-    /** The text: the stored mes, the active alternate. */
+    /** The text: the stored mes, the active swipe. */
     content: string;
     /** The pictures it shows from its chat's gallery, in order. */
     attachments: Attachment[];
@@ -874,7 +921,7 @@ export interface ServerChatSlot {
 }
 
 export interface ServerMessages {
-    /** The text a stored message shows: its active alternate when it has several, else mes; the page's ctx.messages.shown answers alike. */
+    /** The text a stored message shows: its active swipe when it has several, else mes; the page's ctx.messages.shown answers alike. */
     shown(msg: Readonly<Message> | null | undefined): string;
     /** FNV-1a over a text, as eight hex digits, the same as the page's. */
     digest(text: string): string;
@@ -1470,6 +1517,10 @@ export interface Commands {
         args: { view: ViewName };
         answers: true;
     };
+    'online.open': {
+        args: { provider: string; creator?: { id: string; name?: string } };
+        answers: boolean;
+    };
     'lorebook.open': {
         args: { name?: string; uid?: number };
         answers: boolean;
@@ -1504,6 +1555,7 @@ export interface Events {
     'extensions.ready': Record<string, never>;
     'ui.formFactorChanged': { mobile: boolean };
     'notifications.changed': { level: 'warning' | 'activity' | 'none'; visible: boolean };
+    'providers.changed': { ids: readonly string[] };
 }
 
 /** The conversation's hooks: a filter's value, context and answer; an action's context. */

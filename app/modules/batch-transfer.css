@@ -145,6 +145,23 @@
     border-radius: var(--radius-md);
 }
 
+/* a resized dialog gives its spare height to the view's log; a view without one keeps scrolling */
+html:not(.cl-mobile) .btx-content.fw-sized .btx-body:has(> .btx-log) {
+    min-height: 0;
+    overflow: hidden;
+}
+html:not(.cl-mobile) .btx-content.fw-sized .btx-body > :not(.btx-log, .btx-review-list) { flex-shrink: 0; }
+html:not(.cl-mobile) .btx-content.fw-sized .btx-body > .btx-log {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+}
+/* the review's list takes it too, down to three rows: under that the body scrolls to the choices beneath the list */
+html:not(.cl-mobile) .btx-content.fw-sized .btx-body > .btx-review-list {
+    flex: 1 0 calc(var(--touch-target-min) * 3);
+    max-height: none;
+}
+
 .btx-review-row {
     display: flex;
     align-items: center;

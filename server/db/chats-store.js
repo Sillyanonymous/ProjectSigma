@@ -34,7 +34,7 @@ function messageStats(messages) {
     return { lastAt, lastMes: lastMes ? lastMes.slice(0, 300) : null };
 }
 
-// mes IS the message and the active alternate shows it, so a stored row keeps them equal; on import mes wins. returns a copy
+// mes IS the message and the active swipe shows it, so a stored row keeps them equal; on import mes wins. returns a copy
 export function alignActiveSwipe(msg) {
     if (!msg || typeof msg !== 'object' || !Array.isArray(msg.swipes) || msg.swipes.length === 0) return msg;
     const i = Math.min(Math.max(Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0, 0), msg.swipes.length - 1);
@@ -388,7 +388,7 @@ export function replaceChatMessages(db, id, messages) {
     return true;
 }
 
-// last_mes_at is the one derived column the store keeps (ST send_dates need the JS parser): raised on append, recomputed otherwise
+// last_mes_at is the store's one derived column (ST send_dates need the JS parser): raised where a stamp can only move it later, recomputed otherwise
 function syncLastMesAt(db, id) {
     const { lastAt } = messageStats(db.prepare('SELECT data FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(id).map(r => JSON.parse(r.data)));
     db.prepare('UPDATE chats SET last_mes_at = ?, updated_at = ? WHERE id = ?').run(lastAt, Date.now(), id);
@@ -441,24 +441,24 @@ export function refuseUnlessShown(row, messageId) {
     }
 }
 
-// a verb on one alternate names what the reader was shown, so a stale page never drops or buries one it never saw
-const ALTERNATES_CHANGED = 'that message\'s alternates changed since they were shown; nothing was written';
-// the alternates a message shows: a message with none shows its one text
+// a verb on one swipe names what the reader was shown, so a stale page never drops or buries one it never saw
+const SWIPES_CHANGED = 'that message\'s swipes changed since they were shown; nothing was written';
+// the swipes a message shows: a message with none shows its one text
 const shownCount = (msg) => (Array.isArray(msg.swipes) && msg.swipes.length ? msg.swipes.length : 1);
 
-// an edit or a generate names the active alternate it was shown, so a stale page never rewrites or grows one it never saw
-const ACTIVE_CHANGED = 'that message changed since it was shown (an alternate added, dropped, picked or rewritten elsewhere); nothing was written';
+// an edit or a generate names the active swipe it was shown, so a stale page never rewrites or grows one it never saw
+const ACTIVE_CHANGED = 'that message changed since it was shown (a swipe added, dropped, picked or rewritten elsewhere); nothing was written';
 
-/** What a caller says it was shown of a message, checked: { index, count, text } of its active alternate; null when absent. */
+/** What a caller says it was shown of a message, checked: { index, count, text } of its active swipe; null when absent. */
 export function shownActiveOf(v, name = 'shown') {
     if (v === undefined || v === null) return null;
     const ok = typeof v === 'object' && !Array.isArray(v) && Number.isInteger(v.count) && v.count >= 1
         && Number.isInteger(v.index) && v.index >= 0 && v.index < v.count && typeof v.text === 'string';
-    if (!ok) throw httpError(400, `${name} must be what the reader was shown of the message: { index, count, text }, its active alternate's place (0 to count - 1), the alternates counted (1 for a message with none) and that alternate's text`);
+    if (!ok) throw httpError(400, `${name} must be what the reader was shown of the message: { index, count, text }, its active swipe's place (0 to count - 1), the swipes counted (1 for a message with none) and that swipe's text`);
     return { index: v.index, count: v.count, text: v.text };
 }
 
-/** Throw the 409 when the caller named what it was shown (not null) and the stored message's active alternate, count or text is another. */
+/** Throw the 409 when the caller named what it was shown (not null) and the stored message's active swipe, count or text is another. */
 export function refuseUnlessActiveShown(msg, shown) {
     if (!shown) return;
     const m = msg && typeof msg === 'object' ? msg : {};
@@ -489,7 +489,7 @@ function mergeExtra(msg, patch) {
     msg.extra = next;
 }
 
-// mes is the generated column FTS indexes and prompts read, so it IS the active alternate: moving the selection moves mes
+// mes is the generated column FTS indexes and prompts read, so it IS the active swipe: moving the selection moves mes
 export function syncActiveSwipe(msg, mesIsAuthoritative) {
     if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) return;
     const i = Math.min(Math.max(Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0, 0), msg.swipes.length - 1);
@@ -498,11 +498,11 @@ export function syncActiveSwipe(msg, mesIsAuthoritative) {
     else msg.mes = msg.swipes[i];
     if (!Array.isArray(msg.swipe_info)) msg.swipe_info = msg.swipes.map(() => ({}));
     while (msg.swipe_info.length < msg.swipes.length) msg.swipe_info.push({});
-    // a dropped draft takes its info entry with it, or the export describes a swipe under anothers index
+    // a dropped swipe takes its info entry with it, or the export describes one under anothers index
     if (msg.swipe_info.length > msg.swipes.length) msg.swipe_info.length = msg.swipes.length;
 }
 
-// a generation's record (thinking, usage, cut short, hand edited, its direction) is its alternate's: swipe_info[i].extra keeps it, the bag holds the active one's
+// a generation's record (thinking, usage, cut short, hand edited, its direction) is its swipe's: swipe_info[i].extra keeps it, the bag holds the active one's
 const GENERATION_KEYS = ['reasoning', 'usage', 'interrupted', 'edited', 'guidance'];
 const bagOf = (o) => (o?.extra && typeof o.extra === 'object' && !Array.isArray(o.extra) ? o.extra : null);
 const activeAt = (msg) => (Array.isArray(msg.swipes) && msg.swipes.length
@@ -513,7 +513,7 @@ function clearGeneration(msg) {
     if (bag) for (const k of GENERATION_KEYS) delete bag[k];
 }
 
-// the bag's record, into alternate i's swipe_info entry (its other keys, an import's, kept)
+// the bag's record, into swipe i's swipe_info entry (its other keys, an import's, kept)
 function stashGeneration(msg, i) {
     if (i === null || !Array.isArray(msg.swipe_info)) return;
     while (msg.swipe_info.length <= i) msg.swipe_info.push({});
@@ -528,7 +528,7 @@ function stashGeneration(msg, i) {
     else delete info.extra;
 }
 
-// alternate i's record, into the bag, and none it never had
+// swipe i's record, into the bag, and none it never had
 function loadGeneration(msg, i) {
     if (i === null) return;
     const from = bagOf(msg.swipe_info?.[i]) || {};
@@ -544,15 +544,18 @@ function writeMessageRow(db, chatId, seq, msg, messageId) {
         const before = db.prepare("SELECT json_extract(data, '$.send_date') AS at FROM chat_messages WHERE chat_id = ? AND seq = ?").get(chatId, seq);
         db.prepare('UPDATE chat_messages SET data = ? WHERE chat_id = ? AND seq = ?')
             .run(JSON.stringify(msg), chatId, seq);
-        // an edit that moves send_date can move the chat's newest stamp; anything else
-        // only touches the row (last_mes follows through the trigger)
-        if (String(before?.at ?? '') !== String(msg?.send_date ?? '')) syncLastMesAt(db, chatId);
-        else db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(Date.now(), chatId);
+        // a stamp moved later can only raise the chat's newest, so the other messages are not
+        // read; moved earlier or lost, they all are
+        const was = parseStDate(before?.at);
+        const now = parseStDate(msg?.send_date);
+        if (String(before?.at ?? '') === String(msg?.send_date ?? '')) db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(Date.now(), chatId);
+        else if (now && (!was || now >= was)) raiseLastMesAt(db, chatId, msg);
+        else syncLastMesAt(db, chatId);
         emitChange(db, { entity: 'message', op: 'updated', chatId, ids: [seq], messageIds: [messageId] });
     })();
 }
 
-// a verb's last step on one message: the greeting's finish (a changed text becomes the active alternate's), the write, the answer
+// a verb's last step on one message: the greeting's finish (a changed text becomes the active swipe's), the write, the answer
 function commitMessage(db, chatId, seq, messageId, msg, finish) {
     if (finish) {
         const shown = finish(msg);
@@ -601,7 +604,7 @@ export function listMessageRows(db, chatId, { after = null, limit = null } = {})
     return rows.map(r => ({ id: r.id, seq: r.seq, msg: JSON.parse(r.data) }));
 }
 
-/** A chat's messages as an outline (id, speaker flags, name, text, alternates when several) without parsing the blob; pages like listMessageRows. */
+/** A chat's messages as an outline (id, speaker flags, name, text, swipes when several) without parsing the blob; pages like listMessageRows. */
 export function listMessageOutline(db, chatId, { after = null, limit = null } = {}) {
     const cols = `id, seq, is_user, is_system, mes, json_extract(data, '$.name') AS name,
         CASE WHEN json_array_length(data, '$.swipes') > 1 THEN json_extract(data, '$.swipes') END AS swipes`;
@@ -655,9 +658,9 @@ export function chatIdNamed(db, charId, name) {
 
 /**
  * Shallow-merge a patch onto ONE stored message (null deletes a key).
- * @param {Function} [opts.finish] (message) => its shown text, run just before the write; a changed text becomes the active alternate's
+ * @param {Function} [opts.finish] (message) => its shown text, run just before the write; a changed text becomes the active swipe's
  * @param {number} [opts.messageId] the id of the message shown at that seq; another one there now refuses the write (409)
- * @param {{index: number, count: number, text: string}} [opts.shown] the active alternate the reader was shown; another stored refuses (409)
+ * @param {{index: number, count: number, text: string}} [opts.shown] the active swipe the reader was shown; another stored refuses (409)
  * @returns {{id: number, seq: number, message: object, swipeId: number|null}|null} null when the chat or the row is gone
  */
 export function patchChatMessage(db, chatId, seq, patch, opts = {}) {
@@ -672,7 +675,7 @@ function patchChatMessageNow(db, chatId, seq, patch, { finish = null, messageId 
     refuseUnlessShown(row, messageId);
     refuseUnlessActiveShown(row.msg, shown);
     const msg = row.msg;
-    // the alternate active before the patch, by place and text (a message with none is its own first)
+    // the swipe active before the patch, by place and text (a message with none is its own first)
     const was = activeAt(msg) ?? 0;
     const wasText = activeAt(msg) !== null ? msg.swipes[activeAt(msg)] : msg.mes;
     const wasCount = Array.isArray(msg.swipes) ? msg.swipes.length : 0;
@@ -692,7 +695,7 @@ function patchChatMessageNow(db, chatId, seq, patch, { finish = null, messageId 
     }
     // a supplied mes wins the active slot, else the selection wins mes; the reverse silently reverts an edit to a swiped message
     syncActiveSwipe(msg, touchedMes);
-    // the generation record follows the selection when another alternate became active (a pick, or one added or dropped); an edit moves nothing
+    // the generation record follows the selection when another swipe became active (a pick, or one added or dropped); an edit moves nothing
     const now = activeAt(msg);
     const moved = now !== null && (msg.swipes.length === wasCount ? now !== was : msg.swipes[now] !== wasText);
     if (moved) {
@@ -704,8 +707,8 @@ function patchChatMessageNow(db, chatId, seq, patch, { finish = null, messageId 
 }
 
 /**
- * Push a new alternate and make it active (the swipe write, the combiner's), seeding swipes[0] from mes when the row has none.
- * @param {number} [opts.count] the alternates the reader was shown (a message with none shows one); another count refuses (409)
+ * Push a new swipe and make it active (the swipe write, the combiner's), seeding swipes[0] from mes when the row has none.
+ * @param {number} [opts.count] the swipes the reader was shown (a message with none shows one); another count refuses (409)
  * @param {number} [opts.messageId] the id of the message shown at that seq; another one there refuses (409)
  * @param {Function} [opts.finish] as patchChatMessage's
  */
@@ -715,19 +718,24 @@ export function appendSwipe(db, chatId, seq, text, { interrupted = null, reasoni
         if (!row) return null;
         refuseUnlessShown(row, messageId);
         const msg = row.msg;
-        if (count !== null && shownCount(msg) !== count) throw httpError(409, ALTERNATES_CHANGED);
+        if (count !== null && shownCount(msg) !== count) throw httpError(409, SWIPES_CHANGED);
         if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
             msg.swipes = [msg.mes ?? ''];
             msg.swipe_info = [Array.isArray(msg.swipe_info) ? (msg.swipe_info[0] ?? {}) : {}];
         }
         if (!Array.isArray(msg.swipe_info)) msg.swipe_info = msg.swipes.map(() => ({}));
         while (msg.swipe_info.length < msg.swipes.length) msg.swipe_info.push({});
-        // the alternate left keeps its generation's record; the new one starts with only its own
+        // the swipe left keeps its generation's record; the new one starts with only its own
         stashGeneration(msg, activeAt(msg));
+        // the swipe left keeps the moment it was written: the message's own stamp moves to the new one
+        const left = msg.swipe_info[activeAt(msg)];
+        if (left && left.send_date == null && msg.send_date != null) left.send_date = msg.send_date;
+        const now = Date.now();
         msg.swipes.push(text);
-        msg.swipe_info.push({ send_date: Date.now() });
+        msg.swipe_info.push({ send_date: now });
         msg.swipe_id = msg.swipes.length - 1;
         msg.mes = text;
+        msg.send_date = now;
         clearGeneration(msg);
         markInterrupted(msg, interrupted);
         setReasoning(msg, reasoning);
@@ -739,37 +747,37 @@ export function appendSwipe(db, chatId, seq, text, { interrupted = null, reasoni
 }
 
 /**
- * Drop one alternate named as shown (index, text, count); the selection keeps its alternate, the next replacing a dropped active one.
+ * Drop one swipe named as shown (index, text, count); the selection keeps its swipe, the next replacing a dropped active one.
  * @param {object} opts
- * @param {number} opts.index the alternate dropped
+ * @param {number} opts.index the swipe dropped
  * @param {string} opts.text the text it held as shown; another refuses (409)
- * @param {number} opts.count the alternates the reader was shown, 2 or more; another count refuses (409)
+ * @param {number} opts.count the swipes the reader was shown, 2 or more; another count refuses (409)
  * @param {number} [opts.messageId] the id of the message shown at that seq; another one there refuses (409)
  * @param {Function} [opts.finish] as patchChatMessage's
  * @returns {{id: number, seq: number, message: object, swipeId: number}|null} null when the chat or the row is gone
  */
 export function removeSwipe(db, chatId, seq, { index, text, count, messageId = null, finish = null } = {}) {
-    if (!Number.isInteger(count) || count < 2) throw httpError(400, 'count must be 2 or more: a message keeps one alternate, which goes only with the message');
-    if (!Number.isInteger(index) || index < 0 || index >= count) throw httpError(400, 'index must name one of the alternates counted (0 to count - 1)');
-    if (typeof text !== 'string') throw httpError(400, 'text must be the alternate\'s text as shown');
+    if (!Number.isInteger(count) || count < 2) throw httpError(400, 'count must be 2 or more: a message keeps one swipe, which goes only with the message');
+    if (!Number.isInteger(index) || index < 0 || index >= count) throw httpError(400, 'index must name one of the swipes counted (0 to count - 1)');
+    if (typeof text !== 'string') throw httpError(400, 'text must be the swipe\'s text as shown');
     return db.transaction(() => {
         const row = storedAt(db, chatId, seq);
         if (!row) return null;
         refuseUnlessShown(row, messageId);
         const msg = row.msg;
-        if (shownCount(msg) !== count || msg.swipes[index] !== text) throw httpError(409, ALTERNATES_CHANGED);
+        if (shownCount(msg) !== count || msg.swipes[index] !== text) throw httpError(409, SWIPES_CHANGED);
         const active = activeAt(msg);
         msg.swipes = msg.swipes.filter((_, i) => i !== index);
         if (Array.isArray(msg.swipe_info)) msg.swipe_info = msg.swipe_info.filter((_, i) => i !== index);
         msg.swipe_id = index < active ? active - 1 : Math.min(active, msg.swipes.length - 1);
         syncActiveSwipe(msg, false);
-        // the dropped alternate's record leaves with it, and the one shown now wears its own
+        // the dropped swipe's record leaves with it, and the one shown now wears its own
         if (index === active) loadGeneration(msg, msg.swipe_id);
         return commitMessage(db, chatId, seq, row.id, msg, finish);
     })();
 }
 
-/** Overwrite the active alternate's text in place (the reroll write); nothing is written until there is text to write. */
+/** Overwrite the active swipe's text in place (the reroll write); nothing is written until there is text to write. */
 export function replaceMessageText(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, guidance = '' } = {}) {
     const row = storedAt(db, chatId, seq);
     if (!row) return null;
@@ -795,6 +803,8 @@ export function appendToMessage(db, chatId, seq, text, { interrupted = null, rea
     const msg = row.msg;
     // base: the text so far as the caller stores it (a continue under text scripts), else as it stands
     msg.mes = (typeof base === 'string' ? base : typeof msg.mes === 'string' ? msg.mes : '') + text;
+    // written now, as a rerolled reply is: the chat's newest moment follows it
+    msg.send_date = Date.now();
     syncActiveSwipe(msg, true);
     markInterrupted(msg, interrupted);
     setReasoning(msg, reasoning);

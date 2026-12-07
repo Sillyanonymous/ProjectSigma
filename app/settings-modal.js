@@ -499,6 +499,7 @@ function setupSettingsModal() {
     // Character details
     const richCreatorNotesCheckbox = document.getElementById('settingsRichCreatorNotes');
     const expandCreatorNotesCheckbox = document.getElementById('settingsExpandCreatorNotes');
+    const fitPreviewImagesCheckbox = document.getElementById('settingsFitPreviewImages');
     const displayNamePreferenceSelect = document.getElementById('settingsDisplayNamePreference');
     const showNameToggleCheckbox = document.getElementById('settingsShowNameToggle');
     
@@ -838,6 +839,18 @@ function setupSettingsModal() {
         for (const el of [keepLibraryWarmCheckbox, keepLibraryWarmMinutesInput, keepLibraryWarmIdleHoursInput]) if (el) el.disabled = off;
     }
 
+    // the phone's cards have no column heads, so the empty choice names its control there
+    function providerAutoLabel(kind) {
+        return window.isMobileMode?.() ? `${kind}: Auto` : 'Auto';
+    }
+
+    function relabelProviderDefaults() {
+        for (const sel of document.querySelectorAll('#providerOrderList select')) {
+            const auto = sel.querySelector('option');
+            if (auto) auto.textContent = providerAutoLabel(sel.classList.contains('provider-default-view') ? 'View' : 'Sort');
+        }
+    }
+
     function buildProviderOrderUI() {
         const container = document.getElementById('providerOrderList');
         if (!container) return;
@@ -880,7 +893,7 @@ function setupSettingsModal() {
                     `<option value="${m.value}"${defaults.view === m.value ? ' selected' : ''}>${m.label}</option>`
                 ).join('');
                 viewSelect = `<select class="provider-default-view" data-provider="${provider.id}" title="Default view mode">
-                    <option value="">View: Auto</option>${viewOpts}
+                    <option value="">${providerAutoLabel('View')}</option>${viewOpts}
                 </select>`;
             }
 
@@ -898,7 +911,7 @@ function setupSettingsModal() {
             let sortSelect = '';
             if (sortOpts) {
                 sortSelect = `<select class="provider-default-sort" data-provider="${provider.id}" title="Default sort order">
-                    <option value="">Sort: Auto</option>${sortOpts}
+                    <option value="">${providerAutoLabel('Sort')}</option>${sortOpts}
                 </select>`;
             }
 
@@ -915,9 +928,9 @@ function setupSettingsModal() {
                     <i class="fa-solid ${isDisabled ? 'fa-eye-slash' : 'fa-eye'}"></i>
                 </button>
                 <i class="fa-solid ${provider.icon || 'fa-globe'} provider-order-icon"></i>
-                <span class="provider-order-name">${provider.name}</span>
+                <span class="provider-order-name" title="${escapeHtml(provider.name)}">${provider.name}</span>
                 ${providerStatusBadgeHtml(provider)}
-                <span class="provider-order-badge">Default</span>
+                <span class="provider-order-badge" title="Default"><i class="fa-solid fa-star" aria-hidden="true"></i><span>Default</span></span>
                 <div class="provider-order-defaults">
                     ${viewSelect}${sortSelect}${hideToggles}
                 </div>
@@ -938,7 +951,7 @@ function setupSettingsModal() {
                 const isFollow = viewSel.value === 'following' || viewSel.value === 'timeline';
                 const list = (isFollow && cfg.followingSortOptions?.length > 0) ? cfg.followingSortOptions : (cfg.browseSortOptions || []);
                 const prevVal = sortSel.value;
-                sortSel.innerHTML = '<option value="">Sort: Auto</option>' + list.map(s =>
+                sortSel.innerHTML = `<option value="">${providerAutoLabel('Sort')}</option>` + list.map(s =>
                     `<option value="${s.value}">${s.label}</option>`
                 ).join('');
                 if ([...sortSel.options].some(o => o.value === prevVal)) sortSel.value = prevVal;
@@ -2002,6 +2015,7 @@ function setupSettingsModal() {
         // Character details
         richCreatorNotesCheckbox.checked = getSetting('richCreatorNotes') || false;
         if (expandCreatorNotesCheckbox) expandCreatorNotesCheckbox.checked = getSetting('expandCreatorNotes') || false;
+        if (fitPreviewImagesCheckbox) fitPreviewImagesCheckbox.checked = getSetting('fitPreviewImages') || false;
         if (displayNamePreferenceSelect) displayNamePreferenceSelect.value = getSetting('displayNamePreference') || 'card';
         if (showNameToggleCheckbox) showNameToggleCheckbox.checked = getSetting('showNameToggle') !== false;
         
@@ -2155,6 +2169,7 @@ function setupSettingsModal() {
         }
 
         openedSaveModel = readSaveModel();
+        document.getElementById('settingsUnreadBand')?.classList.toggle('hidden', !settingsUnread());
         settingsModal.classList.add('visible');
     };
 
@@ -2212,7 +2227,7 @@ function setupSettingsModal() {
         else if (!phone && settingsSearchBar.parentElement !== home) home?.insertBefore(settingsSearchBar, document.getElementById('closeSettingsModal'));
     }
     placeSettingsSearch();
-    document.addEventListener('cl-mobile-mode-change', () => { placeSettingsSearch(); if (!window.isMobileMode?.()) setPhonePage('list'); });
+    document.addEventListener('cl-mobile-mode-change', () => { placeSettingsSearch(); relabelProviderDefaults(); if (!window.isMobileMode?.()) setPhonePage('list'); });
     // each phone list row carries its section's line under its name and a chevron; a narrow window's More lists the name alone
     settingsModal.querySelectorAll('.settings-nav-item').forEach(item => {
         if (item.querySelector('.settings-nav-chevron')) return;
@@ -2242,7 +2257,7 @@ function setupSettingsModal() {
     });
 
     // Keyboard (Settings > Keyboard): every shortcut the keymap holds, by where it works
-    const KEYMAP_ICONS = { global: 'fa-globe', library: 'fa-table-cells-large', conversation: 'fa-comments', chatGallery: 'fa-images', viewer: 'fa-expand' };
+    const KEYMAP_ICONS = { global: 'fa-globe', library: 'fa-table-cells-large', conversation: 'fa-comments', messageEdit: 'fa-pen', composerEmpty: 'fa-i-cursor', chatGallery: 'fa-images', viewer: 'fa-expand' };
     // the row listening for its new key: { id }
     let keymapListening = null;
     // the key released after a capture: its keyup would click the focused key cap again
@@ -2262,15 +2277,23 @@ function setupSettingsModal() {
         if (!host || !K) return;
         if (document.getElementById('settingsNavKeyboard')?.hidden) { host.innerHTML = ''; return; }
         const actions = K.list();
-        const groups = K.SCOPES.map(s => ({ title: s.label, icon: KEYMAP_ICONS[s.id], rows: actions.filter(a => !a.owner && a.scope === s.id) }));
-        for (const owner of [...new Set(actions.filter(a => a.owner).map(a => a.owner))]) {
+        const place = (s) => ({ title: s.label, icon: KEYMAP_ICONS[s.id], rows: actions.filter(a => !a.owner && a.scope === s.id) });
+        // a screen's card holds the places inside it; every extension's keys share one card, a heading per extension
+        const groups = K.SCOPES.filter(s => !s.screen).map(s => ({ ...place(s), subs: K.SCOPES.filter(c => c.screen === s.id).map(place) }));
+        const owners = [...new Set(actions.filter(a => a.owner).map(a => a.owner))];
+        groups.push({ title: 'Extensions', icon: 'fa-puzzle-piece', rows: [], subs: owners.map(owner => {
             const rows = actions.filter(a => a.owner === owner);
-            groups.push({ title: rows[0].ownerName || owner, icon: 'fa-puzzle-piece', rows, extension: true });
-        }
-        host.innerHTML = groups.filter(g => g.rows.length).map(g => `
+            return { title: rows[0].ownerName || owner, rows, extension: true };
+        }) });
+        const list = (g) => (g.rows.length ? `<div class="keymap-list">${g.rows.map(a => keymapRowHtml(a, g.extension)).join('')}</div>` : '');
+        host.innerHTML = groups.map(g => ({ ...g, subs: g.subs.filter(s => s.rows.length) })).filter(g => g.rows.length || g.subs.length).map(g => `
             <div class="settings-group">
                 <div class="settings-group-title"><i class="fa-solid ${g.icon}"></i> ${escapeHtml(g.title)}</div>
-                <div class="keymap-list">${g.rows.map(a => keymapRowHtml(a, g.extension)).join('')}</div>
+                ${list(g)}${g.subs.map(s => `
+                <div class="keymap-sub">
+                    <div class="keymap-sub-title">${s.icon ? `<i class="fa-solid ${s.icon}"></i> ` : ''}${escapeHtml(s.title)}</div>
+                    ${list(s)}
+                </div>`).join('')}
             </div>`).join('');
         const resetAll = document.getElementById('keymapResetAll');
         if (resetAll) resetAll.disabled = !actions.some(a => a.key !== a.defaultKey);
@@ -2323,8 +2346,8 @@ function setupSettingsModal() {
         const combo = K.positionComboOf(e) || K.comboOf(e);
         // a modifier on its own: still listening
         if (!combo && !(bare && (e.key === 'Escape' || e.key === 'Backspace'))) return;
-        // Enter, Tab and the arrows keep their jobs: still listening, and the cap says why
-        if (combo && !(bare && (e.key === 'Escape' || e.key === 'Backspace')) && K.isReserved(combo)) {
+        // a key this shortcut may not hold (Enter, Tab, an arrow, a typing key in a box): still listening, the cap says why
+        if (combo && !(bare && (e.key === 'Escape' || e.key === 'Backspace')) && K.isReserved(combo, id)) {
             const cap = document.querySelector(`#keymapGroups .keymap-row[data-key-id="${CSS.escape(id)}"] .keymap-cap`);
             if (cap) cap.innerHTML = '<span class="keymap-none">That key keeps its own job</span>';
             return;
@@ -2337,10 +2360,11 @@ function setupSettingsModal() {
         if (clashes.length) {
             const byId = new Map(K.list().map(a => [a.id, a]));
             const mine = byId.get(id);
-            const names = clashes.map(c => `"${byId.get(c)?.label || c}"`).join(' and ');
+            // an action of another place is named with it: two places can hold a shortcut of the same name
+            const names = clashes.map(c => { const a = byId.get(c); return `"${a?.label || c}"${a && mine && a.scope !== mine.scope ? ` (${K.SCOPE_LABEL[a.scope]})` : ''}`; }).join(' and ');
             const ok = await showConfirm({
                 title: 'That key is taken',
-                message: `${keymapSpoken(combo)} is the key of ${names}. Give it to "${mine?.label || id}", and ${names} ${clashes.length > 1 ? 'take' : 'takes'} ${mine?.key ? keymapSpoken(mine.key) : 'no key'}?`,
+                message: `${keymapSpoken(combo)} is the key of ${names}. Give it to "${mine?.label || id}", and ${names} ${clashes.length > 1 ? 'take' : 'takes'} ${keymapSpoken(K.swapLeaves(id, combo))}?`,
                 confirmLabel: 'Swap',
                 cancelLabel: 'Keep Both as They Are',
             });
@@ -3286,6 +3310,7 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
             ...readViewSettingsFromUI(),
             richCreatorNotes: richCreatorNotesCheckbox.checked,
             expandCreatorNotes: expandCreatorNotesCheckbox ? expandCreatorNotesCheckbox.checked : false,
+            fitPreviewImages: fitPreviewImagesCheckbox ? fitPreviewImagesCheckbox.checked : false,
             displayNamePreference: displayNamePreferenceSelect ? displayNamePreferenceSelect.value : 'card',
             showNameToggle: showNameToggleCheckbox ? showNameToggleCheckbox.checked : true,
             highlightColor: highlightColorInput ? highlightColorInput.value : DEFAULT_SETTINGS.highlightColor,

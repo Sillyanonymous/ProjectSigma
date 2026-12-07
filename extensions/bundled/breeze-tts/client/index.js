@@ -2,7 +2,7 @@
 
 // Breeze TTS, the client half: its window, the Voice tab, the voice and rules dialogs, and the reader
 // that plays a message line by line.
-import { segmentsOf, linesOf, normalizeSet, summaryOf, colorOf, whyNever, DEFAULT_COLOR, TEMPLATES, CONDITIONS, storyLinesOf, needsStory, namesSpeakers, personVoiceId, samePerson } from './rules.js';
+import { segmentsOf, linesOf, blocksOf, normalizeSet, summaryOf, colorOf, whyNever, DEFAULT_COLOR, TEMPLATES, CONDITIONS, storyLinesOf, needsStory, namesSpeakers, personVoiceId, samePerson } from './rules.js';
 
 // the reader's stop, reachable from dispose
 let stopAll = null;
@@ -18,6 +18,10 @@ const SPEAKERS = [['{{char}}', 'The Character'], ['narrator', 'The Narrator'], [
 const STORY_WAIT = 45000;
 // how long a line waits for its speaker's voice while it is being made
 const PERSON_WAIT = 30000;
+// how many lines are made ahead of the one playing
+const AHEAD = 3;
+// the longest the first line waits, on a card slower than real time, for the rest to get ahead
+const HEAD_MAX = 30000;
 const TAKES = 4;
 // a named speaker whose name is not typed yet
 const NAMED_BLANK = '{{named}}';
@@ -71,6 +75,12 @@ export default {
         }
         async function splitPerson(chatId, name, aka) {
             const r = await call(`/chats/${chatId}/people/split`, 'POST', { name, aka });
+            castRead.delete(chatId);
+            peopleChanged(chatId);
+            return r;
+        }
+        async function setPersonColour(chatId, name, color) {
+            const r = await call(`/chats/${chatId}/colours`, 'POST', { name, color });
             castRead.delete(chatId);
             peopleChanged(chatId);
             return r;
@@ -130,7 +140,6 @@ export default {
             if (!castRead.has(chatId)) castRead.set(chatId, call(`/chats/${chatId}/people`).then(r => ({ people: r.people || [], colours: r.colours || [], found: r.found === true, userName: r.userName || '' })).catch((e) => { castRead.delete(chatId); throw e; }));
             return castRead.get(chatId);
         };
-        const peopleOf = (chatId) => castOf(chatId).then(c => c.people);
         const peopleWatchers = new Set();
         const peopleChanged = (chatId) => { for (const fn of peopleWatchers) fn(chatId); };
         // who says each line of a reply, asked once per reply and its words
@@ -286,7 +295,17 @@ export default {
         // ======================================== the reader
 
         // what is being read, for the window's status line and the message menu
-        const reading = { stop: null, chatId: null, messageId: null, name: '', line: 0, total: 0, preparing: false };
+        const reading = { stop: null, chatId: null, messageId: null, name: '', line: 0, total: 0, preparing: false, ahead: false, para: null };
+        // the engine's pace on this machine, from its own renders: render seconds, audio seconds and characters, older ones fading
+        const pace = { render: 0, audio: 0, chars: 0 };
+        const notePace = (render, audio, chars) => {
+            if (!(render > 0) || !(audio > 0)) return;
+            pace.render = pace.render * 0.8 + render;
+            pace.audio = pace.audio * 0.8 + audio;
+            pace.chars = pace.chars * 0.8 + chars;
+        };
+        // render seconds per second of audio, once a couple of seconds have been heard; 0 while it is not known
+        const paceRate = () => (pace.audio >= 2 ? pace.render / pace.audio : 0);
         const readWatchers = new Set();
         const tell = () => {
             ctx.ui.refresh('composer.action');
@@ -307,7 +326,7 @@ export default {
             if (!openChatId) { openChatId = chatId; openCharId = charId ?? null; }
             const key = `${chatId}:${messageId}`;
             drawn.delete(key);
-            drawn.set(key, { html, seq: Number.isInteger(seq) ? seq : null, message: { name: message?.name || '', is_user: !!message?.is_user, mes: shown(message) } });
+            drawn.set(key, { html, seq: Number.isInteger(seq) ? seq : null, charId: charId ?? null, message: { name: message?.name || '', is_user: !!message?.is_user, mes: shown(message) } });
             if (drawn.size > DRAWN_KEPT) drawn.delete(drawn.keys().next().value);
             return undefined;
         });
@@ -329,7 +348,7 @@ export default {
             resumeAfter = null;
             if (!reading.stop || reading.chatId !== chatId || !Number.isInteger(targetSeq)) return;
             if (targetSeq !== (drawn.get(`${chatId}:${reading.messageId}`)?.seq ?? reading.seq)) return;
-            if (mode === 'continue') resumeAfter = { key: `${chatId}:${reading.messageId}`, charId: reading.charId, charName: reading.name };
+            if (mode === 'continue' && reading.para === null) resumeAfter = { key: `${chatId}:${reading.messageId}`, charId: reading.charId, charName: reading.name };
             stopReading();
         });
 
@@ -354,14 +373,16 @@ export default {
         const flat = (text) => String(text || '').replace(/\s+/g, ' ').trim();
         // a missing character voice is said once per chat; the window's cast row keeps saying it
         const warned = new Set();
-        async function readAloud({ chatId, seq = null, messageId, message, charId, charName, auto = false, resume = false }) {
+        // para: one block alone, by blocksOf's count; mark: its element in the page, marked while it is read
+        async function readAloud({ chatId, seq = null, messageId, message, charId, charName, auto = false, resume = false, para = null, mark = null }) {
             stopReading();
             const stop = new AbortController();
             const run = {};
-            Object.assign(reading, { run, stop: () => stop.abort(), chatId, seq: Number.isInteger(seq) ? seq : null, messageId, charId: charId || null, name: charName || '', line: 0, total: 0, preparing: true, naming: false });
+            Object.assign(reading, { run, stop: () => stop.abort(), chatId, seq: Number.isInteger(seq) ? seq : null, messageId, charId: charId || null, name: charName || '', line: 0, total: 0, preparing: true, naming: false, ahead: false, para });
+            mark?.classList?.add('xbt-reading');
             tell();
             const mine = () => reading.run === run;
-            const release = () => { stop.abort(); if (mine()) { Object.assign(reading, { run: null, stop: null, chatId: null, seq: null, messageId: null, charId: null, name: '', line: 0, total: 0, preparing: false, naming: false }); tell(); } };
+            const release = () => { stop.abort(); mark?.classList?.remove('xbt-reading'); if (mine()) { Object.assign(reading, { run: null, stop: null, chatId: null, seq: null, messageId: null, charId: null, name: '', line: 0, total: 0, preparing: false, naming: false, ahead: false, para: null }); tell(); } };
             let set, kept, kind;
             try { [set, kept, kind] = await Promise.all([rulesFor(chatId), voices(), cardKind(charId)]); } catch (e) { release(); return toast(`Couldn't read aloud: ${e.message}`, 'error'); }
             if (!mine() || stop.signal.aborted) return release();
@@ -417,17 +438,27 @@ export default {
                 if (fresh.length && autoVoices()) segs = cut();
                 if (autoFind() && !cast.found && !findState.has(chatId)) void runFind(chatId, charId, { auto: true });
             }
+            // a block alone reads the very lines a whole reading makes, so the two share the cache
             let lines = linesOf(segs);
+            if (para !== null) {
+                lines = lines.flatMap((l) => {
+                    const own = l.bits.filter(b => b.para === para);
+                    if (!own.length) return [];
+                    return own.length === l.bits.length ? [l] : [{ ...l, text: own.map(b => b.text).join('').trim() }];
+                });
+            }
             const key = `${chatId}:${messageId}`;
-            const before = resume ? heard.get(key) || [] : [];
+            const before = resume && para === null ? heard.get(key) || [] : [];
             let from = 0;
             while (from < lines.length && from < before.length && lines[from].text === before[from]) from++;
             const spoken = before.slice(0, from);
             lines = lines.slice(from);
-            heard.delete(key);
-            heard.set(key, spoken);
-            if (heard.size > DRAWN_KEPT) heard.delete(heard.keys().next().value);
-            if (!lines.length) { release(); if (!auto) toast('The speech rules leave nothing to read in this message.', 'info'); return; }
+            if (para === null) {
+                heard.delete(key);
+                heard.set(key, spoken);
+                if (heard.size > DRAWN_KEPT) heard.delete(heard.keys().next().value);
+            }
+            if (!lines.length) { release(); if (!auto) toast(`The speech rules leave nothing to read in this ${para === null ? 'message' : 'paragraph'}.`, 'info'); return; }
             const voiceFor = (speaker) => {
                 if (speaker === '{{char}}') return charVoice || narratorOf();
                 if (speaker === 'narrator') return narratorOf();
@@ -450,8 +481,14 @@ export default {
                 charVoice = charId && kept.has(charId) ? charId : null;
                 return voiceFor(speaker);
             };
+            const timed = async (v, l) => {
+                const t0 = performance.now();
+                const r = await speakLine(v, l.text, l.delivery, stop.signal);
+                if (!r?.cached) notePace((performance.now() - t0) / 1000, Number(r?.seconds), l.text.length);
+                return r;
+            };
             const fetchLine = (l) => {
-                const p = voiceNow(l.speaker).then(v => speakLine(v, l.text, l.delivery, stop.signal)).catch(async (e) => {
+                const p = voiceNow(l.speaker).then(v => timed(v, l)).catch(async (e) => {
                     if (e?.status === 422 && !stop.signal.aborted) return { skipped: true };
                     if (e?.status !== 404 || stop.signal.aborted) throw e;
                     voicesChanged();
@@ -459,19 +496,81 @@ export default {
                     charVoice = charId && kept.has(charId) ? charId : null;
                     const v = voiceFor(l.speaker);
                     if (!v) throw new Error('no voice is kept any more: make the narrator\'s voice to read again');
-                    return speakLine(v, l.text, l.delivery, stop.signal);
+                    return timed(v, l);
                 });
                 p.catch(() => {});
                 return p;
             };
+            // made one after another, never waiting on playback, until AHEAD lines wait behind the one playing
+            const made = lines.map(() => { const m = {}; m.p = new Promise((res, rej) => { m.res = res; m.rej = rej; }); m.p.catch(() => {}); return m; });
+            let playing = 0;
+            let started = false;
+            let producing = true;
+            let madeCount = 0;
+            let makingSince = 0;
+            const lengths = [];
+            let moved = null;
+            const onwards = () => { const fn = moved; moved = null; fn?.(); };
+            stop.signal.addEventListener('abort', onwards, { once: true });
+            // a stop or a failure settles every line not made, so the player never waits on one that will not come
+            const quit = (k, e) => { producing = false; for (let j = k; j < made.length; j++) made[j].rej(e); };
+            void (async () => {
+                for (let k = 0; k < lines.length; k++) {
+                    while (started && k - playing > AHEAD && !stop.signal.aborted) await new Promise(r => { moved = r; });
+                    if (stop.signal.aborted) return quit(k, stop.signal.reason);
+                    makingSince = performance.now();
+                    let r;
+                    try { r = await fetchLine(lines[k]); } catch (e) { return quit(k, e); }
+                    lengths[k] = r?.skipped ? 0 : Number(r?.seconds) || null;
+                    madeCount = k + 1;
+                    made[k].res(r);
+                }
+                producing = false;
+            })();
+            // how long playback started now would stall at worst, the lines not made yet costed at the learned pace
+            const shortfall = () => {
+                const rate = paceRate();
+                if (!(rate > 1)) return 0;
+                const perChar = pace.audio / pace.chars;
+                const busy = (performance.now() - makingSince) / 1000;
+                let ready = 0;
+                let at = 0;
+                let worst = 0;
+                for (let k = 0; k < lines.length; k++) {
+                    const guess = lines[k].text.length * perChar;
+                    if (k >= madeCount) ready += Math.max(0, rate * guess - (k === madeCount ? busy : 0));
+                    worst = Math.max(worst, ready - at);
+                    at += k < madeCount ? lengths[k] ?? guess : guess;
+                }
+                return worst;
+            };
+            // slower than real time, the first line waits until the rest can play on without a pause, never past HEAD_MAX
+            const headStart = async () => {
+                const until = performance.now() + HEAD_MAX;
+                for (;;) {
+                    const left = until - performance.now();
+                    const wait = shortfall();
+                    if (left <= 0 || wait <= 0.25 || !producing || stop.signal.aborted || !mine()) return;
+                    if (!reading.ahead) { reading.ahead = true; tell(); }
+                    await Promise.race([
+                        made[madeCount]?.p.catch(() => {}),
+                        new Promise(r => { const t = setTimeout(r, Math.min(wait * 1000, left)); stop.signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); }),
+                    ]);
+                }
+            };
             let garbled = 0;
             try {
-                let next = fetchLine(lines[0]);
                 for (let i = 0; i < lines.length; i++) {
-                    const { audio, mime, skipped } = await next;
+                    const { audio, mime, skipped } = await made[i].p;
                     if (stop.signal.aborted || !mine() || edited()) break;
-                    if (i + 1 < lines.length) next = fetchLine(lines[i + 1]);
-                    Object.assign(reading, { line: from + i + 1, preparing: false });
+                    if (!started) {
+                        await headStart();
+                        if (stop.signal.aborted || !mine() || edited()) break;
+                        started = true;
+                    }
+                    playing = i;
+                    onwards();
+                    Object.assign(reading, { line: from + i + 1, preparing: false, ahead: false });
                     tell();
                     if (skipped) { garbled++; continue; }
                     await play(audio, stop.signal, null, mime);
@@ -537,6 +636,56 @@ export default {
 
         // a deleted character's voice is dropped by the server the next time the voices are read
         ctx.events.on('character.deleted', () => voicesChanged());
+
+        // ======================================== a paragraph read on its own
+
+        // the drawn blocks holding words, by tag and text, to find them again in the row the page built
+        const blocksIn = (hit) => {
+            if (!hit.blocks) {
+                const { blocks, worded } = blocksOf(parsed(hit.html));
+                hit.blocks = blocks.map((b, i) => (worded.has(i) ? { i, tag: String(b.tagName).toUpperCase(), text: flat(b.textContent) } : null)).filter(Boolean);
+            }
+            return hit.blocks;
+        };
+        const elementsIn = (root, out = []) => {
+            for (const c of root.childNodes || []) if (c.nodeType === 1) { out.push(c); elementsIn(c, out); }
+            return out;
+        };
+        const readBlock = (chatId, seq, messageId, message, para, block) => {
+            if (readingThis(chatId, messageId) && reading.para === para) return stopReading();
+            const hit = drawn.get(`${chatId}:${messageId}`);
+            if (!hit || hit.message.mes !== shown(message)) return toast('This reply changed: read it from its menu.', 'info');
+            return readAloud({ chatId, seq, messageId, message, charId: hit.charId ?? openCharId, charName: message?.name || '', para, mark: block });
+        };
+        // each block with words gets a button that reads just that block, found in the row by its tag and text
+        ctx.hooks.add('message.enhance', ({ chatId, seq, messageId, el, message }) => {
+            if (message?.is_user || !Number.isInteger(messageId)) return;
+            const hit = drawn.get(`${chatId}:${messageId}`);
+            if (!hit || hit.message.mes !== shown(message)) return;
+            const want = blocksIn(hit);
+            if (!want.length) return;
+            const els = elementsIn(el);
+            let at = 0;
+            for (const b of want) {
+                let k = at;
+                while (k < els.length && !(String(els[k].tagName).toUpperCase() === b.tag && flat(els[k].textContent) === b.text)) k++;
+                if (k >= els.length) continue;
+                at = k + 1;
+                const block = els[k];
+                if ([...(block.childNodes || [])].some(c => c.classList?.contains('xbt-para-play'))) continue;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'xbt-para-play';
+                btn.title = 'Read this aloud';
+                btn.setAttribute('aria-label', 'Read this paragraph aloud');
+                btn.innerHTML = '<i class="fa-solid fa-volume-high" aria-hidden="true"></i>';
+                btn.addEventListener('click', (e) => { e?.stopPropagation?.(); void readBlock(chatId, seq, messageId, message, b.i, block); });
+                block.appendChild(btn);
+            }
+        });
+        // on a phone the buttons show only while the window's switch is on
+        const paintBlockPlay = () => document.documentElement?.classList.toggle('xbt-blocks-on', ctx.settings.get('blockPlay') === true);
+        paintBlockPlay();
 
         // ======================================== the voice editor: the Voice tab and the voice dialog
 
@@ -949,6 +1098,7 @@ export default {
             let [lookVoices, lookKind, lookCast] = await Promise.all([voices().catch(() => new Map()), cardKind(lookChar), (chatId || openChatId) ? castOf(chatId || openChatId).catch(() => ({ people: [], colours: [] })) : Promise.resolve({ people: [], colours: [] })]);
             const lookColours = lookCast.colours;
             const lookCanon = canonOf(lookCast.people);
+            const knownColours = (lookCast.colours || []).map(c => [String(c?.name || ''), colorOf(c?.color)]).filter(([n, hex], i, all) => n && hex && all.findIndex(([m]) => m.toLowerCase() === n.toLowerCase()) === i);
             if (rulesOpened !== opened) return;
             const followVoices = () => void voices().then((v) => { lookVoices = v; preview(); }).catch(() => {});
             voiceWatchers.add(followVoices);
@@ -966,9 +1116,10 @@ export default {
                 const why = whyOf(c);
                 return `<span class="xbt-cond">
                     <select class="cl-select-fluid" data-cond-kind="${ri}:${ci}" aria-label="Condition">${CONDITIONS.map(d => `<option value="${d.kind}"${d.kind === c.kind ? ' selected' : ''}>${esc(d.label)}</option>`).join('')}</select>
-                    <span class="xbt-cond-input">${def?.value ? `<input type="search" autocomplete="one-time-code" data-escape-keeps class="cl-input xbt-cond-value${why ? ' is-invalid' : ''}" data-cond-value="${ri}:${ci}" value="${esc(c.value === '{{char}}' ? '' : (c.value || ''))}" placeholder="${c.kind === 'color' ? DEFAULT_COLOR : c.kind === 'label' ? (c.value === '{{char}}' ? 'Character\'s name' : 'Any name') : 'A pattern'}" aria-label="${c.kind === 'color' ? 'Colour' : c.kind === 'label' ? 'Name' : 'Pattern'}"${c.kind === 'label' ? '' : ' spellcheck="false" autocapitalize="off"'}>` : ''}
+                    <span class="xbt-cond-input">${def?.value ? `<input type="search" autocomplete="one-time-code" data-escape-keeps class="cl-input xbt-cond-value${why ? ' is-invalid' : ''}" data-cond-value="${ri}:${ci}" value="${esc(c.value || '')}" placeholder="${c.kind === 'color' ? DEFAULT_COLOR : c.kind === 'label' ? 'Any name' : 'A pattern'}" aria-label="${c.kind === 'color' ? 'Colour' : c.kind === 'label' ? 'Name' : 'Pattern'}"${c.kind === 'label' ? ' title="Empty matches any name. {{char}} matches the character."' : ' spellcheck="false" autocapitalize="off"'}>` : ''}
                     ${c.kind === 'color' ? `<input type="color" class="xbt-swatch" data-cond-swatch="${ri}:${ci}" value="${esc(colorOf(c.value) || DEFAULT_COLOR)}" aria-label="Pick the colour">` : ''}</span>
                     <button type="button" class="cl-btn cl-btn-sm cl-btn-secondary xbt-icon-btn" data-cond-remove="${ri}:${ci}" aria-label="Remove this condition"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                    ${c.kind === 'color' && knownColours.length ? `<span class="xbt-colour-chips">${knownColours.map(([n, hex]) => `<button type="button" class="cl-btn cl-btn-sm cl-btn-secondary xbt-colour-chip${colorOf(c.value) === hex ? ' is-on' : ''}" data-cond-pick="${ri}:${ci}" data-colour="${hex}" aria-pressed="${colorOf(c.value) === hex}" aria-label="${esc(n)}'s colour">${esc(n)}</button>`).join('')}</span>` : ''}
                     <span class="xbt-status is-error xbt-cond-why${why ? '' : ' cl-hidden'}" data-cond-why="${ri}:${ci}">${esc(why)}</span>
                 </span>`;
             };
@@ -1007,7 +1158,7 @@ export default {
                                     </div>
                                     ${named(r.speaker) ? '<span class="xbt-hint">A named speaker reads in a voice of their own once one is kept for them, and in the narrator\'s until then.</span>' : ''}
                                     ${r.speaker === '{{story}}' ? `<span class="xbt-hint">Your model says who speaks, once per reply${autoVoices() ? ', and each person gets a voice made from how the story describes them' : ''}.</span>` : ''}
-                                    ${r.speaker === 'skip' ? '' : `<input type="search" autocomplete="one-time-code" data-escape-keeps class="cl-input xbt-delivery" data-delivery="${ri}" value="${esc(r.delivery || '')}" maxlength="200" placeholder="How it is said, optional: whispered, angry..." aria-label="How it is said">`}
+                                    ${r.speaker === 'skip' ? '' : `<input type="search" autocomplete="one-time-code" data-escape-keeps class="cl-input xbt-delivery" data-delivery="${ri}" value="${esc(r.delivery || '')}" maxlength="200" placeholder="How it is said: whispered, angry..." aria-label="How it is said">`}
                                 </li>`).join('')}
                             </ol>
                             <div class="xbt-row"><button type="button" class="cl-btn cl-btn-sm cl-btn-secondary" data-add><i class="fa-solid fa-plus" aria-hidden="true"></i> Add a Rule</button></div>
@@ -1034,6 +1185,8 @@ export default {
                         </div>
                     </div>`;
                 body.querySelectorAll('select').forEach(sel => CoreAPI.initCustomSelect(sel));
+                // each person's dot takes their colour, a value from the chat, never a fixed one
+                body.querySelectorAll('[data-cond-pick]').forEach(chip => chip.style.setProperty('--xbt-dot', chip.dataset.colour));
                 // the preview is filled before the scroll comes back, so the place being read stays put
                 if (previewOpen) preview();
                 const scroller = body.querySelector('.xbt-rules-scroll');
@@ -1147,6 +1300,7 @@ export default {
                     return;
                 }
                 if (d.add !== undefined) { draft.rules.push({ when: [{ kind: 'quoted' }], speaker: '{{char}}' }); paint({ reveal: draft.rules.length - 1 }); }
+                else if (d.condPick !== undefined) { const [ri, ci] = at(d.condPick); draft.rules[ri].when[ci].value = d.colour; paint(); }
                 else if (d.condAdd !== undefined) { draft.rules[Number(d.condAdd)].when.push({ kind: 'bold' }); paint(); }
                 else if (d.condRemove !== undefined) { const [ri, ci] = at(d.condRemove); draft.rules[ri].when.splice(ci, 1); if (!draft.rules[ri].when.length) draft.rules.splice(ri, 1); paint(); }
                 else if (d.up !== undefined) { const ri = Number(d.up); [draft.rules[ri - 1], draft.rules[ri]] = [draft.rules[ri], draft.rules[ri - 1]]; paint(); }
@@ -1189,8 +1343,9 @@ export default {
         const characterName = async (id) => (CoreAPI.getCharacterById?.(id) || await CoreAPI.ensureCharacterById?.(id).catch(() => null))?.name || '';
         // a setting changed in Settings, here or on another device, reaches the open window
         ctx.events.on('settings.changed', ({ keys, all }) => {
+            if (all || keys.includes('ext:breeze-tts:blockPlay')) paintBlockPlay();
             if (!view?.isOpen()) return;
-            if (all || keys.includes('ext:breeze-tts:autoRead')) view.syncAuto();
+            if (all || keys.includes('ext:breeze-tts:autoRead') || keys.includes('ext:breeze-tts:blockPlay')) view.syncAuto();
             if (all || keys.includes('ext:breeze-tts:tone')) view.syncTone();
             if (all || keys.includes('ext:breeze-tts:comfyUrl')) view.recheck();
         });
@@ -1226,7 +1381,11 @@ export default {
                                 <span class="cl-cwin-field-label">Read each new reply aloud</span>
                                 <input type="checkbox" class="cl-switch-input" data-auto><span class="cl-switch" aria-hidden="true"></span>
                             </label>
-                            <p class="cl-cwin-hint">A message's own menu has Read Aloud. The ComfyUI address and the model are in the Breeze TTS settings.</p>
+                            <label class="cl-cwin-field cl-cwin-toggle xbt-blocks-field">
+                                <span class="cl-cwin-field-label">Play buttons on each paragraph</span>
+                                <input type="checkbox" class="cl-switch-input" data-blocks><span class="cl-switch" aria-hidden="true"></span>
+                            </label>
+                            <p class="cl-cwin-hint">A message's own menu has Read Aloud, and a paragraph's own button reads just that paragraph. The ComfyUI address and the model are in the Breeze TTS settings.</p>
                         </div>
                         <div class="cl-cwin-block cl-hidden" data-people-block>
                             <span class="cl-cwin-label">Heard in this chat</span>
@@ -1249,6 +1408,8 @@ export default {
             const scope = $('[data-scope]');
             CoreAPI.initCustomSelect(scope);
             auto.addEventListener('change', () => ctx.settings.set('autoRead', auto.checked));
+            const blockSwitch = $('[data-blocks]');
+            blockSwitch.addEventListener('change', () => { ctx.settings.set('blockPlay', blockSwitch.checked); paintBlockPlay(); });
 
             const hasVoice = () => kept.has('narrator') || (!!context.character?.id && kept.has(context.character.id));
             const paintRead = () => {
@@ -1257,7 +1418,7 @@ export default {
                 btn.querySelector('i').className = `fa-solid ${on ? 'fa-volume-xmark' : 'fa-play'}`;
                 $('[data-read-label]').textContent = on ? 'Stop Reading' : 'Read the Newest Reply';
                 btn.disabled = !on && !hasVoice();
-                $('[data-status]').textContent = !on ? '' : reading.preparing ? (reading.naming === 'tone' ? 'Reading the scene\'s tone...' : reading.naming ? 'Naming the speakers...' : 'Preparing the first line...') : `Line ${reading.line} of ${reading.total}: ${reading.name ? `${reading.name}'s reply` : 'the reply'}`;
+                $('[data-status]').textContent = !on ? '' : reading.preparing ? (reading.ahead ? 'Getting ahead so the reply plays without pauses...' : reading.naming === 'tone' ? 'Reading the scene\'s tone...' : reading.naming ? 'Naming the speakers...' : 'Preparing the first line...') : `Line ${reading.line} of ${reading.total}: ${reading.name ? `${reading.name}'s reply` : 'the reply'}`;
             };
             const paintNote = () => {
                 const note = $('[data-note]');
@@ -1289,14 +1450,16 @@ export default {
             let peopleTurn = 0;
             let picking = null;
             let pickingIn = null;
+            // a colour picker opened from a row and not answered yet
+            let colouring = false;
             const paintPeople = async () => {
                 const turn = ++peopleTurn;
                 const chatId = context.chatId;
                 const ch = context.character;
                 const block = $('[data-people-block]');
                 if (!chatId || !ch?.id) { block.classList.add('cl-hidden'); return; }
-                let heard, set;
-                try { [heard, set] = await Promise.all([peopleOf(chatId), rulesFor(chatId)]); } catch { return; }
+                let heard, set, colours;
+                try { [{ people: heard, colours }, set] = await Promise.all([castOf(chatId), rulesFor(chatId)]); } catch { return; }
                 if (!open || context.chatId !== chatId || turn !== peopleTurn) return;
                 people = heard;
                 const names = namesSpeakers(set, { scenario: kind === 'scenario' });
@@ -1310,8 +1473,10 @@ export default {
                 $('[data-people-hint]').classList.toggle('cl-hidden', !!heard.length);
                 if (pickingIn !== chatId || !heard.some(p => p.name === picking)) picking = null;
                 if (picking && bodyEl.querySelector('[data-same-into]')) return;
+                // a redrawn row would close the open colour picker, so the rows wait for its answer
+                if (colouring && bodyEl.querySelector('[data-colour-of]')) return;
                 // focus stays on the verb it was on, found again by what it names
-                const keyOf = (el) => ['person', 'same', 'split'].map(k => (el?.dataset?.[k] !== undefined ? `${k}|${el.dataset[k]}|${el.dataset.aka || ''}` : '')).find(Boolean) || '';
+                const keyOf = (el) => ['person', 'same', 'split', 'colourOf'].map(k => (el?.dataset?.[k] !== undefined ? `${k}|${el.dataset[k]}|${el.dataset.aka || ''}` : '')).find(Boolean) || '';
                 const focused = keyOf(document.activeElement);
                 $('[data-people]').innerHTML = heard.map((p) => {
                     const id = personVoiceId(ch.id, p.name);
@@ -1322,11 +1487,13 @@ export default {
                     const pick = picking === p.name
                         ? `<span class="xbt-cast-pick"><select class="cl-select-fluid" data-same-into="${esc(p.name)}" aria-label="${esc(p.name)} is the same person as"><option value="">Choose a Person...</option>${others.map(o => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')}</select><button type="button" class="cl-cwin-btn-text" data-same-cancel>Cancel</button></span>`
                         : '';
-                    return `<li class="cl-cwin-row xbt-cast-row xbt-person-row"><span class="xbt-cast-who"><span class="xbt-cast-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="xbt-cast-state">${esc(state)}</span>${aka ? `<span class="xbt-cast-aka">Also called ${aka}</span>` : ''}</span>
+                    const known = colorOf((colours || []).find(c => [p.name, ...(p.aka || [])].some(n => n.toLowerCase() === String(c?.name || '').toLowerCase()))?.color);
+                    const swatch = `<input type="color" class="xbt-swatch xbt-person-colour${known ? '' : ' is-unset'}" data-colour-of="${esc(p.name)}" value="${known || '#808080'}" aria-label="${esc(p.name)}'s colour${known ? '' : ', none yet'}" title="${known ? `The colour ${esc(p.name)}'s lines are shown in` : 'No colour yet: pick the one their lines are shown in'}">`;
+                    return `<li class="cl-cwin-row xbt-cast-row xbt-person-row">${swatch}<span class="xbt-cast-who"><span class="xbt-cast-name" title="${esc(p.name)}">${esc(p.name)}</span><span class="xbt-cast-state">${esc(state)}</span>${aka ? `<span class="xbt-cast-aka">Also called ${aka}</span>` : ''}</span>
                         <span class="xbt-cast-verbs"><button type="button" class="cl-cwin-btn-text" data-person="${esc(p.name)}" aria-label="${v ? 'Change' : 'Make'} ${esc(p.name)}'s voice"${making.has(id) ? ' disabled' : ''}>${v ? 'Change' : 'Make a Voice'}</button>${others.length ? `<button type="button" class="cl-cwin-btn-text" data-same="${esc(p.name)}" aria-expanded="${picking === p.name}" aria-label="${esc(p.name)} is the same person as someone else">Same as...</button>` : ''}</span>${pick}</li>`;
                 }).join('');
                 for (const sel of bodyEl.querySelectorAll('[data-same-into]')) CoreAPI.initCustomSelect(sel);
-                if (focused) [...bodyEl.querySelectorAll('[data-person], [data-same], [data-split]')].find(b => keyOf(b) === focused)?.focus();
+                if (focused) [...bodyEl.querySelectorAll('[data-person], [data-same], [data-split], [data-colour-of]')].find(b => keyOf(b) === focused)?.focus();
             };
             const paintRules = async () => {
                 const chatId = context.chatId;
@@ -1386,6 +1553,9 @@ export default {
                 void paintRules();
             });
             bodyEl.addEventListener('click', async (ev) => {
+                if (ev.target.closest('[data-colour-of]')) { colouring = true; return; }
+                // a picker closed with nothing picked sends no event: the next click here lets the rows catch up
+                if (colouring) { colouring = false; void paintPeople(); }
                 const b = ev.target.closest('button');
                 if (!b) return;
                 if (b.dataset.read !== undefined) {
@@ -1425,8 +1595,14 @@ export default {
                 }
                 else if (b.dataset.verb === 'narrator') openVoice('narrator', 'Narrator');
             });
-            // Same as...: the name picked joins that person, whose voice and name win
             bodyEl.addEventListener('change', async (ev) => {
+                const swatch = ev.target.closest?.('[data-colour-of]');
+                if (swatch && context.chatId) {
+                    colouring = false;
+                    try { await setPersonColour(context.chatId, swatch.dataset.colourOf, swatch.value); } catch (e) { toast(`Couldn't set the colour: ${e.message}`, 'error'); void paintPeople(); }
+                    return;
+                }
+                // Same as...: the name picked joins that person, whose voice and name win
                 const sel = ev.target.closest?.('[data-same-into]');
                 if (!sel?.value || !context.chatId || !context.character?.id) return;
                 const into = sel.value;
@@ -1442,9 +1618,11 @@ export default {
             return {
                 show(next) {
                     open = true;
+                    colouring = false;
                     context = { chatId: next?.chatId || openChatId, character: next?.character || null };
                     if (reading.stop && reading.charId && reading.charId === context.character?.id && context.character.name) reading.name = context.character.name;
                     auto.checked = ctx.settings.get('autoRead') === true;
+                    blockSwitch.checked = ctx.settings.get('blockPlay') === true;
                     // another tab or device may have kept a voice or saved rules meanwhile
                     voicesRead = null;
                     rulesRead = null;
@@ -1454,6 +1632,7 @@ export default {
                 },
                 // the open chat moved on: its character named from its card
                 follow(chatId, charId) {
+                    colouring = false;
                     if (context.character?.id !== charId) {
                         const character = charId ? { id: charId, name: 'This character' } : null;
                         context = { chatId, character };
@@ -1461,7 +1640,7 @@ export default {
                     } else context = { ...context, chatId };
                     void refresh();
                 },
-                syncAuto() { auto.checked = ctx.settings.get('autoRead') === true; },
+                syncAuto() { auto.checked = ctx.settings.get('autoRead') === true; blockSwitch.checked = ctx.settings.get('blockPlay') === true; },
                 syncTone() { void paintRules(); void paintPeople(); },
                 // the character renamed while the window is open
                 renamed(ids) {
@@ -1475,7 +1654,7 @@ export default {
                     });
                 },
                 recheck() { void recheck(); },
-                rest() { open = false; picking = null; },
+                rest() { open = false; picking = null; colouring = false; },
                 isOpen: () => open,
             };
         }
@@ -1548,6 +1727,10 @@ export default {
                 </div>
                 <div class="settings-row">
                     <label><input type="checkbox" class="cl-switch-input" data-auto><span class="cl-switch" aria-hidden="true"></span> Read each new reply aloud</label>
+                </div>
+                <div class="settings-row">
+                    <label><input type="checkbox" class="cl-switch-input" data-blocks><span class="cl-switch" aria-hidden="true"></span> Play buttons on each paragraph on a phone</label>
+                    <span class="settings-hint">A paragraph's own button reads just that paragraph, from what was already read when it can. On a computer it shows when you point at the paragraph; on a phone, while this is on.</span>
                 </div>`;
             const url = el.querySelector('[data-url]');
             const checkRow = el.querySelector('[data-check-row]');
@@ -1594,6 +1777,9 @@ export default {
             const auto = el.querySelector('[data-auto]');
             auto.checked = ctx.settings.get('autoRead') === true;
             auto.addEventListener('change', () => ctx.settings.set('autoRead', auto.checked));
+            const blocks = el.querySelector('[data-blocks]');
+            blocks.checked = ctx.settings.get('blockPlay') === true;
+            blocks.addEventListener('change', () => { ctx.settings.set('blockPlay', blocks.checked); paintBlockPlay(); });
             const toneBox = el.querySelector('[data-tone]');
             toneBox.checked = toneOn();
             toneBox.addEventListener('change', () => ctx.settings.set('tone', toneBox.checked));
@@ -1615,5 +1801,6 @@ export default {
     dispose() {
         stopAll?.();
         stopAll = null;
+        document.documentElement?.classList.remove('xbt-blocks-on');
     },
 };

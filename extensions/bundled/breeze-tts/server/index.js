@@ -5,8 +5,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { engineFrom } from './comfyui.js';
-import { normalizeSet, personVoiceId } from '../client/rules.js';
-import { storyMessages, storyFrom, peopleWith, findMessages, peopleFound, peopleMerged, peopleJoined, peopleSplit, loreEntries, heardOf, STORY_INSTRUCTIONS, FIND_INSTRUCTIONS } from './story.js';
+import { normalizeSet, personVoiceId, colorOf } from '../client/rules.js';
+import { storyMessages, storyFrom, peopleWith, findMessages, peopleFound, peopleMerged, peopleJoined, peopleSplit, loreEntries, heardOf, called, STORY_INSTRUCTIONS, FIND_INSTRUCTIONS } from './story.js';
 
 const TEXT_MAX = 600;
 const DESC_MAX = 800;
@@ -339,7 +339,7 @@ export function register(router, ctx) {
             let people = [];
             req.db.transaction(() => {
                 const now = ctx.chatSlot.get(req.db, chatId);
-                people = peopleWith(now.people, story, lines, userName, charName);
+                people = peopleWith(now.people, story, lines, userName, scenario ? '' : charName);
                 if (JSON.stringify(people) !== JSON.stringify(now.people || [])) putPeople(req, chatId, now, people);
             })();
             res.json({ lines: story, people, userName, cached: false });
@@ -438,7 +438,11 @@ export function register(router, ctx) {
                 const now = ctx.chatSlot.get(req.db, chatId);
                 people = peopleMerged(now.people, found, chat.userName, scenario ? '' : chat.charName);
                 colours = [...(now.colours || [])];
-                for (const p of found) if (p.color && !colours.some(c => c.name.toLowerCase() === p.name.toLowerCase())) colours.push({ name: p.name, color: p.color });
+                // one colour a person: whoever has one already, under any of their names, keeps it
+                for (const p of found) {
+                    const who = heardOf(people).find(q => called(q, p.name));
+                    if (p.color && !colours.some(c => (who ? called(who, c.name) : c.name.toLowerCase() === p.name.toLowerCase()))) colours.push({ name: p.name, color: p.color });
+                }
                 putPeople(req, chatId, now, people, { colours: colours.slice(0, 60), found: true });
             })();
             res.json({ people, colours, found: found.filter(f => people.some(p => p.name.toLowerCase() === f.name.toLowerCase())).length, userName: chat.userName || '' });
@@ -504,6 +508,24 @@ export function register(router, ctx) {
             }
         }
         res.json({ people, carried });
+    });
+
+    // the reader's colour for a person heard here: first in the list, in place of any under their names
+    router.post('/chats/:chatId/colours', ctx.requireChat, (req, res) => {
+        const { chatId } = req.params;
+        const color = colorOf(req.body?.color);
+        const name = clean(req.body?.name, 60).toLowerCase();
+        if (!color || !name) return res.status(400).json({ error: 'name a person and a colour' });
+        let colours = null;
+        req.db.transaction(() => {
+            const now = ctx.chatSlot.get(req.db, chatId);
+            const person = heardOf(now.people).find(p => p.name.toLowerCase() === name);
+            if (!person) return;
+            colours = [{ name: person.name, color }, ...(Array.isArray(now.colours) ? now.colours : []).filter(c => !called(person, c?.name))].slice(0, 60);
+            putPeople(req, chatId, now, now.people, { colours });
+        })();
+        if (!colours) return res.status(400).json({ error: 'no one by that name is heard in this chat' });
+        res.json({ colours });
     });
 
     // a name taken back out of a person, heard as its own again
@@ -598,7 +620,7 @@ export function register(router, ctx) {
         const direction = engine.can.direct ? delivery : '';
         const cached = `cache/${hash(engine.identity, id, voice.version, direction, text)}.${engine.format.ext}`;
         const hit = bytesOf(req, cached);
-        if (hit) return res.json({ audio: hit.toString('base64'), mime: engine.format.mime, cached: true });
+        if (hit) return res.json({ audio: hit.toString('base64'), mime: engine.format.mime, seconds: engine.lengthOf?.(hit) ?? null, cached: true });
         const signal = signalOf(req, res);
         try {
             const speak = async (fresh, how = direction) => engine.speak({ text, ref: await refFor(req, engine, voice, signal, fresh), refText: voice.sample, delivery: how, seed: voice.seed }, signal);
@@ -615,7 +637,7 @@ export function register(router, ctx) {
             if (runaway(engine, bytes, text)) return res.status(422).json({ error: 'Breeze TTS garbled this line', garbled: true });
             f.write(cached, bytes);
             keepNewest(req, 'cache', CACHE_KEPT);
-            res.json({ audio: Buffer.from(bytes).toString('base64'), mime: engine.format.mime, cached: false });
+            res.json({ audio: Buffer.from(bytes).toString('base64'), mime: engine.format.mime, seconds: engine.lengthOf?.(bytes) ?? null, cached: false });
         } catch (e) { fail(res, e); }
     });
 }

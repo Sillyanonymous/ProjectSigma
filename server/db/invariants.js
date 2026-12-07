@@ -144,13 +144,13 @@ export const INVARIANTS = [
           return rows.length;
       } },
     // prompt assembly reads mes and the transcript shows swipes[swipe_id]: a row where they differ sends one text and shows another
-    { name: 'swipeActiveAligned', title: 'chat_messages: mes is the active alternate on every row with alternates', currentSchema: true,
+    { name: 'swipeActiveAligned', title: 'chat_messages: mes is the active swipe on every row with swipes', currentSchema: true,
       run: (db) => {
           const out = [];
           for (const r of db.prepare("SELECT chat_id, seq, data FROM chat_messages WHERE json_type(data, '$.swipes') = 'array' AND json_array_length(data, '$.swipes') > 0").iterate()) {
               let m; try { m = JSON.parse(r.data); } catch { out.push(`chat ${r.chat_id} seq ${r.seq}: data is not JSON`); continue; }
               const i = Math.min(Math.max(Number.isInteger(m.swipe_id) ? m.swipe_id : 0, 0), m.swipes.length - 1);
-              if (m.swipes[i] !== (typeof m.mes === 'string' ? m.mes : '')) out.push(`chat ${r.chat_id} seq ${r.seq}: mes is not alternate ${i} of ${m.swipes.length}`);
+              if (m.swipes[i] !== (typeof m.mes === 'string' ? m.mes : '')) out.push(`chat ${r.chat_id} seq ${r.seq}: mes is not swipe ${i} of ${m.swipes.length}`);
           }
           return out;
       } },

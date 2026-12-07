@@ -119,13 +119,13 @@ export async function startSigma({ extensions = [], accounts = null, prefix = 's
     // what one account's page sends: its cookie when there are accounts, and its tab's id when it has one
     const session = (handle, cookie = null, clientId = null) => {
         const own = { ...(cookie ? { Cookie: cookie } : {}), ...(clientId ? { 'X-CL-Client': clientId } : {}) };
-        // the app's apiRequest as a module gets it: a path under /api, a method, a JSON body or raw bytes, the Response
-        const apiRequest = (endpoint, method = 'GET', data = null, opts = {}) => fetch(`${base}/api${endpoint}`, {
-            method,
-            headers: { ...(opts.raw ? (opts.headers || {}) : jsonHeaders), ...own },
-            body: data == null ? undefined : (opts.raw ? data : JSON.stringify(data)),
-            signal: opts.signal,
-        });
+        // the app's apiRequest as a module gets it: a path under /api, a JSON or raw body, other options and headers merged in
+        const apiRequest = (endpoint, method = 'GET', data = null, opts = {}) => {
+            const { headers: extra, raw, ...rest } = opts;
+            const headers = { ...jsonHeaders, ...(extra || {}), ...own };
+            if (raw && !extra?.['Content-Type']) delete headers['Content-Type'];
+            return fetch(`${base}/api${endpoint}`, { method, ...rest, headers, ...(data == null ? {} : { body: raw ? data : JSON.stringify(data) }) });
+        };
         const api = async (endpoint, method = 'GET', data = null) => {
             const resp = await apiRequest(endpoint, method, data);
             return { status: resp.status, body: await resp.json().catch(() => null) };

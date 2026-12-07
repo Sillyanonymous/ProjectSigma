@@ -5,7 +5,9 @@ are open and welcome.
 
 ## Issues
 
-Bug reports, questions and ideas all go in the issue tracker. A good bug report
+Bug reports, questions and ideas all go in the issue tracker. For now that is
+the reports-and-requests forum on [the project's Discord](https://discord.gg/YpWrpqT4DF),
+one thread per report or idea. A good bug report
 names what you did, what you expected and what happened instead, with the
 version from Settings > Info and, where it helps, a screenshot or the server's
 log lines. Search the open issues first; a thumbs-up on an existing one counts.

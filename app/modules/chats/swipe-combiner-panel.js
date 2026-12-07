@@ -1,22 +1,22 @@
-// Combine a message's alternates into one new reply; it lands as a fresh swipe, so nothing it replaces is touched.
+// Combine a message's swipes into one new reply; it lands as a fresh swipe, so nothing it replaces is touched.
 
 import CoreAPI from '../core-api.js';
 import { mountChatWindow, wireCwinInputGrow, openChatWindow, closeChatWindow, registerChatWindow } from './window.js';
 
 
-const DEFAULT_INSTRUCTION = 'Combine the strongest elements of all the drafts into a single best version.';
+const DEFAULT_INSTRUCTION = 'Combine the strongest elements of all the swipes into a single best version.';
 
 // No roleplay preamble: unlike ST's quiet prompts this is a standalone request, so there
 // is no chat context to break out of.
-const COMBINE_TEMPLATE = `{{name}}'s latest reply has several alternative drafts, numbered below.
+const COMBINE_TEMPLATE = `{{name}}'s latest reply has several swipes (other versions of the same reply), numbered below.
 
 {{swipes}}
 
 Task: write one new reply for {{name}} following this instruction: {{instruction}}
 
-Use only material from the drafts unless the instruction says otherwise. Keep their voice, tense, formatting, and a similar length. Output only the new reply text, with no draft numbers, labels, or commentary.`;
+Use only material from the swipes unless the instruction says otherwise. Keep their voice, tense, formatting, and a similar length. Output only the new reply text, with no swipe numbers, labels, or commentary.`;
 
-/** Function replacers (no '$' patterns), swipes substituted LAST, drafts keep their 1-based numbers to match the cluster. */
+/** Function replacers (no '$' patterns), swipes substituted LAST, each keeps its 1-based number to match the cluster. */
 function buildCombinePrompt(swipes, includedIndices, instruction, name) {
     const block = includedIndices.map(i => `[Swipe ${i + 1}]\n${swipes[i]}`).join('\n\n');
     return COMBINE_TEMPLATE
@@ -63,7 +63,7 @@ function buildPanelHTML() {
                     <textarea id="cswInstruction" rows="1"
                         placeholder="Guide the mix (optional)"></textarea>
                     <button type="button" class="cl-cwin-send" id="cswGenerate" data-csw-act="generate"
-                        title="Generate the combined draft (Enter)" aria-label="Generate the combined draft">
+                        title="Generate the combined reply (Enter)" aria-label="Generate the combined reply">
                         <i class="fa-solid fa-wand-magic-sparkles"></i>
                     </button>
                     <button type="button" class="cl-cwin-send is-stop hidden" id="cswStop" data-csw-act="stop"

@@ -12,7 +12,7 @@ export function regexWrite(db, chatId, text, opts = {}) {
     return regexWriteAll(db, chatId, [text], opts)[0];
 }
 
-/** Several texts of one chat through one write pass, its scripts and macros read once (a greeting and its alternates). */
+/** Several texts of one chat through one write pass, its scripts and macros read once (a greeting and its swipes). */
 export function regexWriteAll(db, chatId, texts, { pass = 'save', where = PLACE.aiOutput, charName, edited = false } = {}) {
     if (!texts.some(t => typeof t === 'string' && t)) return texts;
     const scripts = scriptsForChat(db, chatId)?.active || [];

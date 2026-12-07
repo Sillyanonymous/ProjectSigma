@@ -19,7 +19,7 @@ function branchName(db, charId, parentName) {
 
 /**
  * Branch a chat at one of its messages: the transcript up to it, with the chat's settings, books, wallpaper and gallery.
- * @param {number} [opts.swipeId] the alternate the branch's last message shows; one it does not hold refuses (400)
+ * @param {number} [opts.swipeId] the swipe the branch's last message shows; one it does not hold refuses (400)
  * @param {number} [opts.messageId] the message branched from; another at that seq now refuses (409)
  * @returns {{ id: string, name: string } | null} null when the chat or the message is not there
  */
@@ -30,9 +30,9 @@ export function branchChat(db, paths, chatId, seq, { swipeId = null, messageId =
     if (rows.at(-1)?.seq !== seq) return null;
     refuseUnlessShown(rows.at(-1), messageId);
     const last = rows.at(-1).msg;
-    // refused, never clamped as a pick clamps: a clamp would branch on another alternate than the one asked for
+    // refused, never clamped as a pick clamps: a clamp would branch on another swipe than the one asked for
     if (swipeId !== null && !(Number.isInteger(swipeId) && swipeId >= 0 && Array.isArray(last.swipes) && swipeId < last.swipes.length)) {
-        throw httpError(400, 'swipeId is not an alternate of that message');
+        throw httpError(400, 'swipeId is not a swipe of that message');
     }
     // an unreadable blob starts the branch bare
     const metadata = chatMetadataOf(parent.chat_metadata);

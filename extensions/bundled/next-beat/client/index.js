@@ -129,6 +129,9 @@ export default {
             menu = document.createElement('div');
             menu.id = menuId;
             menu.className = 'dropdown-menu nb-menu';
+            // the surface the button stands on names the look of its lists; the menu sits on the body, so it carries the name
+            const surface = anchor?.closest?.('[data-list-surface]')?.dataset.listSurface;
+            if (surface) menu.dataset.surface = surface;
             menu.setAttribute('role', 'menu');
             menu.setAttribute('aria-label', label);
             menu.innerHTML = groups.map(g => `<div class="dropdown-section-title">${esc(g.title)}</div>${g.note ? `<p class="nb-menu-note">${esc(g.note)}</p>` : ''}${g.items.map(it => row(it, 'dropdown-item')).join('')}`).join('');

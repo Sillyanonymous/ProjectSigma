@@ -765,12 +765,12 @@ function judgeChatAt(db, chatId, snapshot, c, shown, self, later, given) {
                 return { status: 'superseded', reason: 'this text was already changed by an applied proposal from this reply', before: live, ...res };
             }
             if (span.hits === 0 && !relocated) {
-                // quoted from a draft the reader is not on: say which, or the model re-quotes it
+                // quoted from a swipe the reader is not on: say which, or the model re-quotes it
                 const swipes = Array.isArray(msg.swipes) ? msg.swipes : [];
                 const active = Math.min(Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0, Math.max(swipes.length - 1, 0));
-                const draft = swipes.findIndex((s, i) => i !== active && findSpan(String(s || ''), String(c.find)).hits === 1);
-                if (draft >= 0) {
-                    return { status: 'ambiguous', reason: `that text is in draft ${draft + 1} of the message, not the active draft ${active + 1}; quote the active draft as the excerpt shows it`, before: live, ...res };
+                const other = swipes.findIndex((s, i) => i !== active && findSpan(String(s || ''), String(c.find)).hits === 1);
+                if (other >= 0) {
+                    return { status: 'ambiguous', reason: `that text is in swipe ${other + 1} of the message, not the active swipe ${active + 1}; quote the active swipe as the excerpt shows it`, before: live, ...res };
                 }
             }
             return { status: 'ambiguous', reason: unplaced(span, 'text', 'message', 'the excerpt'), before: live, ...res };
@@ -1233,7 +1233,7 @@ function applyChat(db, chatId, p, computed) {
     }
     const msg = chatRow(db, chatId, seq);
     const next = { mes: computed.after };
-    // mes IS the active alternate; write both or the server puts the old text back
+    // mes IS the active swipe; write both or the server puts the old text back
     if (Array.isArray(msg?.swipes) && msg.swipes.length > 1) {
         const active = Math.min(msg.swipe_id ?? 0, msg.swipes.length - 1);
         const swipes = msg.swipes.slice();

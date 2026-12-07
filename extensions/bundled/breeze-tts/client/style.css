@@ -326,6 +326,28 @@ html.cl-mobile .xbt-band-verbs .xbt-verb-word {
 .xbt-delivery {
     width: 100%;
 }
+/* the open chat's people by their colours, under a colour condition: one tap fills it */
+.xbt-colour-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs);
+    flex-basis: 100%;
+}
+.xbt-colour-chip::before {
+    content: '';
+    width: var(--space-sm-md);
+    height: var(--space-sm-md);
+    border-radius: 50%;
+    background: var(--xbt-dot);
+    flex-shrink: 0;
+}
+/* the chip holding the condition's colour: said in either button style, and kept under the pointer */
+.xbt-colour-chips .cl-btn.xbt-colour-chip.is-on,
+.xbt-colour-chips .cl-btn.xbt-colour-chip.is-on:hover:not(:disabled) {
+    color: var(--accent);
+    background: var(--cl-accent-tint);
+    border-color: var(--accent);
+}
 .xbt-swatch {
     width: var(--touch-target-slim);
     height: var(--touch-target-slim);
@@ -443,6 +465,13 @@ html.cl-mobile .xbt-band-verbs .xbt-verb-word {
     flex-wrap: wrap;
     align-items: center;
 }
+.xbt-person-row > .xbt-person-colour {
+    flex: 0 0 auto;
+}
+/* no colour known yet: the swatch is there to set one, dimmed */
+.xbt-person-colour.is-unset {
+    opacity: 0.4;
+}
 .xbt-person-row > .xbt-cast-who {
     flex: 1 1 12rem;
 }
@@ -524,7 +553,61 @@ html.cl-mobile .xbt-band-verbs .xbt-verb-word {
     overflow-wrap: anywhere;
 }
 
+/* ======================================== a paragraph's own play button, in the conversation */
+/* the code block copy button's ceiling: out of sight at rest, shown on pointing at its paragraph */
+.xbt-para-play {
+    position: relative;
+    margin: 0;
+    padding: 0 0 0 var(--space-xs);
+    border: 0;
+    background: none;
+    cursor: pointer;
+    color: var(--cl-chat-narration);
+    font-size: var(--font-xs);
+    line-height: 1;
+    opacity: 0;
+    transition: opacity var(--dur-chat) ease, color var(--dur-chat) ease;
+}
+:hover > .xbt-para-play,
+.xbt-para-play:focus-visible {
+    opacity: 0.4;
+}
+.xbt-para-play:hover {
+    opacity: 0.8;
+    color: var(--accent);
+}
+.xbt-reading {
+    border-radius: var(--radius-sm);
+    background: rgba(var(--accent-rgb), 0.08);
+}
+.xbt-reading > .xbt-para-play {
+    opacity: 0.8;
+    color: var(--accent);
+}
+/* the window's switch for them is a phone's: on a computer pointing shows them */
+html:not(.cl-mobile) .xbt-blocks-field {
+    display: none;
+}
+
 /* ======================================== phone */
+/* no hover on touch: the buttons show only while the switch is on, each with a full hit area that leaves the line's height */
+html.cl-mobile .xbt-para-play {
+    display: none;
+}
+html.cl-mobile.xbt-blocks-on .xbt-para-play {
+    display: inline;
+    opacity: 0.7;
+    touch-action: manipulation;
+}
+html.cl-mobile .xbt-para-play::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    transform: translate(-50%, -50%);
+}
 html.cl-mobile .xbt-take {
     min-height: var(--touch-target-min);
 }
@@ -574,6 +657,9 @@ html.cl-mobile .xbt-cond-input {
 }
 html.cl-mobile .xbt-cond-input .xbt-cond-value {
     flex: 1;
+}
+html.cl-mobile .xbt-cond .xbt-colour-chips {
+    order: 2;
 }
 html.cl-mobile .xbt-cond .xbt-cond-why {
     order: 3;

@@ -1637,6 +1637,11 @@ class ChartavernBrowseView extends BrowseView {
         return loadCharacters(false);
     }
 
+    // the id is the name this site searches a creator by
+    browseCreatorFromManager(creator) {
+        filterByAuthor(creator.id);
+    }
+
     // The author name rides the keyword query, so the one loader already lands in scope;
     // the stash keeps the term the entry overwrites.
     get creatorScope() {

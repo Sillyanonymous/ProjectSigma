@@ -485,7 +485,7 @@ export function mountTimeline(host, { ctx, onOpenChat, onStyleChanged, compact =
         if (!state.panelOpen) setPanelOpen(true);
     }
 
-    // a moment's unused swipes: every alternate of its messages, each one a chat away
+    // a moment's unused swipes: every swipe of its messages, each one a chat away
     function showGhost(g) {
         if (!g) { showChats(); return; }
         state.panel = 'roads';
@@ -493,7 +493,7 @@ export function mountTimeline(host, { ctx, onOpenChat, onStyleChanged, compact =
         state.pick = { chatId: preferredChat(g.of), seq: g.of.last, ghost: true };
         for (const el of cards.querySelectorAll('.is-selected')) el.classList.remove('is-selected');
         cards.querySelector(`[data-ghost="${g.id}"]`)?.classList.add('is-selected');
-        // a hidden ghost may cover several swiped messages: one group each, alternates keeping their flat index
+        // a hidden ghost may cover several swiped messages: one group each, swipes keeping their flat index
         let at = 0;
         const groups = g.groups.map(grp => ({ ...grp, items: grp.alts.map(a => ({ a, i: at++ })) }));
         const first = groups[0];

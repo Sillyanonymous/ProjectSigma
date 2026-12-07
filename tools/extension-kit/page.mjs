@@ -153,7 +153,7 @@ async function buildPage({ apiRequest, base, dataDir, cookie = null, clientId = 
         registry: H.R,
         /** the shell the extension is handed; replace a member a test needs */
         CoreAPI: C,
-        /** what the shell was asked: toasts, opened chats, overlays, confirms, the shell's commands */
+        /** what the shell was asked: toasts, opened chats, overlays, confirms, the shell's commands, the gallery hosts registered */
         log: H.log,
         /** what the stand-ins answer: a confirm, whether the page is a phone's */
         answers,

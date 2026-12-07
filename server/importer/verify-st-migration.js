@@ -258,7 +258,7 @@ export function verifyStMigration(userDir, db, paths, { files = null, mediaBytes
                 const greeted = expandSuppliedGreeting(db, { charId, name: chatName, header, chatId: chat.id }, messages);
                 const n = Math.min(rows.length, messages.length);
                 for (let i = 0; i < n; i++) {
-                    // the store aligns the active alternate to mes on import, so the source is compared in that shape
+                    // the store aligns the active swipe to mes on import, so the source is compared in that shape
                     if (!deepEqual(JSON.parse(rows[i].data), alignActiveSwipe(greeted.messages[i]))) {
                         flag(`${file}: chat "${chatName}" message ${i} diverges from source`, 'chat');
                         break;

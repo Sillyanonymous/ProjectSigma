@@ -23,6 +23,8 @@ function heroSize() {
 
 let panelInjected = false;
 let panelOpen = false;
+// whether the chat is on screen, asked of the conversation: parked behind another view, the gallery answers no key
+let chatOnScreen = () => true;
 
 let _char = null;
 let _chatId = null;     // the chat whose own gallery shows beside the character's
@@ -840,7 +842,7 @@ function openOptions(e) {
 
 // heard in the capture phase, ahead of the conversation, which leaves a key this one took
 function onKeydown(e) {
-    if (!panelOpen) return undefined;
+    if (!panelOpen || !chatOnScreen(e)) return undefined;
     const typing = e.target?.matches?.('input, textarea, select, [contenteditable]');
     if (!typing && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
@@ -1120,7 +1122,8 @@ function followCharacter(detail) {
     render();
 }
 
-function init() {
+function init({ onScreen } = {}) {
+    if (typeof onScreen === 'function') chatOnScreen = onScreen;
     // this tab's own (a paperclip upload, an Attach copy) as well as another tab's
     registerFeedPatcher('attachment', followChatPictures, { own: 'both' });
     document.addEventListener('cl-chat-sight', () => { if (panelOpen) syncItemActs(); });

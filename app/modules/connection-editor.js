@@ -202,7 +202,7 @@ function modelControlHtml(state) {
     if (Array.isArray(models) && models.length) {
         const ids = models.map(m => m.id);
         // the eye marks a model the endpoint's own list says sees pictures
-        return `<select class="cl-select-fluid" data-ce="model" aria-label="Model">
+        return `<select class="cl-select-fluid" data-ce="model" aria-label="Model" data-search="Search models" data-search-free>
             ${models.map(m => `<option value="${esc(m.id)}"${current === m.id ? ' selected' : ''}${m.vision === true ? ' data-icon="fa-solid fa-eye" title="Sees pictures"' : ''}>${esc(m.id)}${m.contextLength ? ` (${Math.round(m.contextLength / 1024)}k)` : ''}</option>`).join('')}
             ${ids.includes(current) ? '' : `<option value="${esc(current)}" selected>${esc(current || '(unset)')}</option>`}
         </select>`;

@@ -359,7 +359,7 @@
                 <div id="chatsGroupedView" class="chats-grouped-view hidden">
                     <!-- Grouped chat cards will be injected here -->
                 </div>
-                <div id="chatsConversation" class="chat-conv hidden">
+                <div id="chatsConversation" class="chat-conv hidden" data-list-surface="chat">
                     <div class="chat-conv-backdrop"></div>
                     <div id="chatConvWindow" class="chat-conv-window">
                         <div class="chat-conv-header" id="chatConvHeader">
@@ -1159,7 +1159,7 @@ https://jannyai.com/characters/uuid_slug
 
     <!-- Localize Media Modal -->
     <div id="localizeModal" class="cl-modal">
-        <div class="cl-modal-content import-modal-content">
+        <div class="cl-modal-content import-modal-content localize-modal-content">
             <div class="cl-modal-header">
                 <h3><i class="fa-solid fa-download"></i> Download Remote Media</h3>
                 <button class="cl-modal-close" id="closeLocalizeModal" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
@@ -1215,7 +1215,7 @@ https://jannyai.com/characters/uuid_slug
                 </div>
                 
                 <!-- Results Phase -->
-                <div id="bulkAutoLinkResults" class="bulk-auto-link-phase hidden">
+                <div id="bulkAutoLinkResults" class="bulk-auto-link-phase bulk-auto-link-results hidden">
                     <div class="cl-cwin-tabs bulk-auto-link-tabs" role="tablist" aria-label="Show">
                         <button type="button" role="tab" class="cl-cwin-tab is-on" data-tab="confident" aria-selected="true">
                             <i class="fa-solid fa-check-circle" aria-hidden="true"></i> <span>Confident (<span id="bulkAutoLinkConfidentTabCount">0</span>)</span>
@@ -1343,9 +1343,16 @@ https://jannyai.com/characters/uuid_slug
                 <h3><i class="fa-solid fa-gear"></i> Settings</h3>
                 <div class="settings-search-bar">
                     <i class="fa-solid fa-search"></i>
-                    <input type="search" id="settingsSearchInput" class="glass-input" placeholder="Search..." autocomplete="one-time-code">
+                    <input type="search" id="settingsSearchInput" class="glass-input" placeholder="Search..." autocomplete="one-time-code" data-escape-clears>
                 </div>
                 <button class="cl-modal-close" id="closeSettingsModal" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="settings-band is-warn settings-unread-band hidden" id="settingsUnreadBand" role="status">
+                <i class="fa-solid fa-triangle-exclamation settings-band-icon"></i>
+                <div class="settings-band-text">
+                    <span class="settings-band-when">Your settings could not be read</span>
+                    <span class="settings-band-sub">Nothing you change here is saved until they can be. The app keeps trying.</span>
+                </div>
             </div>
             <div class="settings-layout">
                 <!-- Settings Sidebar Navigation -->
@@ -1566,6 +1573,12 @@ https://jannyai.com/characters/uuid_slug
                                     <input type="checkbox" class="cl-switch-input" id="settingsExpandCreatorNotes"><span class="cl-switch" aria-hidden="true"></span> Expand creator's notes by default
                                 </label>
                                 <span class="settings-hint">Automatically expand the creator's notes section when opening character details.</span>
+                            </div>
+                            <div class="settings-row">
+                                <label>
+                                    <input type="checkbox" class="cl-switch-input" id="settingsFitPreviewImages"><span class="cl-switch" aria-hidden="true"></span> Fit images to the preview
+                                </label>
+                                <span class="settings-hint">In creator's notes and site descriptions, a picture is never taller than the part of the preview you can see.</span>
                             </div>
                             <div class="settings-row" data-platform="mobile">
                                 <label>
@@ -1888,6 +1901,10 @@ https://jannyai.com/characters/uuid_slug
                         <div class="settings-group" id="providerOrderGroup">
                             <div class="settings-group-title"><i class="fa-solid fa-arrow-down-short-wide"></i> Provider Order &amp; Defaults</div>
                             <p class="settings-hint u-mb-md">Drag to reorder. The Online tab opens on the first one unless General > View Defaults names another.</p>
+                            <div class="provider-order-head" aria-hidden="true">
+                                <span>Site</span>
+                                <div class="provider-order-cols"><span>View</span><span>Sort</span><span>Hide Owned</span><span>Hide Possible</span></div>
+                            </div>
                             <div id="providerOrderList" class="provider-order-list">
                                 <!-- Populated dynamically by JS -->
                             </div>

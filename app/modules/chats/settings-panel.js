@@ -139,6 +139,25 @@ const FIELDS = [
         ],
     },
     {
+        group: 'Prompt manager',
+        icon: 'fa-sliders',
+        note: 'The colours its groups and sub-groups wear, so a long preset reads at a glance.',
+        items: [
+            {
+                key: 'chatPromptGroupColor',
+                label: 'Group colour',
+                kind: 'color',
+                hint: 'A group\'s heading and the blocks directly under it.',
+            },
+            {
+                key: 'chatPromptSubgroupColor',
+                label: 'Sub-group colour',
+                kind: 'color',
+                hint: 'A sub-group\'s heading and its blocks, inside a group.',
+            },
+        ],
+    },
+    {
         group: 'Context budget',
         icon: 'fa-gauge-high',
         note: 'The prompt is bounded by tokens and by nothing else. There is no message count and no way to '
@@ -306,6 +325,17 @@ function controlHtml(f) {
             <label class="cl-cwin-field-label" for="cstSet_${esc(f.key)}">${esc(f.label)}</label>
             <input type="number" id="cstSet_${esc(f.key)}" class="cl-cwin-input cl-cwin-field-control cl-cwin-num"
                 data-set="${esc(f.key)}" ${f.attrs || ''} value="${esc(v ?? '')}">
+        </div>`;
+    }
+    if (f.kind === 'color') {
+        const fallback = CoreAPI.getDefaultSetting(f.key);
+        const hex = /^#[0-9a-f]{6}$/i.test(String(v)) ? v : fallback;
+        return `<div class="cl-cwin-field">
+            <label class="cl-cwin-field-label" for="cstSet_${esc(f.key)}">${esc(f.label)}</label>
+            <span class="cl-cwin-color cl-cwin-fieldrow">
+                <input type="color" id="cstSet_${esc(f.key)}" class="cl-cwin-color-input" data-set="${esc(f.key)}" value="${esc(hex)}">
+                <button type="button" class="cl-cwin-btn-text" data-set-reset="${esc(f.key)}" title="Back to the default colour" aria-label="Reset ${esc(f.label)}"${String(hex).toLowerCase() === String(fallback).toLowerCase() ? ' disabled' : ''}><i class="fa-solid fa-rotate-left"></i></button>
+            </span>
         </div>`;
     }
     if (f.kind === 'textarea') {
@@ -478,6 +508,9 @@ function onSettingInput(el) {
         CoreAPI.setSetting(key, next);
         el.value = String(next);
     } else { CoreAPI.setSetting(key, el.value); }
+    // a colour's reset is live only while the colour is not the default
+    const reset = el.type === 'color' ? el.parentElement?.querySelector('[data-set-reset]') : null;
+    if (reset) reset.disabled = el.value.toLowerCase() === String(CoreAPI.getDefaultSetting(key)).toLowerCase();
     if (FIELDS.some(g => g.items.some(f => f.needs === key))) syncFieldNeeds();
     // The conversation decides what a change means; that knowledge lives beside the renderer.
     _onChange?.(key);
@@ -535,6 +568,12 @@ function injectPanel() {
         const remove = e.target.closest('[data-head-remove]');
         if (remove) HeaderLayout.removeDivider(remove.dataset.headRemove);
         if (e.target.closest('[data-head-reset]')) void HeaderLayout.resetHeader();
+        const reset = e.target.closest('[data-set-reset]');
+        const field = reset && sheet.querySelector(`[data-set="${reset.dataset.setReset}"]`);
+        if (field) {
+            field.value = CoreAPI.getDefaultSetting(reset.dataset.setReset);
+            onSettingInput(field);
+        }
     });
 
     // 'change' rather than 'input': a text field written on every keystroke would issue a
@@ -551,6 +590,8 @@ function injectPanel() {
     // a range's readout tracks the thumb on input; the write still waits for change
     sheet?.addEventListener('input', (e) => {
         const el = e.target;
+        // a colour shows where it is used while the picker is still open
+        if (el?.type === 'color' && el.dataset.set) { onSettingInput(el); return; }
         if (el?.type !== 'range' || !el.dataset.set) return;
         const f = FIELDS.flatMap(g => g.items).find(x => x.key === el.dataset.set);
         const out = sheet.querySelector(`[data-readout="${el.dataset.set}"]`);

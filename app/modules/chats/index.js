@@ -46,6 +46,7 @@ let _chatRows = new Map();        // id -> server row, in the answer's order
 let _chatsTotal = null;           // the first page's count; null until it answers
 let _chatsCursor = null;          // the last page's nextCursor; null at the end
 let _chatsQueryKey = '';          // the params the loaded pages answer
+let _chatListOwed = false;        // rows changed elsewhere while the list was covered or off the view
 let currentGrouping = 'flat'; // 'flat' or 'grouped'
 let currentChatSort = 'recent';
 let _modalChatsChar = null;
@@ -118,7 +119,7 @@ function forgetChatsLocally(chatIds) {
         if (_chatRows.delete(id) && _chatsTotal !== null) _chatsTotal = Math.max(0, _chatsTotal - 1);
     }
     // the conversation can be parked behind another view, so a delete from any surface takes the open pane too
-    if (_convChatId && chatIds.includes(_convChatId)) closeConversation();
+    if (_convChatId && chatIds.includes(_convChatId)) closeConversation({ reask: false });
     else repaintChatListIfVisible();
 }
 
@@ -332,8 +333,11 @@ async function patchChatsFromFeed(records) {
     // view, the next entry re-reads anyway
     const listShowing = CoreAPI.getCurrentView() === 'chats' && !isConversationOpen();
     const reread = new Set([...draftOnly, ...worldsMoved].filter(id => _chatRows.has(id)));
-    if ((everything || touched.size || charsMoved || (booksMoved && rules.has('chatLorebook'))) && _chatRows.size && listShowing) await loadAllChats(true);
+    const moved = !!((everything || touched.size || charsMoved || (booksMoved && rules.has('chatLorebook'))) && _chatRows.size);
+    if (moved && listShowing) await loadAllChats(true);
     else if (reread.size && listShowing) await convRereadRowsOf(reread);
+    // under a conversation the way back pays this; off the view the next entry re-reads anyway
+    if ((moved || reread.size) && !listShowing) _chatListOwed = true;
     if (modalChatsTabShowing() && (everything || touchedChars.has(_modalChatsChar.id) || _modalChatsList.some(c => touched.has(c.id) || worldsMoved.has(c.id)))) {
         await fetchCharacterChats(_modalChatsChar, { background: true });
     }
@@ -392,6 +396,27 @@ async function convRereadRowsOf(chatIds) {
         } catch { /* the row keeps its text until the next read */ }
     }
     repaintChatListIfVisible();
+}
+
+// back from a conversation: the chat left is read again, and the page with it once its row moved or other rows are owed
+async function chatsFollowClosed(chatId) {
+    const held = _chatRows.get(chatId);
+    const current = chatsQueryParams().toString() === _chatsQueryKey;
+    let page = _chatListOwed || !held || !current;
+    if (held && current) {
+        try {
+            // a chat's detail is its list row and its messages; the group's count is the grouped page's alone
+            const resp = await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}?msgTail=1`, 'GET');
+            if (resp.ok && _chatRows.has(chatId)) {
+                const now = await resp.json();
+                for (const k of ['messages', 'msgOffset', 'msgLimit', 'msgTail', 'embeddedLorebook']) delete now[k];
+                if ('charChatCount' in held) now.charChatCount = held.charChatCount;
+                page ||= chatRowSignature(now) !== chatRowSignature(held);
+                _chatRows.set(chatId, now);
+            }
+        } catch { /* the row stands as held until the next read */ }
+    }
+    if (page && CoreAPI.getCurrentView() === 'chats') await loadAllChats(true);
 }
 
 // the open chat's row changed elsewhere: name to the header, persona over your turns, metadata to the card mark; never the draft
@@ -949,6 +974,7 @@ async function fetchChatsPage(params, { gen, background = false, after = null } 
             renderChats({ appended: data.items || [] });
             return;
         }
+        _chatListOwed = false;
 
         // a background re-ask whose head is unchanged refreshes in place and keeps the pages behind; a changed head starts over
         const ids = (data.items || []).map(r => r.id);
@@ -1628,6 +1654,16 @@ function convApplyAmbientMotion() {
         'cl-no-ambient', CoreAPI.getSetting('chatAmbientMotion') === false);
 }
 
+// the Prompt manager's group and sub-group colours, handed to its sheet as rgb triples; a value that is no colour reads the default
+function convApplyPromptColours() {
+    // on the sheet's own panel once it exists: a property set on the conversation restyles every message per write
+    const host = document.getElementById('chatPromptPanel') || document.getElementById('chatsConversation');
+    for (const [key, name] of [['chatPromptGroupColor', '--cpm-group-rgb'], ['chatPromptSubgroupColor', '--cpm-sub-rgb']]) {
+        const hex = [CoreAPI.getSetting(key), CoreAPI.getDefaultSetting(key)].find(v => /^#[0-9a-f]{6}$/i.test(String(v)));
+        if (hex) host?.style.setProperty(name, hex.slice(1).match(/../g).map(h => parseInt(h, 16)).join(', '));
+    }
+}
+
 // whether the chat paints a reply as it is written; off, the row waits with its status and the reply lands whole
 const convStreams = () => convSwitchOn('chatStreaming');
 
@@ -1790,6 +1826,8 @@ async function openConversation(chat) {
 
     // opening over an open chat: tear the old one down first (its stream, its composer line) while its id is current
     if (_convChatId && _convChatId !== chat.id) {
+        // the chat left this way is not the one Back re-reads, so the list is owed its page
+        _chatListOwed = true;
         convAbortGeneration();
         _convStaleWhileBusy = false;
         _convOwedBehindOwn = false;
@@ -1869,6 +1907,7 @@ async function openConversation(chat) {
 
     convApplyMeasure();
     convApplyAmbientMotion();
+    convApplyPromptColours();
     convApplySmoothStreaming();
     convApplyStreaming();
     convApplyDisplayOptions();
@@ -2024,8 +2063,9 @@ function convClearProfileNote() {
     _convProfileNote = null;
 }
 
-function closeConversation() {
+function closeConversation({ reask = true } = {}) {
     if (!isConversationOpen()) return;
+    const closedId = _convChatId;
     convAbortGeneration();
     _convStaleWhileBusy = false;
     _convOwedBehindOwn = false;
@@ -2076,10 +2116,27 @@ function closeConversation() {
     // Rebuild the grid rather than un-hiding it: layout, lens, sort and the
     // active search term may all have changed while the conversation was open.
     renderChats();
+    // the list was not asked while covered; a caller that forgot the chat itself re-reads or needs nothing
+    if (reask && closedId && CoreAPI.getCurrentView() === 'chats') void chatsFollowClosed(closedId);
 }
 
 // leaving the chats view PARKS the conversation (the stream keeps going); closeConversation is the real teardown
 let _convSuspended = false;
+// on screen is open and not parked: what the chat's page-level key listeners ask before they act
+function convOnScreen() { return isConversationOpen() && !_convSuspended; }
+// in front: on screen, no other screen's dialog drawn over it; a menu, the selection bar or an undrawn entry covers nothing
+function convInFront() {
+    return convOnScreen() && !CoreAPI.hasOpenOverlay(el => el.id === 'multiSelectToolbar' || !!el.closest('#chatsView') || el.matches('.cl-context-menu, .dropdown-menu')
+        // the one read of the page, for another screen's open entry: one left open in a hidden view is not drawn
+        || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden');
+}
+// the gallery's keys rest with the chat's; in front reads the page, so only an arrow or a key of the gallery asks it
+const GALLERY_KEYS = Keymap.DEFAULTS.filter(a => a.scope === 'chatGallery').map(a => a.id);
+function convGalleryInFront(e) {
+    if (!convOnScreen()) return false;
+    const own = e.key === 'ArrowLeft' || e.key === 'ArrowRight' || GALLERY_KEYS.some(id => Keymap.is(e, id));
+    return !own || convInFront();
+}
 let _convUnseen = false;
 let _convSuspendScroll = null;
 // a reply that landed while parked, landed on the return
@@ -2088,6 +2145,11 @@ let _convLandOnResume = null;
 function suspendConversation() {
     if (!isConversationOpen() || _convSuspended) return;
     _convSuspended = true;
+    // no field of a hidden chat keeps the keyboard; a task later, so re-entering the same view in one go changes nothing
+    setTimeout(() => {
+        const held = document.activeElement;
+        if (_convSuspended && held && document.getElementById('chatsView')?.contains(held)) held.blur();
+    }, 0);
     // Same reason closeConversation does it: the dropdown's capture listener must not
     // park in the hidden composer until the next document click.
     convCloseOptions();
@@ -2263,13 +2325,13 @@ function convRestFits(list, top) {
     return top >= list.scrollHeight - list.clientHeight - 1;
 }
 
-// an alternate shown in place (paged or added) opens as a finished reply does: at its first line, or the end when the rest fits
-function convLandAlternate(seq) {
+// a swipe shown in place (paged or added) opens as a finished reply does: at its first line, or the end when the rest fits
+function convLandSwipe(seq) {
     const { list } = convEls();
     const row = convRowEl(seq);
     if (!list || !row) return;
     const top = Math.min(list.scrollTop, convRowTop(row));
-    // the reader's own verb: at the end they follow again, however they had left (a long alternate paged back to a short one)
+    // the reader's own verb: at the end they follow again, however they had left (a long swipe paged back to a short one)
     if (convRestFits(list, top)) convResetPin();
     else convLandAt(list, top);
 }
@@ -2404,7 +2466,7 @@ function convIndexOfShown(seq, messageId) {
     return Number.isInteger(messageId) ? _convMessages.findIndex(e => e.id === messageId) : convIndexOfSeq(seq);
 }
 
-// what the page shows of a message, as a write names it: the active alternate's place, the alternates counted, its text
+// what the page shows of a message, as a write names it: the active swipe's place, the swipes counted, its text
 function convShownOf(raw) {
     const swipes = Array.isArray(raw?.swipes) ? raw.swipes : [];
     const index = swipes.length ? Math.min(Math.max(Number.isInteger(raw.swipe_id) ? raw.swipe_id : 0, 0), swipes.length - 1) : 0;
@@ -2550,7 +2612,7 @@ async function convFollowChatMeta({ followWindow = true } = {}) {
 }
 
 // settings the open conversation applies on the spot; the panel, the menu's switches and another tab run the same applier
-const CONV_SETTING_KEYS = Object.freeze(['chatStreaming', 'chatAmbientMotion', 'chatSmoothStreaming', 'chatBodyLayout', 'chatMessageFill', 'chatDisplayMode', 'chatShowAvatars', 'chatShowTimestamps', 'chatShowMeta', 'chatExpandActions', 'chatReasoningDefaultOpen', 'chatRenderClosedThinking', 'chatMeasureCh', 'chatMaxContext', 'chatReserveForReply', ...SETTINGS_RERENDER]);
+const CONV_SETTING_KEYS = Object.freeze(['chatStreaming', 'chatAmbientMotion', 'chatSmoothStreaming', 'chatBodyLayout', 'chatMessageFill', 'chatDisplayMode', 'chatShowAvatars', 'chatShowTimestamps', 'chatShowMeta', 'chatExpandActions', 'chatReasoningDefaultOpen', 'chatRenderClosedThinking', 'chatMeasureCh', 'chatMaxContext', 'chatReserveForReply', 'chatPromptGroupColor', 'chatPromptSubgroupColor', ...SETTINGS_RERENDER]);
 // each key's value as the open conversation last applied it (set at the open and by every apply)
 let _convApplied = new Map();
 const convSettingValue = (key) => JSON.stringify(CoreAPI.getSetting(key) ?? null);
@@ -2567,6 +2629,7 @@ function convApplySettingKeys(keys, { written = false } = {}) {
     for (const key of keys) _convApplied.set(key, convSettingValue(key));
     const has = (...ks) => ks.some(k => keys.includes(k));
     if (has('chatAmbientMotion')) convApplyAmbientMotion();
+    if (has('chatPromptGroupColor', 'chatPromptSubgroupColor')) convApplyPromptColours();
     if (has('chatSmoothStreaming')) convApplySmoothStreaming();
     if (has('chatStreaming')) convApplyStreaming();
     if (has('chatBodyLayout', 'chatMessageFill', 'chatDisplayMode', 'chatShowAvatars', 'chatShowTimestamps', 'chatShowMeta', 'chatExpandActions')) convApplyDisplayOptions();
@@ -2667,7 +2730,7 @@ async function convStoredAnswer(resp, chatId, unwritten) {
     const body = resp.ok ? await resp.json().catch(() => null) : null;
     if (_convChatId !== chatId) return CONV_LEFT;
     if (resp.ok) return body?.message && typeof body.message === 'object' ? body.message : null;
-    // 409: another message holds the seq, or its alternates moved; 404: past the end. nothing written, so read the truth again
+    // 409: another message holds the seq, or its swipes moved; 404: past the end. nothing written, so read the truth again
     if (resp.status === 404 || resp.status === 409) {
         // the notice on screen described the rows about to be replaced; the caller's toast is the new word
         convClearError();
@@ -2714,7 +2777,7 @@ function convBeginEdit(seq, messageId = null) {
     const holder = row.querySelector('.chat-conv-msg-body');
     if (!holder) return;
 
-    // the message and the alternate the editor opened on, which its save names however long the typing takes
+    // the message and the swipe the editor opened on, which its save names however long the typing takes
     const shownId = _convMessages[i].id;
     const shown = convShownOf(_convMessages[i].raw);
     const original = getMessageDisplayText(_convMessages[i].raw) || '';
@@ -2758,15 +2821,27 @@ function convBeginEdit(seq, messageId = null) {
         holder.querySelector('.chat-conv-edit')?.remove();
     }, { undone: true });
     holder.querySelector('[data-edit="cancel"]').addEventListener('click', close);
-    holder.querySelector('[data-edit="save"]').addEventListener('click', async () => {
+    // one save at a time: a second press while the first is out would be refused as stale
+    let saving = false;
+    const save = async () => {
+        if (saving) return;
         const text = box.value;
         if (text === opened) { close(); return; }
-        // landed, or refused as stale: the editor closes, and its owed re-read shows the message as stored
-        if (await convSaveEdit(seq, text, shownId, shown)) close();
+        saving = true;
+        try {
+            // landed, or refused as stale: the editor closes, and its owed re-read shows the message as stored
+            if (await convSaveEdit(seq, text, shownId, shown)) close();
+        } finally { saving = false; }
+    };
+    holder.querySelector('[data-edit="save"]').addEventListener('click', save);
+    box.addEventListener('keydown', (e) => {
+        if (e.repeat || e.defaultPrevented || !Keymap.is(e, 'messageEdit.save') || !convInFront()) return;
+        e.preventDefault();
+        void save();
     });
 }
 
-/** Write an edit into the ACTIVE alternate and mes, named as the editor opened on it; true when it landed, 'stale' when refused as stale. */
+/** Write an edit into the ACTIVE swipe and mes, named as the editor opened on it; true when it landed, 'stale' when refused as stale. */
 async function convSaveEdit(seq, text, messageId = null, shown = null) {
     const i = convIndexOfShown(seq, messageId);
     if (i === -1) {
@@ -2783,13 +2858,13 @@ async function convSaveEdit(seq, text, messageId = null, shown = null) {
     raw.mes = text;
     const next = convWithRaw(entry, raw);
     try {
-        // the text alone, beside the alternate it replaces as shown: the server refuses another one active, so a stale page rewrites nothing
+        // the text alone, beside the swipe it replaces as shown: the server refuses another one active, so a stale page rewrites nothing
         const stored = await convPersistMessage(entry.seq, { mes: text, shown: shown ?? convShownOf(entry.raw) }, entry.id);
         convAdoptStored(entry.seq, stored ?? next, entry);
         return stored !== CONV_LEFT;
     } catch (err) {
         if (err?.stale) {
-            // nothing written over an alternate never shown; a message still there keeps the typing for its editor's next open
+            // nothing written over a swipe never shown; a message still there keeps the typing for its editor's next open
             if (err.status === 404) CoreAPI.showToast('That message is no longer in the chat; nothing was saved.', 'warning');
             else {
                 _convEditKept.set(entry.id, text);
@@ -2802,8 +2877,8 @@ async function convSaveEdit(seq, text, messageId = null, shown = null) {
     }
 }
 
-/** Drop the ACTIVE draft of several, named by its place, its text and the count shown, then re-read; a stale page removes nothing. */
-async function convDeleteDraft(seq, messageId = null) {
+/** Drop the ACTIVE swipe of several, named by its place, its text and the count shown, then re-read; a stale page removes nothing. */
+async function convDeleteSwipe(seq, messageId = null) {
     const i = convIndexOfShown(seq, messageId);
     if (i === -1) return false;
     const entry = _convMessages[i];
@@ -2816,11 +2891,11 @@ async function convDeleteDraft(seq, messageId = null) {
         const stored = await convStoredAnswer(resp, chatId, 'nothing was removed');
         if (stored === CONV_LEFT) return false;
         await convRereadOrOwe();
-        // the draft is gone and the message stands on another of its alternates
+        // the swipe is gone and the message stands on another of its own
         if (stored && _convChatId === chatId) convSaySwiped(stored);
         return true;
     } catch (err) {
-        convShowError(`Could not delete the draft: ${err.message}`);
+        convShowError(`Could not delete the swipe: ${err.message}`);
         return false;
     }
 }
@@ -2834,19 +2909,19 @@ async function convDeleteMessage(seq, messageId = null) {
     const preview = (getMessageDisplayText(msg) || '').slice(0, 120);
     const swipes = Array.isArray(msg?.swipes) ? msg.swipes : [];
 
-    // A message holding alternate drafts is TWO possible deletions, and guessing which
+    // A message holding swipes is TWO possible deletions, and guessing which
     // one was meant destroys writing the user wanted kept. Ask which.
     if (swipes.length > 1) {
         const choice = await CoreAPI.showConfirm({
             title: 'Delete what?',
-            message: `This message carries ${swipes.length} drafts. Deleting just this draft keeps the other ${swipes.length - 1}.`,
+            message: `This message has ${swipes.length} swipes. Deleting just this swipe keeps the other ${swipes.length - 1}.`,
             confirmLabel: 'Whole Message',
-            extraLabel: 'This Draft',
+            extraLabel: 'This Swipe',
             danger: true,
             content: [{ type: 'note', text: preview }],
         });
         if (!choice) return;
-        if (choice === 'extra') { await convDeleteDraft(seq, shownId); return; }
+        if (choice === 'extra') { await convDeleteSwipe(seq, shownId); return; }
     } else {
         const ok = await CoreAPI.showConfirm({
             title: 'Delete Message',
@@ -2878,47 +2953,52 @@ async function convDeleteMessage(seq, messageId = null) {
 async function convBranchFrom(seq, messageId = null) {
     const entry = _convMessages[convIndexOfShown(seq, messageId)];
     if (!entry || !_convChatId) return;
+    const from = _convChatId;
+    // the reader may leave this chat or its view while the server branches: the answer then touches no chat in front
+    const here = () => convOnScreen() && _convChatId === from;
     try {
         // the server branches the stored chat (metadata, books, persona, wallpaper), ending on the message branched from
-        const created = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(_convChatId)}/branch`, 'POST', { seq: entry.seq, messageId: entry.id }));
+        const created = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(from)}/branch`, 'POST', { seq: entry.seq, messageId: entry.id }));
         CoreAPI.showToast('Branched into a new chat', 'success');
         if (created?.id) {
-            const opened = openConversation({ ...created, character: _convChar });
+            // opened only for a reader still here; either way the branch is in the list
+            const opened = here() ? openConversation({ ...created, character: _convChar }) : null;
             // behind the pane, as every entry into a conversation: the branch is not in the list yet
             void loadAllChats(true);
             await opened;
         }
     } catch (err) {
-        // another message holds that place by now, or none does: the screen is stale, so the truth is read again
-        if (err?.status === 404 || err?.status === 409) await convRereadOrOwe();
+        // another message holds that place by now, or none does: this chat's screen is stale, parked or not, so the truth is read again
+        if (_convChatId === from && (err?.status === 404 || err?.status === 409)) await convRereadOrOwe();
+        if (!here()) return void CoreAPI.showToast(`Could not branch: ${err.message}`, 'error');
         convShowError(`Could not branch here: ${err.message}`);
     }
 }
 
-// the fields of a message that belong to the alternate that made them (the store's GENERATION_KEYS)
+// the fields of a message that belong to the swipe that made them (the store's GENERATION_KEYS)
 const CONV_GENERATION_KEYS = Object.freeze(['reasoning', 'usage', 'interrupted', 'edited', 'guidance']);
 // a greeting pick still waiting on its answer, per message id: { target, chain }; emptied on open and close
 const _convPickPending = new Map();
 
-// extensions are told once the reader's pick of another alternate is stored and shown; a generated one is generation.ended's
+// extensions are told once the reader's pick of another swipe is stored and shown; a generated one is generation.ended's
 function convSaySwiped(entry) {
     const { index, count } = convShownOf(entry.raw);
     fireEvent('message.swiped', { chatId: _convChatId, seq: entry.seq, messageId: entry.id ?? null, index, count });
 }
 
-// a row taking its stored answer onto another alternate: where it opens, then the word of it
-function convAdoptAlternate(entry, stored) {
+// a row taking its stored answer onto another swipe: where it opens, then the word of it
+function convAdoptSwipe(entry, stored) {
     const shown = convAdoptStored(entry.seq, stored, entry);
     if (shown === entry) return;
-    convLandAlternate(entry.seq);
+    convLandSwipe(entry.seq);
     convSaySwiped(shown);
 }
 
-/** Make one alternate the active one; the write is the SELECTION alone, and the local mes follows it. */
+/** Make one swipe the active one; the write is the SELECTION alone, and the local mes follows it. */
 async function convSelectSwipe(seq, i, target) {
     const entry = _convMessages[i];
     const msg = entry.raw;
-    // the picked alternate wears its own thinking, tokens and interrupt mark, as its swipe_info holds them
+    // the picked swipe wears its own thinking, tokens and interrupt mark, as its swipe_info holds them
     const extra = { ...(msg.extra || {}) };
     const kept = msg.swipe_info?.[target]?.extra || {};
     for (const k of CONV_GENERATION_KEYS) {
@@ -2926,7 +3006,7 @@ async function convSelectSwipe(seq, i, target) {
         else delete extra[k];
     }
     const next = convWithRaw(entry, { ...msg, swipe_id: target, mes: msg.swipes?.[target] ?? msg.mes, extra });
-    // the greeting's alternates are stored raw and expanded when shown, so it paints from the stored answer
+    // the greeting's swipes are stored raw and expanded when shown, so it paints from the stored answer
     if (convIsGreetingRow(i)) {
         // a pick in flight is where the next tap steps from; picks go out in order and only the last tap's answer paints
         const chatId = _convChatId;
@@ -2950,24 +3030,24 @@ async function convSelectSwipe(seq, i, target) {
         if (_convPickPending.get(key) !== pick) return;
         _convPickPending.delete(key);
         // a pick answered after the reader left the chat paints nothing, and lands nowhere
-        convAdoptAlternate(entry, stored ?? next);
+        convAdoptSwipe(entry, stored ?? next);
         return;
     }
     _convMessages[i] = next;
     convReplaceMessage(next);
-    convLandAlternate(entry.seq);
+    convLandSwipe(entry.seq);
     const stored = await convPersistMessage(entry.seq, { swipe_id: target }, entry.id);
     const shown = convAdoptStored(entry.seq, stored, next);
     if (stored !== CONV_LEFT) convSaySwiped(shown);
 }
 
-// a failed pick: a reply's alternate shows unsaved, a greeting's doesnt; a stale refusal re-read the transcript
+// a failed pick: a reply's swipe shows unsaved, a greeting's doesnt; a stale refusal re-read the transcript
 function convSwipeFailed(i, err) {
     CoreAPI.showToast(err?.stale ? `Not switched: ${err.message}`
-        : convIsGreetingRow(i) ? 'The greeting could not be switched' : 'The alternate is shown but could not be saved', 'warning');
+        : convIsGreetingRow(i) ? 'The greeting could not be switched' : 'The swipe is shown but could not be saved', 'warning');
 }
 
-/** Move between alternates; past the end the LAST message asks for a fresh one, the greeting wraps. */
+/** Move between swipes; past the end the LAST message asks for a fresh one, the greeting wraps. */
 async function convSwipe(seq, dir, messageId = null) {
     const i = convIndexOfShown(seq, messageId);
     if (i === -1) return;
@@ -3005,7 +3085,7 @@ function convIsGreetingRow(index) {
     return index === 0 && !!msg && !msg.is_user && !msg.is_system;
 }
 
-// the combiner's only writer: the server appends one alternate and makes it active, refusing a page that saw another count
+// the combiner's only writer: the server appends one swipe and makes it active, refusing a page that saw another count
 async function convAddSwipe(seq, text, messageId = null) {
     const i = convIndexOfShown(seq, messageId);
     if (i === -1) {
@@ -3020,7 +3100,7 @@ async function convAddSwipe(seq, text, messageId = null) {
             { text, count, messageId: entry.id });
         const stored = await convStoredAnswer(resp, chatId, 'nothing was added');
         if (stored === null) await convRereadOrOwe();
-        else convAdoptAlternate(entry, stored);
+        else convAdoptSwipe(entry, stored);
         return stored !== CONV_LEFT;
     } catch (err) {
         CoreAPI.showToast(`Could not add the swipe: ${err.message}`, 'error');
@@ -3669,7 +3749,7 @@ function convRenderHooked(html, entry, charName) {
     return out === html ? html : CoreAPI.safePurify(out, CHAT_MESSAGE_PURIFY_CONFIG);
 }
 
-// the active alternate IS the display: swipes[swipe_id] past one, else mes; clamped, a swipe_id can outlive its array
+// the active swipe IS the display: swipes[swipe_id] past one, else mes; clamped, a swipe_id can outlive its array
 function getMessageDisplayText(msg) {
     const rawSwipeId = msg.swipe_id ?? 0;
     const swipeId = msg.swipes?.length > 1 ? Math.min(rawSwipeId, msg.swipes.length - 1) : 0;
@@ -3988,19 +4068,19 @@ function convSwipeClusterHtml(entry, { isLast }) {
     const active = total > 1 ? Math.min(msg.swipe_id ?? 0, total - 1) : 0;
     const swipeable = isLast && !msg.is_user && !msg.is_system;
     // Only the last reply carries the cluster (the ST rule): older messages keep their
-    // alternates in the row data, the transcript just stops advertising them.
+    // swipes in the row data, the transcript just stops advertising them.
     if (!swipeable) return '';
     // the right chevron becomes an accent wand where pressing it calls the model rather than paging
     const generates = swipeable && !convIsGreetingRow(convIndexOfSeq(seq)) && active === Math.max(total - 1, 0);
     // left stays clickable at the start: convSwipe flashes the cluster, which teaches the boundary
     const atStart = active === 0;
-    const nextLabel = generates ? 'Write another reply' : 'Next alternate';
+    const nextLabel = generates ? 'Write another reply' : 'Next swipe';
     // the combiner only when there is something to combine
     const combine = total > 1
-        ? `<button class="chat-conv-swipe-btn chat-conv-swipe-combine" data-act="combine" data-seq="${seq}" title="Combine alternates into a new one" aria-label="Combine alternates into a new one"><i class="fa-solid fa-code-merge"></i></button>`
+        ? `<button class="chat-conv-swipe-btn chat-conv-swipe-combine" data-act="combine" data-seq="${seq}" title="Combine swipes into a new one" aria-label="Combine swipes into a new one"><i class="fa-solid fa-code-merge"></i></button>`
         : '';
     return `<div class="chat-conv-swipes${generates ? ' will-generate' : ''}${atStart ? ' at-start' : ''}" data-seq="${seq}">
-        <button class="chat-conv-swipe-btn" data-act="swipe" data-dir="-1" data-seq="${seq}" title="Previous alternate" aria-label="Previous alternate"><i class="fa-solid fa-chevron-left"></i></button>
+        <button class="chat-conv-swipe-btn" data-act="swipe" data-dir="-1" data-seq="${seq}" title="Previous swipe" aria-label="Previous swipe"><i class="fa-solid fa-chevron-left"></i></button>
         <span class="chat-conv-swipe-count">${convSwipeCount(msg)}</span>
         <button class="chat-conv-swipe-btn" data-act="swipe" data-dir="1" data-seq="${seq}" title="${nextLabel}" aria-label="${nextLabel}"><i class="fa-solid fa-chevron-right"></i></button>${combine}
     </div>`;
@@ -5030,7 +5110,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     const wireSeq = inPlaceSeq;
     const named = target ?? (rewrites && !Number.isInteger(inPlaceSeq) ? last : null);
     const wireId = named?.id ?? null;
-    // and what it shows: another active alternate there is refused before the model is asked, so a stale page grows nothing unseen
+    // and what it shows: another active swipe there is refused before the model is asked, so a stale page grows nothing unseen
     const wireShown = named ? convShownOf(named.raw) : null;
 
     // A rewrite settles by replacing the target row wholesale, and an open editor on it goes
@@ -5041,7 +5121,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     }
     // the greeting is the card's: swiping pages it, and regenerating has no reply to regenerate
     if (rewrites && Number.isInteger(inPlaceSeq) && convIsGreetingRow(convIndexOfSeq(inPlaceSeq))) {
-        CoreAPI.showToast('The greeting comes from the card: swipe through its alternates or edit it', 'info');
+        CoreAPI.showToast('The greeting comes from the card: pick another with the arrows, or edit it', 'info');
         return;
     }
 
@@ -5054,7 +5134,7 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     const wireMode = mode || (regenerate ? 'regenerate' : 'append');
     fireEvent('generation.started', { chatId, mode: wireMode, targetSeq: Number.isInteger(wireSeq) ? wireSeq : null });
 
-    // a continue extends its row's own text, edits and all; a regenerate or a swipe streams a new alternate
+    // a continue extends its row's own text, edits and all; a regenerate or a swipe streams a new one
     _convLiveContinues = mode === 'continue';
     const bubble = convOpenLiveBubble(inPlaceSeq);
     // Continue EXTENDS: the live buffer starts as the existing text, so nothing vanishes and snaps back
@@ -5210,49 +5290,71 @@ async function convGenerate({ regenerate = false, mode = null, targetSeq = null,
     }
 }
 
-/** The arrows' gate: they step the alternates only outside a field and with no modifier held. */
-function convTypingInField(e) {
-    const t = e.target;
-    return !!t?.matches?.('input, textarea, select, [contenteditable], [contenteditable="true"]');
+/** A key of the keymap steps the last reply's swipes, unless the open gallery (which steps its images) or a locked row says no. */
+function convStepSwipeOnKey(e, dir) {
+    const lastSeq = _convMessages[_convMessages.length - 1]?.seq;
+    if (GalleryPanel.isOpen() || convRowActionsLocked() || !Number.isInteger(lastSeq)) return;
+    e.preventDefault();
+    convSwipe(lastSeq, dir);
+}
+
+// the keydowns the conversation's own listener got: a stop key missing from here was kept on its way up
+const _convKeysHeard = new WeakSet();
+// a list or a menu keeps its Escape: the stop key it kept still stops the reply, once the key is done
+function convOnStopKeyDown(e) {
+    if (!convOnScreen() || !Keymap.is(e, 'conversation.stop') || (!_convAbort && !_convSendWait) || !convInFront()) return;
+    setTimeout(() => { if (!_convKeysHeard.has(e) && convInFront()) convStopReply(); }, 0);
 }
 
 // the commands' keys come from the keymap, which keeps a single key out of a field
 function convOnKeydown(e) {
-    if (!isConversationOpen()) return;
+    _convKeysHeard.add(e);
+    if (!convOnScreen()) return;
+    // asked once a key is the chat's own: the answer reads the page, and most keys are typing
+    let front;
+    const inFront = () => (front ??= convInFront());
 
-    // Stop works from anywhere, including mid-typing, because that is when you want it.
-    if (Keymap.is(e, 'conversation.stop') && (_convAbort || _convSendWait)) { e.preventDefault(); convAbortGeneration(); return; }
+    // Stop works wherever the focus is while the chat is in front, mid-typing included: that is when you want it.
+    if (Keymap.is(e, 'conversation.stop') && (_convAbort || _convSendWait) && inFront()) { e.preventDefault(); convAbortGeneration(); return; }
     // the open gallery acts first on its own keys and the arrows; what it took stays its own
     if (e.defaultPrevented) return;
 
     const lastSeq = _convMessages[_convMessages.length - 1]?.seq;
-    if (Keymap.is(e, 'conversation.focusInput')) {
+    if (Keymap.is(e, 'conversation.focusInput') && inFront()) {
         e.preventDefault();
         convEls().input?.focus();
         return;
     }
-    if (Keymap.is(e, 'conversation.latest')) {
+    // in a chat window the key is that window's own list's
+    if (Keymap.is(e, 'conversation.latest') && !e.target?.closest?.('.cl-cwin') && inFront()) {
         e.preventDefault();
         convResetPin();
         return;
     }
-    if (Keymap.is(e, 'conversation.regenerate')) { e.preventDefault(); return void convRunOption('regenerate'); }
-    if (Keymap.is(e, 'conversation.continue')) { e.preventDefault(); return void convRunOption('continue'); }
-    if (Keymap.is(e, 'conversation.impersonate')) { e.preventDefault(); return void convRunOption('impersonate'); }
-    if (Keymap.is(e, 'conversation.editLast')) {
+    if (Keymap.is(e, 'conversation.regenerate') && inFront()) { e.preventDefault(); return void convRunOption('regenerate'); }
+    if (Keymap.is(e, 'conversation.continue') && inFront()) { e.preventDefault(); return void convRunOption('continue'); }
+    if (Keymap.is(e, 'conversation.impersonate') && inFront()) { e.preventDefault(); return void convRunOption('impersonate'); }
+    if (Keymap.is(e, 'conversation.editLast') && inFront()) {
         // the row actions' gate: an editor over a row a rewrite streams into loses its text at the settle
         if (convRowActionsLocked() || !Number.isInteger(lastSeq)) return;
         e.preventDefault();
         convBeginEdit(lastSeq);
         return;
     }
-    if (convTypingInField(e) || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        // the open gallery owns the arrows (it steps images on the same keys)
-        if (GalleryPanel.isOpen()) return;
-        if (convRowActionsLocked() || !Number.isInteger(lastSeq)) return;
+    const step = Keymap.is(e, 'conversation.nextSwipe') ? 1 : Keymap.is(e, 'conversation.previousSwipe') ? -1 : 0;
+    if (step && inFront()) convStepSwipeOnKey(e, step);
+}
+
+/** The message box's own keys: the empty box's place in the keymap, which answers only while nothing is typed, then Enter. */
+function convOnComposerKeydown(e) {
+    const empty = !e.currentTarget.value && !e.defaultPrevented;
+    const step = !empty ? 0 : Keymap.is(e, 'composerEmpty.nextSwipe') ? 1 : Keymap.is(e, 'composerEmpty.previousSwipe') ? -1 : 0;
+    if (step && convInFront()) return void convStepSwipeOnKey(e, step);
+    // Enter sends and Shift+Enter breaks the line; a phone keeps Enter as a new line, having a send button and no modifier
+    if (e.key === 'Enter' && !e.shiftKey && !CoreAPI.isMobileMode()) {
         e.preventDefault();
-        convSwipe(lastSeq, e.key === 'ArrowRight' ? 1 : -1);
+        // a dialog that took no focus leaves it in the box: under it the box's Enter sends nothing
+        if (convInFront()) convSend();
     }
 }
 
@@ -5365,6 +5467,7 @@ function initConversation() {
         if (e.detail.notes) void convFollowChatMeta();
     });
 
+    document.addEventListener('keydown', convOnStopKeyDown, true);
     document.addEventListener('keydown', convOnKeydown);
     input?.addEventListener('input', () => convFollowInput(input));
     // a backgrounded tab paints and ticks nothing; the partial and the stamps land in one pass when it returns
@@ -5397,14 +5500,7 @@ function initConversation() {
     document.getElementById('chatConvJump')?.addEventListener('click', () => {
         convResetPin();
     });
-    input?.addEventListener('keydown', (e) => {
-        // Enter sends, Shift+Enter breaks the line. Mobile keeps Enter as newline
-        // because there is a send button and no comfortable modifier.
-        if (e.key === 'Enter' && !e.shiftKey && !CoreAPI.isMobileMode()) {
-            e.preventDefault();
-            convSend();
-        }
-    });
+    input?.addEventListener('keydown', convOnComposerKeydown);
 
     initConversationWindow();
     convApplyMeasure();
@@ -5771,7 +5867,7 @@ async function clearChatLore() {
 function init() {
     // these panels arent ModuleLoader-registered (nothing they bind is in the static shell), so init them here
     LorePanel.init?.();
-    GalleryPanel.init?.();
+    GalleryPanel.init?.({ onScreen: convGalleryInFront });
     BackgroundPanel.init?.();
     SettingsPanel.init?.();
     PersonasPanel.init?.();
@@ -5803,6 +5899,8 @@ function init() {
     // the strip asks each when() again as a conversation opens, its character lands, or it closes
     document.addEventListener('cl-chat-changed', convRenderComposerActions);
     watchHooks(convOnHooksChanged);
+    // an extension's conversation keys follow the test the chat's own keys ask
+    Keymap.configure({ chatInFront: convInFront });
     document.addEventListener(EXT_REPAINT_EVENT, (e) => convRepaint(e.detail?.seq ?? null));
 
     if (document.readyState === 'loading') {

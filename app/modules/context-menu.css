@@ -5,14 +5,11 @@
 .cl-context-menu {
     display: none;
     position: fixed;
-    background: var(--cl-sheet-bg);
+    background: var(--cl-menu-bg);
     backdrop-filter: blur(var(--cl-blur-panel));
-    border: 1px solid rgba(var(--accent-rgb), 0.2);
-    border-radius: var(--radius-2xl);
-    box-shadow:
-        var(--cl-shadow-xl),
-        0 0 40px var(--cl-shade-30),
-        inset 0 1px 0 var(--cl-ghost-mid);
+    border: 1px solid var(--cl-menu-border);
+    border-radius: var(--cl-menu-radius);
+    box-shadow: var(--cl-shadow-menu);
     z-index: var(--z-modal);
     min-width: 200px;
     max-height: calc(100vh - 20px);

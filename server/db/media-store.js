@@ -4,6 +4,7 @@ import { emitChange } from './changes.js';
 import { encodeCursor, decodeCursor } from './cursor.js';
 import { kindForFile, sanitizeDisplayName, mintPhysicalName, uniqueDisplayName, contentHashFor, nameForBytes } from '../lib/stored-file.js';
 import { httpError } from '../lib/http-error.js';
+import { invalidateMediaThumbs } from '../lib/thumb-cache.js';
 
 // files are <user>/gallery/{char-uuid}/{media-uuid}.ext; callers pass req.paths so no write lands in another users home
 
@@ -181,18 +182,29 @@ export function importMediaFile(db, paths, charId, sourcePath) {
 }
 
 /**
- * Copy one character's gallery into another's on disk; a file the target already holds is skipped, one gone from disk counted missing.
- * @returns {Promise<{ copied: number, skipped: number, missing: number }>}
+ * Copy one character's gallery into another's on disk; a file the target holds is skipped, or put back when its own file is gone.
+ * @param {{ keepDates?: boolean }} [opts] keepDates: each new row keeps its source's added date
+ * @returns {Promise<{ copied: number, skipped: number, missing: number, restored: number }>}
  */
-export async function copyMediaFrom(db, paths, toCharId, fromCharId) {
+export async function copyMediaFrom(db, paths, toCharId, fromCharId, { keepDates = false } = {}) {
     const rows = db.prepare('SELECT * FROM media WHERE char_id = ? ORDER BY id').all(fromCharId);
     const fromDir = galleryDirFor(paths.galleryRoot, fromCharId);
     const toDir = galleryDirFor(paths.galleryRoot, toCharId);
     const taken = db.prepare('SELECT 1 FROM media WHERE char_id = ? AND display_name = ?');
-    const held = (row) => (row.content_hash && findMediaByContent(db, toCharId, row.content_hash)) || (row.url_hash && findMediaByUrlHash(db, toCharId, row.url_hash));
-    const out = { copied: 0, skipped: 0, missing: 0 };
+    const atUrl = db.prepare('SELECT id, file, content_hash FROM media WHERE char_id = ? AND url_hash = ?');
+    const out = { copied: 0, skipped: 0, missing: 0, restored: 0 };
+    // held with its own file on disk; a row the target lists whose file is gone is not
+    const onDisk = (item) => !!item && fs.existsSync(path.join(toDir, item.file));
+    // the target's row for this file: the same bytes, or the same url unless that row shows another picture
+    const held = (row) => {
+        const same = row.content_hash ? findMediaByContent(db, toCharId, row.content_hash) : null;
+        if (same) return same;
+        const there = row.url_hash ? atUrl.get(toCharId, row.url_hash) : null;
+        const other = !!there && !!row.content_hash && !!there.content_hash && there.content_hash !== row.content_hash;
+        return there && !(other && onDisk(there)) ? there : null;
+    };
     for (const row of rows) {
-        if (held(row)) { out.skipped++; continue; }
+        if (onDisk(held(row))) { out.skipped++; continue; }
         const physical = mintPhysicalName(row.display_name);
         const dest = path.join(toDir, physical);
         fs.mkdirSync(toDir, { recursive: true });
@@ -204,26 +216,41 @@ export async function copyMediaFrom(db, paths, toCharId, fromCharId) {
             out.missing++;
             continue;
         }
+        // a source row that never read its bytes has them read here, off the write, for the row that may take them
+        const told = row.content_hash || !held(row) ? null : contentHashFor(await fs.promises.readFile(dest));
         let landed;
         try {
-            // decided again at the insert: a copy running beside this one may have landed the same file meanwhile
+            // decided again at the write: a copy running beside this one may have landed the same file meanwhile
             landed = db.transaction(() => {
                 if (!db.prepare('SELECT 1 FROM characters WHERE id = ?').get(toCharId)) throw httpError(404, 'character not found');
-                if (held(row)) return false;
+                const have = held(row);
+                if (onDisk(have)) return null;
+                // a held row whose own file is gone takes this one: a skip would leave the source's as the last copy
+                if (have) {
+                    db.prepare('UPDATE media SET file = ?, size = ?, content_hash = ? WHERE id = ?')
+                        .run(physical, row.size ?? fs.statSync(dest).size, row.content_hash ?? told ?? contentHashFor(fs.readFileSync(dest)), have.id);
+                    emitChange(db, { entity: 'media', op: 'updated', ids: [Number(have.id)], fields: ['content'], charId: toCharId });
+                    return { restored: have.id };
+                }
                 const display = uniqueDisplayName(row.display_name, (name) => !!taken.get(toCharId, name));
+                // another picture answers for this url there already, so this one lands without it
+                const url = row.url_hash && atUrl.get(toCharId, row.url_hash) ? [null, null] : [row.source_url, row.url_hash];
                 const info = db.prepare(`
                     INSERT INTO media (char_id, file, display_name, kind, source_url, url_hash, size, content_hash, added_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                `).run(toCharId, physical, display, row.kind, row.source_url, row.url_hash, row.size, row.content_hash, Date.now());
+                `).run(toCharId, physical, display, row.kind, ...url, row.size, row.content_hash, keepDates ? row.added_at : Date.now());
                 emitChange(db, { entity: 'media', op: 'created', ids: [Number(info.lastInsertRowid)], charId: toCharId });
-                return true;
+                return { copied: true };
             })();
         } catch (e) {
-            try { fs.unlinkSync(dest); } catch { /* a stray file is tolerated; the insert's error is the answer */ }
+            try { fs.unlinkSync(dest); } catch { /* a stray file is tolerated; the write's error is the answer */ }
             throw e;
         }
-        if (landed) out.copied++;
-        else {
+        if (landed?.copied) out.copied++;
+        else if (landed) {
+            invalidateMediaThumbs(paths.mediaThumbsDir, landed.restored);
+            out.restored++;
+        } else {
             try { fs.unlinkSync(dest); } catch { /* a stray file is tolerated, never a row without its file */ }
             out.skipped++;
         }

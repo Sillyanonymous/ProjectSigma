@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { startSigma } from '../../../../tools/extension-kit/index.mjs';
 import { createElement } from '../../../../tools/extension-kit/mini-dom.mjs';
-import { segmentsOf, linesOf, normalizeSet, colorOf, TEMPLATES, storyLinesOf, needsStory, summaryOf, personVoiceId } from '../client/rules.js';
+import { segmentsOf, linesOf, blocksOf, normalizeSet, colorOf, TEMPLATES, storyLinesOf, needsStory, summaryOf, personVoiceId } from '../client/rules.js';
 import { sampleLineOf, descriptionFrom } from '../server/index.js';
 import { storyMessages, peopleMerged, findMessages } from '../server/story.js';
 import { flacSeconds } from '../server/comfyui.js';
@@ -225,6 +225,50 @@ test('a quote in a colour nobody is known by: whoever the story names, else the 
     assert.deepEqual(segmentsOf(drawn(html), set, { charName: 'Elara', colours: [{ name: 'Bram', color: '#008080' }] }).map(s => s.speaker), ['narrator', 'Bram'], 'a known colour is still its person\'s');
 });
 
+test('a scenario card is the story, never one of its people: a person named like the card keeps their own voice', () => {
+    const set = normalizeSet({ rules: [{ when: [{ kind: 'color', value: '#3366ff' }], speaker: '{{colour}}' }], fallback: 'narrator' });
+    const html = '<p>The gate opens. <font color="#3366FF">"Over here!"</font></p>';
+    const colours = [{ name: 'Corin', color: '#3366ff' }];
+    assert.deepEqual(segmentsOf(drawn(html), set, { charName: 'Corin', scenario: true, colours }).map(s => s.speaker), ['narrator', 'Corin'], 'a scenario card named Corin: Corin the person');
+    assert.deepEqual(segmentsOf(drawn(html), set, { charName: 'Corin', colours }).map(s => s.speaker), ['narrator', '{{char}}'], 'a character card named Corin: the card');
+});
+
+test('colours per person: a quote is its colour\'s person, the colours the chat\'s own, everything else the narrator', () => {
+    const set = template('colours');
+    assert.deepEqual(set.rules, [{ when: [{ kind: 'quoted' }], speaker: '{{colour}}' }]);
+    const html = '<p>The bell rings. <font color="#3366FF">"Over here!"</font> <font color="#AA2244">"Not yet."</font></p>';
+    const colours = [{ name: 'Pip', color: '#3366ff' }, { name: 'Corin', color: '#aa2244' }];
+    assert.deepEqual(segmentsOf(drawn(html), set, { charName: 'The Harbour', scenario: true, colours }).map(s => [s.speaker, s.text]),
+        [['narrator', 'The bell rings.'], ['Pip', '"Over here!"'], ['Corin', '"Not yet."']]);
+    assert.deepEqual(summaryOf(set), ['Quoted text: the person with that colour', 'Everything else: the narrator', 'Left out when reading: *']);
+});
+
+test('two people in close colours each keep their own lines, and a colour two share is the first listed\'s', () => {
+    const set = template('colours');
+    const html = '<p><font color="#3366FF">"Mine."</font> <font color="#3A6AF0">"And mine."</font></p>';
+    const colours = [{ name: 'Corin', color: '#3366ff' }, { name: 'Pip', color: '#3a6af0' }];
+    for (const listed of [colours, [...colours].reverse()]) {
+        assert.deepEqual(segmentsOf(drawn(html), set, { scenario: true, colours: listed }).map(s => s.speaker), ['Corin', 'Pip'], 'the nearer colour, whoever is listed first');
+    }
+    assert.deepEqual(segmentsOf(drawn('<p><font color="#3568FA">"Between."</font></p>'), set, { scenario: true, colours }).map(s => s.speaker), ['Corin'], 'a shade between the two is the nearer one\'s');
+    const shared = [{ name: 'Pip', color: '#3366ff' }, { name: 'Bram', color: '#3366ff' }];
+    assert.deepEqual(segmentsOf(drawn('<p><font color="#3366FF">"Mine."</font></p>'), set, { scenario: true, colours: shared }).map(s => s.speaker), ['Pip'], 'the reader\'s pick is listed first, so it wins a shared colour');
+    const either = [{ name: 'Pip', color: '#303030' }, { name: 'Bram', color: '#343434' }];
+    for (const listed of [either, [...either].reverse()]) {
+        assert.deepEqual(segmentsOf(drawn('<p><font color="#323232">"Mine."</font></p>'), set, { scenario: true, colours: listed }).map(s => s.speaker), [listed[0].name], 'as near to both, it is the first listed\'s');
+    }
+});
+
+test('a label condition\'s name: the colon that ends a label is not part of it, and {{char}} is the card\'s own', () => {
+    const typed = { rules: [{ when: [{ kind: 'label', value: '{{char}}:' }, { kind: 'boldSentence' }], speaker: '{{char}}', delivery: 'thinking' }, { when: [{ kind: 'label', value: 'Mira :' }], speaker: '{{label}}' }], fallback: 'narrator' };
+    assert.deepEqual(normalizeSet(typed).rules.map(r => r.when[0].value), ['{{char}}', 'Mira']);
+    const html = '<p>Oren: <strong>Not again.</strong></p><p>Mira: "Hello."</p>';
+    for (const set of [typed, normalizeSet(typed)]) {
+        const segs = segmentsOf(drawn(html), set, { charName: 'Oren Vale' });
+        assert.deepEqual(segs.map(s => [s.speaker, s.delivery]), [['{{char}}', 'thinking'], ['Mira', '']], 'a set saved with the colon matches as well');
+    }
+});
+
 test('a set leaves out what it lists: characters, words and /patterns/, never sent to the voice', () => {
     const set = normalizeSet({ rules: [{ when: [{ kind: 'quoted' }], speaker: '{{char}}' }], fallback: 'narrator', ignore: ['*', '(OOC)', '/\\[[^\\]]*\\]/'] });
     const segs = segmentsOf(drawn('<p>*waves* "Hi there." (OOC) [status: fine] She smiles.</p>'), set, {});
@@ -272,13 +316,26 @@ test('script lines: a label naming the narrator is the narrator, and is not said
 
 test('code, buttons and hidden parts are never read, even by the fallback', () => {
     const segs = segmentsOf(drawn('<p>Hello.</p><pre><code>x = 1</code></pre><p><code>y</code><button>Copy</button><span aria-hidden="true">icon</span></p>'), template('quotes'), {});
-    assert.deepEqual(segs, [{ speaker: 'narrator', text: 'Hello.', delivery: '' }]);
+    assert.deepEqual(segs, [{ speaker: 'narrator', text: 'Hello.', delivery: '', at: Array(6).fill(0) }]);
 });
 
 test('a rule with a delivery carries it', () => {
     const set = normalizeSet({ rules: [{ when: [{ kind: 'italic' }], speaker: '{{char}}', delivery: 'whispered' }], fallback: 'skip' });
     const segs = segmentsOf(drawn('<p><em>psst, over here</em> <code>x = 1</code><button>Copy</button><span aria-hidden="true">icon</span></p>'), set, {});
-    assert.deepEqual(segs, [{ speaker: '{{char}}', text: 'psst, over here', delivery: 'whispered' }]);
+    assert.deepEqual(segs, [{ speaker: '{{char}}', text: 'psst, over here', delivery: 'whispered', at: Array(15).fill(0) }]);
+});
+
+test('one block read alone: a voice running across paragraphs is still one segment, and each line knows the block each sentence starts in', () => {
+    const el = drawn('<p>The rain falls on the roof. The lamps sway.</p><div><p>A door opens below</p></div><p>Steps come up the stairs.</p>');
+    const { blocks, worded } = blocksOf(el);
+    assert.deepEqual(blocks.map(b => b.tagName.toUpperCase()), ['P', 'DIV', 'P', 'P']);
+    assert.deepEqual([...worded], [0, 2, 3]);
+    const segs = segmentsOf(el, template('quotes'), {});
+    assert.equal(segs.length, 1);
+    assert.equal(segs[0].text, 'The rain falls on the roof. The lamps sway. A door opens below. Steps come up the stairs.');
+    const lines = linesOf(segs);
+    assert.deepEqual(lines.map(l => l.text), ['The rain falls on the roof.', 'The lamps sway. A door opens below. Steps come up the stairs.']);
+    assert.deepEqual(lines[1].bits.map(b => [b.para, b.text.trim()]), [[0, 'The lamps sway.'], [2, 'A door opens below.'], [3, 'Steps come up the stairs.']]);
 });
 
 test('lines: the first is one sentence so playback starts soon, later ones gathered, never across speakers', () => {
@@ -742,6 +799,40 @@ test('a take far longer than its words is noise: a line read again plain, never 
     } finally {
         comfy.lengthOf = null;
         await me.api(`/characters/${keep.id}`, 'DELETE');
+    }
+});
+
+test('a person\'s colour, set by the reader, goes first; a scenario card\'s story keeps a person named like the card', async () => {
+    const card = await me.importCard({ name: 'Corin', description: 'A harbour town.' });
+    await ext(`/cards/${card.id}`, 'PUT', { kind: 'scenario' });
+    const chat = (await me.api(`/characters/${card.id}/chats`, 'POST', { name: 'Colours', messages: [
+        { name: 'Corin', is_user: false, mes: 'The gate opens. Wren looks up. "Over here!"', send_date: Date.now(), extra: {} },
+    ] })).body;
+    try {
+        model.next = JSON.stringify({ lines: [[1, 'narrator', ''], [2, 'Corin', '']], people: { Corin: { gender: 'male', age: 'adult', voice: 'A calm harbourmaster.' } } });
+        const told = await ext(`/chats/${chat.id}/story`, 'POST', { messageId: 1, digest: 'cc112233', lines: [{ text: 'The gate opens.', quoted: false }, { text: '"Over here!"', quoted: true }], charId: card.id, tone: false });
+        assert.ok(told.body.people.some(p => p.name === 'Corin'), 'on a scenario card, a person named like the card joins the people');
+        await ext(`/chats/${chat.id}/people`, 'POST', { names: ['Pip'], charId: card.id });
+        assert.equal((await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'Nobody', color: '#3366ff' })).status, 400);
+        assert.equal((await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'Pip', color: 'not a colour' })).status, 400);
+        await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'Corin', color: '#3366ff' });
+        const set = await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'pip', color: 'rgb(200, 40, 40)' });
+        assert.equal(set.status, 200, JSON.stringify(set.body));
+        assert.deepEqual(set.body.colours, [{ name: 'Pip', color: '#c82828' }, { name: 'Corin', color: '#3366ff' }], 'the newest choice goes first, named as the person is');
+        const again = await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'Pip', color: '#00aa00' });
+        assert.deepEqual(again.body.colours.map(c => [c.name, c.color]), [['Pip', '#00aa00'], ['Corin', '#3366ff']], 'a person has one colour');
+        assert.deepEqual((await ext(`/chats/${chat.id}/people`)).body.colours, again.body.colours);
+        // Same as...: the two are one person, and a pick is that person's one colour under either name
+        await ext(`/chats/${chat.id}/people/merge`, 'POST', { name: 'Pip', into: 'Corin', charId: card.id });
+        const one = await ext(`/chats/${chat.id}/colours`, 'POST', { name: 'Corin', color: '#112233' });
+        assert.deepEqual(one.body.colours, [{ name: 'Corin', color: '#112233' }], 'the pick takes the place of a colour under a name they are also called');
+        // a later find names them by the other name in another colour: the pick stands, and only someone with no colour gets one
+        model.next = JSON.stringify({ people: [{ name: 'Pip', voice: 'A bright, quick boy.', color: '#ff00ff' }, { name: 'Wren', voice: 'A low, dry woman.', color: '#22aa88' }] });
+        const refound = await ext(`/chats/${chat.id}/people/find`, 'POST', { charId: card.id });
+        assert.equal(refound.status, 200, JSON.stringify(refound.body));
+        assert.deepEqual(refound.body.colours, [{ name: 'Corin', color: '#112233' }, { name: 'Wren', color: '#22aa88' }], 'a find gives a colour only to a person who has none');
+    } finally {
+        await me.api(`/characters/${card.id}`, 'DELETE');
     }
 });
 

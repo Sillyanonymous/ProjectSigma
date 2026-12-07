@@ -67,7 +67,8 @@ export function callOwner(owner, name, fn, onFail) {
         if ((_epochs.get(owner) || 0) !== epoch) return;
         recordOwnerCall(owner, name, performance.now() - t0, error);
     };
-    const result = guardExtensionCall(`${owner} ${name}`, fn, (e) => { done(e); onFail?.(e); });
+    // a throw with no value is counted like any other
+    const result = guardExtensionCall(`${owner} ${name}`, fn, (e) => { done(e || new Error(`threw ${String(e)}`)); onFail?.(e); });
     if (result && typeof result.then === 'function') result.then(() => done(), () => { /* the guard reported it */ });
     else done();
     return result;

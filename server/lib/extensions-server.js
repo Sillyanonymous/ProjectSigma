@@ -244,7 +244,7 @@ export function buildServerCtx(row, stores, mount = { open: true }) {
             get: (db, chatId) => plainObject(chatMetadataOf(getChatRow(db, chatId)?.chat_metadata).extensions?.[id]) || {},
             set: (db, chatId, value) => { patchChat(db, chatId, { chatMetadata: { extensions: { [id]: value } } }); },
         }),
-        // the text a message shows (its active alternate) and a digest of it, the same as the page's
+        // the text a message shows (its active swipe) and a digest of it, the same as the page's
         messages: Object.freeze({ shown: shownText, digest: digestOf }),
         // the hardened transport helpers first-party provider services run on
         helpers: { guardProxyTarget, sessionSlot, sameHostFetch, wildcardPath },

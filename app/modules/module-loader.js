@@ -8,6 +8,7 @@
 
 import ProviderRegistry, { PROVIDER_MANIFEST } from './providers/provider-registry.js';
 import { proxiedUrl } from './providers/provider-utils.js';
+import { registerExtensionExtractor } from './gallery-extractors/extractor-registry.js';
 import { connectBrowseExtensions } from './providers/browse-extensions.js';
 import CoreAPI from './core-api.js';
 import { CARD_EDITOR_FIELDS, cardValuesEqual, matchListItems } from './card-fields.js';
@@ -486,6 +487,8 @@ async function initModuleSystem() {
         }
     }
     window.ensureExtractorsLoaded = ensureExtractorsLoaded;
+    // the registry itself loads with this file, so an extension's host registers before any extractor is asked
+    window.registerGalleryExtractor = registerExtensionExtractor;
 
     // Providers - must be Tier 1 because ProviderRegistry is queried
     // during character grid rendering (link indicators, taglines, etc.)

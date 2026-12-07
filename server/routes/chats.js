@@ -356,7 +356,7 @@ chatsRouter.patch('/:id/messages/:seq', (req, res) => {
     const shown = shownActiveOf(named);
     const chatRow = getChatRow(req.db, req.params.id);
     if (!chatRow) return res.status(404).json({ error: 'chat not found' });
-    // the first message is kept expanded (ST's display); another message at that seq, or another active alternate, is a 409
+    // the first message is kept expanded (ST's display); another message at that seq, or another active swipe, is a 409
     const opts = { messageId, shown, ...(seq === 0 ? { finish: finishFirstMessage(req.db, chatRow) } : {}) };
     if (typeof patch.mes === 'string') markEdited(req.db, req.params.id, seq, patch);
     const result = patchChatMessage(req.db, req.params.id, seq, patch, opts);
@@ -386,13 +386,13 @@ chatsRouter.delete('/:id/messages/:seq', (req, res) => {
     return res.json({ ok: true, seqs });
 });
 
-// One alternate added to a message, or one dropped, each naming what the reader was shown; a stale page is refused 409
+// One swipe added to a message, or one dropped, each naming what the reader was shown; a stale page is refused 409
 chatsRouter.post('/:id/messages/:seq/swipes', (req, res) => {
     const seq = intOf(req.params.seq);
     if (!Number.isInteger(seq) || seq < 0) return res.status(400).json({ error: 'seq must be a non-negative integer' });
     const { text, count } = req.body || {};
-    if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'text required: the alternate added' });
-    if (!Number.isInteger(count) || count < 1) return res.status(400).json({ error: 'count must be the alternates shown (1 for a message with none)' });
+    if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'text required: the swipe added' });
+    if (!Number.isInteger(count) || count < 1) return res.status(400).json({ error: 'count must be the swipes shown (1 for a message with none)' });
     const messageId = shownMessageId(req.body?.messageId, 'messageId', res);
     if (messageId === undefined) return undefined;
     const chatRow = getChatRow(req.db, req.params.id);
@@ -438,7 +438,7 @@ chatsRouter.post('/:id/generate', async (req, res) => {
     let targetSeq = null;
     // the target row's bytes as chosen; the commit refuses on any difference, since a delete renumbers seqs
     let targetData = null;
-    // the direction the target's shown alternate was written to, which a swipe or a reroll of it follows
+    // the direction the target's shown swipe was written to, which a swipe or a reroll of it follows
     let targetGuidance = '';
     if (mode === 'swipe' || mode === 'continue' || mode === 'regenerate') {
         const asked = req.body?.targetSeq == null ? undefined : intOf(req.body.targetSeq);
@@ -448,7 +448,7 @@ chatsRouter.post('/:id/generate', async (req, res) => {
         const targetShown = shownActiveOf(req.body?.targetShown, 'targetShown');
         const row = messageRowAt(db, chatId, asked === undefined ? null : asked);
         if (!row) return res.status(404).json({ error: 'no such message' });
-        // the message and the alternate the reader was shown (409 before the model is asked); the bytes check covers the stream
+        // the message and the swipe the reader was shown (409 before the model is asked); the bytes check covers the stream
         refuseUnlessShown(row, targetId);
         let target = null;
         try { target = JSON.parse(row.data); } catch { target = null; }
@@ -577,7 +577,7 @@ chatsRouter.post('/:id/branch', (req, res) => {
     const seq = req.body?.seq;
     if (!Number.isInteger(seq) || seq < 0) return res.status(400).json({ error: 'seq must be a message seq (a non-negative integer)' });
     const swipeId = req.body?.swipeId ?? null;
-    if (swipeId !== null && (!Number.isInteger(swipeId) || swipeId < 0)) return res.status(400).json({ error: 'swipeId must be an alternate index (a non-negative integer)' });
+    if (swipeId !== null && (!Number.isInteger(swipeId) || swipeId < 0)) return res.status(400).json({ error: 'swipeId must be a swipe index (a non-negative integer)' });
     const messageId = shownMessageId(req.body?.messageId, 'messageId', res);
     if (messageId === undefined) return undefined;
     if (!chatExists(req.db, req.params.id)) return res.status(404).json({ error: 'chat not found' });
@@ -725,7 +725,7 @@ characterChatsRouter.post('/', (req, res) => {
     return res.json(getChatDetail(db, id));
 });
 
-// a made chat's greeting and its alternates through the scripts that change what is saved; a supplied list is kept as given
+// a made chat's greeting and its swipes through the scripts that change what is saved; a supplied list is kept as given
 function regexGreetings(db, chatId) {
     const held = messageRowAt(db, chatId, 0);
     const msg = held ? JSON.parse(held.data) : null;

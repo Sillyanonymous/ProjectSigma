@@ -47,10 +47,12 @@ const ownColor = (el) => colorOf(el.getAttribute?.('color')) || colorOf((String(
 
 /**
  * The message's text in reading order, each piece with what it looks like.
- * @returns {Array<{ text: string, color: string|null, italic: boolean, bold: boolean, quoted: boolean, label: string|null, isLabel: boolean, block: number }>}
+ * @returns {Array<{ text: string, color: string|null, italic: boolean, bold: boolean, quoted: boolean, label: string|null, isLabel: boolean, block: number, para: number }>} para: its innermost block, an index into the array's blocks (-1 outside any)
  */
 function piecesOf(root) {
     const pieces = [];
+    const blocks = [];
+    const inside = [];
     let block = 0;
     let quote = null;
     let label = null;
@@ -59,7 +61,7 @@ function piecesOf(root) {
     let quoteN = 0;
     const newBlock = (byBreak = false) => { block++; quote = null; label = null; started = false; soft = byBreak; };
     const push = (text, look, quoted, extra = {}) => {
-        if (text) pieces.push({ text, color: look.color, italic: look.italic, bold: look.bold, quoted, quoteN: quoted ? quoteN : 0, label, isLabel: false, block, soft, ...extra });
+        if (text) pieces.push({ text, color: look.color, italic: look.italic, bold: look.bold, quoted, quoteN: quoted ? quoteN : 0, label, isLabel: false, block, soft, para: inside.length ? inside[inside.length - 1] : -1, ...extra });
     };
     const emit = (raw, look) => {
         let text = raw;
@@ -101,18 +103,26 @@ function piecesOf(root) {
                 continue;
             }
             const isBlock = BLOCKS.has(tag);
-            if (isBlock) newBlock();
+            if (isBlock) { newBlock(); inside.push(blocks.length); blocks.push(child); }
             walk(child, {
                 color: ownColor(child) || look.color,
                 italic: look.italic || tag === 'EM' || tag === 'I',
                 bold: look.bold || tag === 'STRONG' || tag === 'B',
             });
-            if (isBlock) newBlock();
+            if (isBlock) { newBlock(); inside.pop(); }
         }
     };
     walk(root, { color: null, italic: false, bold: false });
     wholeBold(pieces);
+    pieces.blocks = blocks;
     return pieces;
+}
+
+/** A drawn message's block elements in reading order, and the indexes of the ones holding words of their own. */
+export function blocksOf(root) {
+    const pieces = piecesOf(root);
+    const worded = new Set(pieces.filter(pc => !pc.isLabel && pc.para >= 0 && /[\p{L}\p{N}]/u.test(pc.text)).map(pc => pc.para));
+    return { blocks: pieces.blocks, worded };
 }
 
 // what may come before a sentence, and what ends one
@@ -149,6 +159,8 @@ function wholeBold(pieces) {
 }
 
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+// a label condition's name as typed, the colon that ends a label not part of it ("{{char}}:" is "{{char}}")
+const labelName = (value) => String(value || '').replace(/\s*[:\uff1a]+\s*$/u, '').trim();
 // a label naming the character: their whole name, or the first word of it
 const isChar = (label, charName) => same(label, charName) || (!!charName && String(charName).trim().toLowerCase().startsWith(`${String(label || '').trim().toLowerCase()} `));
 
@@ -168,7 +180,7 @@ function holds(piece, when, env) {
             case 'bold': return piece.bold;
             case 'boldSentence': return piece.bold && !!piece.whole;
             case 'quoted': return piece.quoted;
-            case 'label': return piece.label !== null && (!c.value || c.value === '*' || (c.value === '{{char}}' ? CHAR_MACRO.test(piece.label) || isChar(piece.label, env.charName) : same(piece.label, c.value)));
+            case 'label': { const want = labelName(c.value); return piece.label !== null && (!want || want === '*' || (CHAR_MACRO.test(want) ? CHAR_MACRO.test(piece.label) || isChar(piece.label, env.charName) : same(piece.label, want))); }
             case 'pattern': if (!c.value) return false; try { return new RegExp(c.value, 'iu').test(piece.text); } catch { return false; }
             default: return false;
         }
@@ -271,7 +283,7 @@ const readsLabels = (rule) => !!rule && (rule.speaker === '{{label}}' || (rule.w
 /**
  * The message as segments by first matching rule, else the fallback. Skipped pieces are dropped;
  * a label is said only for a named, unvoiced speaker.
- * @returns {Array<{ speaker: string, text: string, delivery: string }>} speaker: 'narrator', '{{char}}' or a name
+ * @returns {Array<{ speaker: string, text: string, delivery: string, at: number[] }>} speaker: 'narrator', '{{char}}' or a name; at: each character's block, as blocksOf counts them
  */
 export function segmentsOf(root, set, env = {}) {
     const out = [];
@@ -307,7 +319,13 @@ export function segmentsOf(root, set, env = {}) {
     const owners = [];
     for (const p of pieces) if (p.label && p.quoted && p.color && !owners.some(o => o.color === p.color)) owners.push({ name: p.label, color: p.color });
     for (const c of env.colours || []) { const color = colorOf(c?.color); if (color && c.name && !owners.some(o => o.color === color)) owners.push({ name: c.name, color }); }
-    const ownerOf = (color) => (color ? owners.find(o => colorDistance(o.color, color) <= COLOR_TOLERANCE)?.name : null) || null;
+    // the nearest colour within reach, so two people in close colours each keep their own lines
+    const ownerOf = (color) => {
+        let best = null;
+        let near = Infinity;
+        if (color) for (const o of owners) { const d = colorDistance(o.color, color); if (d <= COLOR_TOLERANCE && d < near) { best = o; near = d; } }
+        return best?.name || null;
+    };
     const ruleOf = (piece) => (set.rules || []).find(r => holds(piece, r.when || [], env));
     const speakerOf = (rule, piece, i) => {
         let speaker = rule ? rule.speaker : (set.fallback || 'narrator');
@@ -319,7 +337,7 @@ export function segmentsOf(root, set, env = {}) {
             speaker = named && !samePerson(named, env.userName) ? named : named ? 'narrator' : piece.quoted && !env.scenario ? '{{char}}' : 'narrator';
         }
         if (speaker === '{{label}}') speaker = CHAR_MACRO.test(piece.label || '') ? '{{char}}' : /^(?:the )?narrator$/i.test(piece.label || '') ? 'narrator' : (piece.label || set.fallback || 'narrator');
-        if (env.charName && speaker !== 'narrator' && speaker !== '{{char}}' && isChar(speaker, env.charName)) speaker = '{{char}}';
+        if (env.charName && !env.scenario && speaker !== 'narrator' && speaker !== '{{char}}' && isChar(speaker, env.charName)) speaker = '{{char}}';
         return speaker;
     };
     for (const [i, piece] of pieces.entries()) {
@@ -335,7 +353,7 @@ export function segmentsOf(root, set, env = {}) {
             }
         } else rule = ruleOf(piece);
         // the spaces between two runs belong to the segment before, so one voice is not split by them
-        if (!piece.text.trim()) { if (out.length) out[out.length - 1].text += piece.text; continue; }
+        if (!piece.text.trim()) { const o = out[out.length - 1]; if (o) { o.text += piece.text; o.parts[o.parts.length - 1].text += piece.text; } continue; }
         const speaker = speakerOf(rule, piece, i);
         if (speaker === 'skip') continue;
         const blockGap = lastBlock !== null && piece.block !== lastBlock ? '\n' : '';
@@ -344,27 +362,53 @@ export function segmentsOf(root, set, env = {}) {
         for (const [c, [text, delivery]] of chunks.entries()) {
             const gap = c === 0 ? blockGap : '';
             const prev = out[out.length - 1];
-            if (prev && prev.speaker === speaker && prev.delivery === delivery) prev.text = (gap && !/[.!?…:;,~。！？：；，]['"”’»」』)\]）]*\s*$/u.test(prev.text) && !(piece.soft && /^\s*\p{Ll}/u.test(text)) ? `${prev.text.trimEnd()}.` : prev.text) + gap + text;
-            else out.push({ speaker, text, delivery });
+            if (prev && prev.speaker === speaker && prev.delivery === delivery) {
+                const stop = gap && !/[.!?…:;,~。！？：；，]['"”’»」』)\]）]*\s*$/u.test(prev.text) && !(piece.soft && /^\s*\p{Ll}/u.test(text));
+                prev.text = (stop ? `${prev.text.trimEnd()}.` : prev.text) + gap + text;
+                const last = prev.parts[prev.parts.length - 1];
+                if (stop) last.text = `${last.text.trimEnd()}.`;
+                if (last.para === piece.para) last.text += gap + text;
+                else prev.parts.push({ para: piece.para, text: gap + text });
+            } else out.push({ speaker, text, delivery, parts: [{ para: piece.para, text }] });
         }
     }
     const leaveOut = leaverOf(set.ignore);
-    return out.map(s => ({ ...s, text: leaveOut(s.text).replace(/\s+/g, ' ').trim() })).filter(s => /[\p{L}\p{N}]/u.test(s.text));
+    return out.map(({ parts, ...seg }) => ({ ...seg, ...placed(parts.map(pt => ({ para: pt.para, text: leaveOut(pt.text) }))) })).filter(seg => /[\p{L}\p{N}]/u.test(seg.text));
+}
+
+// a segment's words with their spaces made single and its ends trimmed, and the block each character came from
+function placed(parts) {
+    let text = '';
+    const at = [];
+    let space = false;
+    for (const { para, text: t } of parts) {
+        for (let i = 0; i < t.length; i++) {
+            if (/\s/.test(t[i])) { if (text && !space) { text += ' '; at.push(para); } space = true; continue; }
+            text += t[i];
+            at.push(para);
+            space = false;
+        }
+    }
+    if (text.endsWith(' ')) { text = text.slice(0, -1); at.pop(); }
+    return { text, at };
 }
 
 /**
- * Segments cut into lines to read: the first one sentence so playback starts soon, later ones up to
- * max characters, never across speakers.
+ * Segments cut into lines: the first one sentence, later ones up to max characters, never across speakers;
+ * bits holds each sentence with its block.
  */
 export function linesOf(segments, { first = 1, max = 220 } = {}) {
     const lines = [];
     for (const seg of segments) {
-        const sentences = seg.text.match(SENTENCE) || [seg.text];
+        const found = [...seg.text.matchAll(SENTENCE)];
+        const sentences = (found.length ? found : [{ 0: seg.text, index: 0 }]).map(m => ({ text: m[0], para: seg.at?.[m.index + m[0].length - m[0].trimStart().length] ?? -1 }));
         let buf = '';
-        const flush = () => { if (buf.trim()) lines.push({ speaker: seg.speaker, delivery: seg.delivery, text: buf.trim() }); buf = ''; };
+        let bits = [];
+        const flush = () => { if (buf.trim()) lines.push({ speaker: seg.speaker, delivery: seg.delivery, text: buf.trim(), bits }); buf = ''; bits = []; };
         for (const s of sentences) {
-            if (buf && (buf + s).length > max) flush();
-            buf += s;
+            if (buf && (buf + s.text).length > max) flush();
+            buf += s.text;
+            bits.push(s);
             if (lines.length < first) flush();
         }
         flush();
@@ -401,8 +445,16 @@ export const TEMPLATES = [
         fallback: 'narrator',
     },
     {
+        id: 'colours',
+        name: 'Colours per Person',
+        hint: 'A quote in a person\'s colour is that person, and the narration is the narrator\'s. Colours come from Find the People in This Chat, or from you in Heard in this chat.',
+        rules: [{ when: [{ kind: 'quoted' }], speaker: '{{colour}}' }],
+        fallback: 'narrator',
+        ignore: ['*'],
+    },
+    {
         id: 'color',
-        name: 'Colour per Character',
+        name: 'The Character\'s Colour',
         hint: 'Text in the character\'s colour is the character; everything else is the narrator. Set your own colour.',
         rules: [{ when: [{ kind: 'color', value: DEFAULT_COLOR }], speaker: '{{char}}' }],
         fallback: 'narrator',
@@ -452,7 +504,10 @@ export const CONDITIONS = [
 export function normalizeSet(set) {
     const kinds = new Set(CONDITIONS.map(c => c.kind));
     const rules = (Array.isArray(set?.rules) ? set.rules : []).map(r => ({
-        when: (Array.isArray(r?.when) ? r.when : []).filter(c => kinds.has(c?.kind)).map(c => ({ kind: c.kind, ...(typeof c.value === 'string' && c.value.trim() ? { value: c.value.trim() } : {}) })),
+        when: (Array.isArray(r?.when) ? r.when : []).filter(c => kinds.has(c?.kind)).map((c) => {
+            const value = typeof c.value === 'string' ? (c.kind === 'label' ? labelName(c.value) : c.value.trim()) : '';
+            return { kind: c.kind, ...(value ? { value } : {}) };
+        }),
         speaker: typeof r?.speaker === 'string' && r.speaker.trim() ? r.speaker.trim() : '{{char}}',
         ...(typeof r?.delivery === 'string' && r.delivery.trim() ? { delivery: r.delivery.trim().slice(0, 200) } : {}),
     })).filter(r => r.when.length);

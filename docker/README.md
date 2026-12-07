@@ -18,6 +18,22 @@ Then open `http://<this machine>:7788`. The first start builds the image, which 
 Both survive rebuilds and updates. To back them up, copy the volumes, or use the app's own backups (they land in the
 data volume). `docker compose -f docker/compose.yaml down` stops the app and keeps the volumes; `down -v` deletes them.
 
+### Starting it with `docker run` instead
+
+The compose file names both volumes for you. If you start the container with `docker run`, name them yourself. Without
+them Docker gives every new container fresh, unnamed volumes, so the first container made after an update opens an
+empty library. The old one is still on disk in an unnamed volume, but nothing points to it.
+
+```bash
+docker build -f docker/Dockerfile -t project-sigma:local .
+docker run -d --name project-sigma --init --restart unless-stopped -p 7788:7788 \
+  -v project-sigma_sigma-data:/data \
+  -v project-sigma_sigma-extensions:/extensions \
+  project-sigma:local
+```
+
+Those are the names compose gives its volumes, so either way of starting it opens the same library.
+
 ## Updating
 
 Pull the new version of the repository, then rebuild:

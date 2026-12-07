@@ -1458,8 +1458,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             },
         ];
 
-        // Hash guards: Chromium skips pushState entries on back. A reload keeps the hash, so seed past
-        // a stale #gN (an equal write adds no entry).
+        // Back guards: a reload keeps the hash, so seed past a stale #gN (an equal write adds no entry).
         const staleGuard = /^#g(\d+)$/.exec(location.hash);
         let guardId = staleGuard ? Number(staleGuard[1]) : 0;
         let processedHash = null;
@@ -1468,11 +1467,19 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             guardId = 0;
         }
 
+        // iOS reloads the page on a fragment assignment over plain HTTP; Chromium skips pushState
+        // entries on back. So each engine takes its own primitive.
+        const guardByPush = document.documentElement.classList.contains('cl-ios');
+        function writeGuard(id) {
+            if (guardByPush) history.pushState(null, '', '#g' + id);
+            else location.hash = 'g' + id;
+        }
+
         function pushGuard() {
             guardId++;
             processedHash = null;
-            location.hash = 'g' + guardId;
-            // Chromium can drop a hash write inside a traversal task (where onBack re-arms): verify it
+            writeGuard(guardId);
+            // Chromium can drop a guard write inside a traversal task (where onBack re-arms): verify it
             // landed, else re-arm on the next pointerdown.
             setTimeout(() => {
                 if (location.hash === '#g' + guardId || !hasOpenModals()) return;
@@ -1480,7 +1487,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                     if (hasOpenModals() && location.hash !== '#g' + guardId) {
                         guardId++;
                         processedHash = null;
-                        location.hash = 'g' + guardId;
+                        writeGuard(guardId);
                     }
                 }, { capture: true, once: true });
             }, 0);
@@ -2367,6 +2374,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }
         const { overlay, sheet, close } = _selectorSheet;
         sheet.innerHTML = '';
+        sheet.style.minHeight = '';
 
         addSheetHandle(sheet);
 
@@ -2380,10 +2388,70 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
         const current = select.value;
 
+        const pickValue = (value) => {
+            select.value = value;
+            // input then change, both bubbling: the full native select contract, so
+            // input-delegating consumers hear the pick on mobile too.
+            select.dispatchEvent(new Event('input', { bubbles: true }));
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            close();
+            opts.onSelect?.(select);
+        };
+
+        // a long list's own search (data-search), as on the desktop; a select taking any text offers what was typed
+        const afterRows = [];
+        if (select.dataset.search !== undefined) {
+            // a band of its own that stays at the top while the rows scroll under it
+            const bar = document.createElement('div');
+            bar.className = 'mobile-sheet-searchbar';
+            bar.innerHTML = `<label class="mobile-sheet-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input type="search" class="mobile-sheet-search-input" autocomplete="one-time-code" autocorrect="off" autocapitalize="off" spellcheck="false"></label>`;
+            const field = bar.querySelector('input');
+            field.placeholder = select.dataset.search || 'Search';
+            field.setAttribute('aria-label', title ? `Search ${title}` : 'Search');
+            sheet.appendChild(bar);
+            let typed = null;
+            if (select.dataset.searchFree !== undefined) {
+                typed = document.createElement('button');
+                typed.type = 'button';
+                typed.className = 'mobile-sheet-item mobile-sheet-typed';
+                typed.hidden = true;
+                typed.innerHTML = '<i class="fa-solid fa-pen"></i><span class="mobile-sheet-item-label"></span>';
+                typed.addEventListener('click', () => {
+                    const text = field.value.trim();
+                    if (!text) return;
+                    if (![...select.options].some(o => o.value === text)) {
+                        select.appendChild(new Option(text, text));
+                        select._customSelect?.refresh();
+                    }
+                    pickValue(text);
+                });
+                afterRows.push(typed);
+            }
+            const none = document.createElement('div');
+            none.className = 'mobile-sheet-empty';
+            none.textContent = 'Nothing matches';
+            none.hidden = true;
+            afterRows.push(none);
+            field.addEventListener('input', () => {
+                // the sheet keeps the height it opened at, so the rows do not slide under the finger as they thin out
+                if (!sheet.style.minHeight) sheet.style.minHeight = `${sheet.offsetHeight}px`;
+                const text = field.value.trim();
+                const { shown, offerTyped } = window.filterSelectRows(sheet.children, text, select, el => el.classList.contains('mobile-sheet-group-title'));
+                if (typed) {
+                    typed.hidden = !offerTyped;
+                    typed.querySelector('span').textContent = `Use "${text}"`;
+                }
+                none.hidden = shown > 0 || (!!typed && !typed.hidden);
+                sheet.scrollTop = 0;
+            });
+        }
+
         const addOption = (opt) => {
             const item = document.createElement('button');
             item.type = 'button';
             item.className = 'mobile-sheet-item';
+            if (select.dataset.search !== undefined) item._hay = window.selectRowText(opt);
             const selected = opt.value === current;
             if (selected) item.classList.add('active');
             if (opt.disabled) item.disabled = true;
@@ -2409,13 +2477,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             }
             item.addEventListener('click', () => {
                 if (opt.disabled) return;
-                select.value = opt.value;
-                // input then change, both bubbling: the full native select contract, so
-                // input-delegating consumers hear the pick on mobile too.
-                select.dispatchEvent(new Event('input', { bubbles: true }));
-                select.dispatchEvent(new Event('change', { bubbles: true }));
-                close();
-                opts.onSelect?.(select);
+                pickValue(opt.value);
             });
             sheet.appendChild(item);
         };
@@ -2431,6 +2493,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 addOption(child);
             }
         }
+        for (const el of afterRows) sheet.appendChild(el);
 
         openSheet(overlay, sheet);
     }
