@@ -17,6 +17,12 @@ window.unregisterOverlay = window.unregisterOverlay || function(id) {
     if (i !== -1) window._overlayRegistry.splice(i, 1);
 };
 
+// A view opts into the batch selection here; one that asks before the selection's module is up waits for it, and is kept for good.
+window._pendingSelections = window._pendingSelections || [];
+window.defineSelection = window.defineSelection || function(view, spec) {
+    window._pendingSelections.push([view, spec]);
+};
+
 // Detached frontends name a remote server by ?server= (per-device) or window.CL_SERVER; another
 // origin waits for the reader's yes (askServerSwitch).
 let _serverToConfirm = null;   // { base, fromLink } while a server waits for the reader's answer
@@ -788,6 +794,95 @@ function initAllCustomSelects() {
 }
 
 // ========================================
+// LISTS THAT DRAW ONLY WHAT SHOWS
+// ========================================
+
+// spacer virtualization so the scrollbar shows the REAL count; onscroll is re-attached in set() since a caller can null it
+function makeVirtualList(container, buildRow, { overscan = 12 } = {}) {
+    const state = { items: [], rowH: 0, start: -1, end: -1, raf: 0, remeasured: false };
+    const top = document.createElement('div');
+    const host = document.createElement('div');
+    const bottom = document.createElement('div');
+    // Spacers must survive a flex-column container, or they shrink to zero and the
+    // scrollbar collapses
+    top.style.flexShrink = '0';
+    host.style.flexShrink = '0';
+    bottom.style.flexShrink = '0';
+
+    const renderWindow = (force) => {
+        const n = state.items.length;
+        if (n === 0) return;
+        if (!state.rowH) {
+            host.innerHTML = '';
+            host.appendChild(buildRow(state.items[0], 0));
+            state.rowH = host.firstElementChild.getBoundingClientRect().height || 36;
+        }
+        // A window opens animated, so the first pass can see a near-zero clientHeight;
+        // a minimum window keeps the list populated until the ResizeObserver corrects it
+        const viewH = Math.max(container.clientHeight, 240);
+        const start = Math.max(0, Math.floor(container.scrollTop / state.rowH) - overscan);
+        const end = Math.min(n, Math.ceil((container.scrollTop + viewH) / state.rowH) + overscan);
+        if (!force && start === state.start && end === state.end) return;
+        state.start = start; state.end = end;
+        top.style.height = `${start * state.rowH}px`;
+        bottom.style.height = `${(n - end) * state.rowH}px`;
+        host.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        for (let i = start; i < end; i++) frag.appendChild(buildRow(state.items[i], i));
+        host.appendChild(frag);
+        // The probe can measure mid-animation; verify against a real rendered row once
+        // and re-run, or spacer math drifts and deep-scroll windows land misaligned
+        if (!state.remeasured && host.firstElementChild) {
+            const real = host.firstElementChild.getBoundingClientRect().height;
+            if (real && Math.abs(real - state.rowH) > 0.5) {
+                state.remeasured = true;
+                state.rowH = real;
+                renderWindow(true);
+                return;
+            }
+            if (real) state.remeasured = true;
+        }
+    };
+
+    const ro = new ResizeObserver(() => {
+        if (state.items.length === 0) return;
+        // A focused row input would be destroyed without firing change (removal fires
+        // neither blur nor change); flush it so mid-edit text survives the rebuild
+        const focused = document.activeElement;
+        if (focused && container.contains(focused) && typeof focused.blur === 'function') focused.blur();
+        state.remeasured = false;
+        renderWindow(true);
+    });
+    // One live instance per container: renders recreate the virtualizer, and a stale
+    // instance's ResizeObserver would repaint old items over the new ones
+    container._virtualList?.destroy();
+    ro.observe(container);
+
+    const api = {
+        set(items) {
+            state.items = items || [];
+            state.start = -1; state.end = -1; state.remeasured = false;
+            container.innerHTML = '';
+            container.scrollTop = 0;
+            if (state.items.length === 0) return false;   // caller renders its empty state
+            container.appendChild(top);
+            container.appendChild(host);
+            container.appendChild(bottom);
+            container.onscroll = () => {
+                if (state.raf) return;
+                state.raf = requestAnimationFrame(() => { state.raf = 0; renderWindow(false); });
+            };
+            renderWindow(true);
+            return true;
+        },
+        refresh() { renderWindow(true); },
+        destroy() { ro.disconnect(); },
+    };
+    container._virtualList = api;
+    return api;
+}
+
+// ========================================
 // BARS THAT KEEP WHAT FITS
 // A bar whose entries can outgrow it (an extension's verbs, views, tabs, window openers)
 // keeps the ones that fit, in order, and collapses the rest behind a More that lists them,
@@ -1000,9 +1095,10 @@ function pressFromMore(row, entry, control) {
     setTimeout(() => control.click(), 0);
 }
 
-// Why a control cannot be used now: null while it can, else its title or the nearest one within its entry
+// Why a control cannot be used now: null while it can, else its data-why, its title, or the nearest title within its entry
 function unavailableReason(control, within) {
     if (!control || !(control.disabled === true || control.getAttribute('aria-disabled') === 'true')) return null;
+    if (control.dataset?.why) return control.dataset.why;
     for (let n = control; n; n = n === within ? null : n.parentElement) if (n.title) return n.title;
     return '';
 }
@@ -1316,7 +1412,6 @@ const DEFAULT_SETTINGS = {
 
     // Provider Config
     chubUseV4Api: false,
-    chubTimelineJoined: false,
     providerOrder: null,
     providerDefaults: {},
     infiniteScroll: {},
@@ -3622,7 +3717,7 @@ function switchView(view) {
         if (exitCallbacks) {
             // one that throws (an extension's) must not strand the switch, nor skip the callbacks after it
             for (const cb of [...exitCallbacks]) {
-                try { cb(); } catch (e) { console.error('[View] a leave callback failed:', e); }
+                try { cb(view); /* where the reader goes: its own tab pressed again, itself */ } catch (e) { console.error('[View] a leave callback failed:', e); }
             }
         }
         viewDescriptor(currentView)?.leave();
@@ -4959,6 +5054,27 @@ function showConfirm({
 }
 
 /**
+ * The house's confirm before a set is deleted: its first names, how many more, what goes with each, and a warning when it is everything.
+ * @param {{title: string, everything?: string, names: string[], count: number, consequence: string}} set
+ * @returns {Promise<boolean>} true on Delete All
+ */
+function confirmSetDelete({ title, everything = '', names, count, consequence }) {
+    // the dialog escapes every block itself, so the names go in raw
+    return showConfirm({
+        title,
+        confirmLabel: 'Delete All',
+        danger: true,
+        content: [
+            ...(everything ? [{ type: 'note', tone: 'danger', text: everything }] : []),
+            { type: 'list', items: names },
+            ...(count > names.length ? [{ type: 'text', text: `and ${(count - names.length).toLocaleString()} more` }] : []),
+            { type: 'text', text: consequence },
+            { type: 'note', tone: 'danger', text: 'This cannot be undone.' },
+        ],
+    });
+}
+
+/**
  * The house's discard confirm over typing not saved yet; never rejects.
  * @param {string} subject what the typing changes, as the sentence names it ("this chat's card texts")
  * @returns {Promise<boolean>} true when the reader lets it go
@@ -5360,15 +5476,13 @@ async function fetchCharacters(forceRefresh = false, { held = false } = {}) {
     refreshLibraryTotal();
 }
 
-// Bulk resolve by uuid. Chunked so URLs stay sane; absent ids are simply missing from
-// the result (existence-check semantics).
+// Bulk resolve by uuid, a hundred a request with the ids in its body; absent ids are simply
+// missing from the result (existence-check semantics).
 async function fetchCharactersByIds(idList, { strict = false } = {}) {
     const ids = [...new Set((idList || []).map(v => String(v)).filter(Boolean))];
     const found = new Map();
     for (let i = 0; i < ids.length; i += 100) {
-        const chunk = ids.slice(i, i + 100);
-        const params = new URLSearchParams({ ids: chunk.join(','), count: 'false' });
-        const resp = await apiRequest(`/characters?${params}`, 'GET');
+        const resp = await apiRequest('/characters/query', 'POST', { ids: ids.slice(i, i + 100), count: false });
         if (!resp.ok) {
             // Absent ids just dont come back, so a swallowed chunk reads as deleted; a caller treating
             // missing as gone opts into strict.
@@ -5388,6 +5502,37 @@ function characterQuery(params = {}, search = new URLSearchParams()) {
         else search.set(k, String(v));
     }
     return search;
+}
+
+// A list query as the body of its query door: a repeated key is a list, as the server reads an address.
+function queryBody(search) {
+    const body = {};
+    for (const key of new Set(search.keys())) {
+        const all = search.getAll(key);
+        body[key] = all.length > 1 ? all : all[0];
+    }
+    return body;
+}
+
+// The door that takes a list's query in a body, for the lists a selection's filter is read from; null for any other.
+function queryDoorOf(path) {
+    if (path === '/characters') return (body, options) => apiRequest('/characters/query', 'POST', body, options);
+    if (path === '/chats') return (body, options) => apiRequest('/chats/query', 'POST', body, options);
+    return null;
+}
+
+/**
+ * One page of a list by its query; a query naming ids or notIds rides the body of the list's query door.
+ * @param {string} path a list endpoint, without /api
+ * @param {URLSearchParams|string} search its query; a selection's filter is its string
+ * @param {Object} [options] apiRequest's own (a signal)
+ * @returns {Promise<Object>} the page, read as readAnswer reads it
+ */
+async function readListPage(path, search, options) {
+    const query = typeof search === 'string' ? new URLSearchParams(search) : search;
+    // an address has no room for a list of ids, which grows with the library and with a selection's leftovers
+    const door = (query.has('ids') || query.has('notIds')) ? queryDoorOf(path) : null;
+    return readAnswer(door ? await door(queryBody(query), options) : await apiRequest(`${path}?${query}`, 'GET', null, options));
 }
 
 // Scoped list query -> merged chars. Count is skipped by default.
@@ -5442,7 +5587,7 @@ const SET_PAGE_SIZE = 10000;
  * A whole list walked page by page by its cursor; a failed page, or a full one without a cursor,
  * throws: never a short set.
  * @param {string} path a list endpoint, without /api
- * @param {Object|URLSearchParams} [params] its query, kept on every page
+ * @param {Object|URLSearchParams|string} [params] its query, kept on every page; a selection's filter is its string
  * @param {{pageSize?: number, key?: string}} [opts] the rows a page asks for, and the answer's list key
  * @returns {Promise<Array>}
  */
@@ -5455,13 +5600,14 @@ async function fetchAllPages(path, params = {}, { pageSize = 1000, key = 'items'
 // The same walk a page at a time, so a verb over a library-sized set never holds it; an aborted
 // signal stops between pages.
 async function* walkPages(path, params = {}, { pageSize = 1000, key = 'items', signal } = {}) {
-    const search = params instanceof URLSearchParams ? new URLSearchParams(params) : characterQuery(params);
+    // a query string spread as an object would name its letters, which a list ignores and answers whole
+    const search = typeof params === 'string' || params instanceof URLSearchParams ? new URLSearchParams(params) : characterQuery(params);
     search.set('limit', String(pageSize));
     search.delete('after');
     for (let after = null; ;) {
         if (signal?.aborted) throw new DOMException('the walk was stopped', 'AbortError');
         if (after) search.set('after', after);
-        const page = await readAnswer(await apiRequest(`${path}?${search}`, 'GET', null, signal ? { signal } : undefined));
+        const page = await readListPage(path, search, signal ? { signal } : undefined);
         yield page[key];
         after = page.nextCursor ?? null;
         if (after) continue;
@@ -6810,9 +6956,8 @@ function setupCharacterGridDelegates() {
         const char = currentCharById.get(charId);
         if (!char) return;
 
-        if (window.handleCardClickForMultiSelect && window.handleCardClickForMultiSelect(char, card)) {
-            return;
-        }
+        // in the selection's mode a click picks the card
+        if (window.MultiSelect?.takeClick(charId)) return;
         openModal(char);
     });
 
@@ -9337,21 +9482,53 @@ const DELETE_CHUNK = 100;
 async function deleteCharactersNow(ids) {
     const charIds = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean))];
     if (!charIds.length) return { deleted: [], missing: [] };
+    return deleteIdsInChunks(charIds, chunk => apiRequest('/characters/delete', 'POST', { charIds: chunk }), purgeCharactersLocally);
+}
+
+/**
+ * A delete of ids a chunk at a time: a refusal stops there, and the chunks before it stay deleted and are forgotten.
+ * @param {string[]} ids
+ * @param {(chunk: string[]) => Promise<Response>} send asks the server to delete one chunk
+ * @param {(gone: string[]) => void} forget drops rows from this page
+ * @returns {Promise<{deleted: string[], missing: string[]}>}
+ * @throws the server's words, or the request's own error, saying how many went before it
+ */
+async function deleteIdsInChunks(ids, send, forget) {
     const deleted = [];
     const missing = [];
-    for (let at = 0; at < charIds.length; at += DELETE_CHUNK) {
-        const resp = await apiRequest('/characters/delete', 'POST', { charIds: charIds.slice(at, at + DELETE_CHUNK) });
-        const result = await resp.json().catch(() => null);
-        // spelled here, not readAnswer: a refusal mid-run purges the chunks already deleted and says how many
-        if (!resp.ok || !result) {
-            if (at) purgeCharactersLocally(charIds.slice(0, at));
-            throw new Error(`${result?.error || `HTTP ${resp.status}`}${at ? ` (${at} of ${charIds.length} were deleted before it)` : ''}`);
+    for (let at = 0; at < ids.length; at += DELETE_CHUNK) {
+        try {
+            const result = await readAnswer(await send(ids.slice(at, at + DELETE_CHUNK)));
+            if (!result) throw new Error('the server answered nothing');
+            for (const id of result.deleted || []) deleted.push(id);
+            for (const id of result.missing || []) missing.push(id);
+        } catch (e) {
+            if (at) forget(ids.slice(0, at));
+            throw new Error(`${e.message}${at ? ` (${at} of ${ids.length} were deleted before it)` : ''}`);
         }
-        for (const id of result.deleted || []) deleted.push(id);
-        for (const id of result.missing || []) missing.push(id);
     }
-    purgeCharactersLocally(charIds);
+    forget(ids);
     return { deleted, missing };
+}
+
+/**
+ * A filter's delete: the server refuses a set that moved since it was counted, then deletes it as a job this page follows.
+ * @param {() => Promise<Response>} send asks the server to delete the filter's set
+ * @returns {Promise<{changed: number, missing: number, stopped?: true}>}
+ * @throws the server's words: a moved set (total on the error), a refused chunk (saying how many went before it)
+ */
+async function deleteFilterAsJob(send) {
+    let result;
+    try {
+        result = await readAnswer(await send());
+    } catch (e) {
+        if (e.status === 409) e.total = e.data?.total;
+        throw e;
+    }
+    const job = await followJob(result.job);
+    const out = job.result || {};
+    if (job.status === 'failed') throw new Error(`${job.error || 'the delete failed'}${out.changed ? ` (${out.changed} of ${job.total} were deleted before it)` : ''}`);
+    return { changed: out.changed || 0, missing: out.missing || 0, ...(job.status === 'stopped' ? { stopped: true } : {}) };
 }
 
 /**
@@ -9364,17 +9541,7 @@ async function deleteCharactersNow(ids) {
 async function deleteCharactersByFilter({ ids, filter, expect } = {}) {
     if (ids !== undefined) throw new Error('character.delete: ids or a filter, not both');
     if (typeof filter !== 'string') throw new Error('character.delete: a filter is a GET /characters query string');
-    let result;
-    try {
-        result = await readAnswer(await apiRequest('/characters/delete', 'POST', { filter, ...(expect !== undefined ? { expect } : {}) }));
-    } catch (e) {
-        if (e.status === 409) e.total = e.data?.total;
-        throw e;
-    }
-    const job = await followJob(result.job);
-    const out = job.result || {};
-    if (job.status === 'failed') throw new Error(`${job.error || 'the delete failed'}${out.changed ? ` (${out.changed} of ${job.total} were deleted before it)` : ''}`);
-    return { changed: out.changed || 0, missing: out.missing || 0, ...(job.status === 'stopped' ? { stopped: true } : {}) };
+    return deleteFilterAsJob(() => apiRequest('/characters/delete', 'POST', { filter, ...(expect !== undefined ? { expect } : {}) }));
 }
 
 // One character, for the dialogs and the browse replace flows; answers whether it went
@@ -13356,6 +13523,12 @@ function setupEventListeners() {
             if (activeChar) window.fetchCharacterChats?.(activeChar);
         };
     }
+    const importChatBtn = document.getElementById('importChatBtn');
+    if (importChatBtn) {
+        importChatBtn.onclick = () => {
+            if (activeChar) window.chatsModule?.pickChatFiles?.(activeChar);
+        };
+    }
     
     // Gallery Settings Modal
     setupSettingsModal();
@@ -15786,7 +15959,12 @@ function downloadBlobAsFile(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = String(filename ?? '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+    // dots and spaces before the extension go, and a name left with no stem is given one: a disk drops or refuses them
+    const clean = String(filename ?? '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+    const ext = /\.[^. ]+$/.exec(clean)?.[0] || '';
+    const name = `${clean.slice(0, clean.length - ext.length).replace(/[. ]+$/, '') || 'download'}${ext}`;
+    // Windows reads these as devices whatever follows the dot: the name takes the underscore the server's archives give it
+    a.download = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name) ? `_${name}` : name;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -17732,6 +17910,12 @@ let bulkAutoLinkAborted = false;
 let bulkAutoLinkIsScanning = false;
 // each scan's number: a Resume while a stopped loop still waits on the sites starts a new one, and the old one bows out
 let bulkAutoLinkRun = 0;
+// the scan's rest between two characters
+const BULK_AUTO_LINK_REST_MS = 300;
+// the running scan's stop: a Stop or a close ends its wait for a paused site at once
+let bulkAutoLinkStop = null;
+// the running scan's pauses: the dialog's Try Now lets them go
+let bulkAutoLinkPauses = null;
 let bulkAutoLinkResults = {
     confident: [],   // { char, bestMatch, selected: true }
     uncertain: [],   // { char, options: [], selectedOption: null }
@@ -17762,6 +17946,16 @@ async function openBulkAutoLinkModal() {
     const applyBtn = document.getElementById('bulkAutoLinkApplyBtn');
     const cancelBtn = document.getElementById('bulkAutoLinkCancelBtn');
 
+    // a running scan's dialog opens on it as it stands, filed or not: its line, bar and counts were drawn while it was hidden
+    if (bulkAutoLinkIsScanning && !bulkAutoLinkAborted) {
+        modal.classList.add('visible');
+        scanningPhase.classList.remove('hidden');
+        resultsPhase.classList.add('hidden');
+        applyBtn.classList.add('hidden');
+        setRunVerb(cancelBtn, 'running');
+        return;
+    }
+
     const hasResults = bulkAutoLinkResults.confident.length > 0 ||
                        bulkAutoLinkResults.uncertain.length > 0 ||
                        bulkAutoLinkResults.nomatch.length > 0;
@@ -17789,7 +17983,6 @@ async function openBulkAutoLinkModal() {
                     cancelBtn.innerHTML = '<i class="fa-solid fa-play"></i> Resume';
                     cancelBtn.onclick = () => {
                         bulkAutoLinkAborted = false;
-                        cancelBtn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop';
                         cancelBtn.onclick = null;
                         
                         scanningPhase.classList.remove('hidden');
@@ -17800,11 +17993,6 @@ async function openBulkAutoLinkModal() {
                     };
                 }
             }
-        } else if (bulkAutoLinkIsScanning) {
-            scanningPhase.classList.remove('hidden');
-            resultsPhase.classList.add('hidden');
-            applyBtn.classList.add('hidden');
-            cancelBtn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop';
         }
     } else {
         bulkAutoLinkAborted = false;
@@ -17814,7 +18002,6 @@ async function openBulkAutoLinkModal() {
         scanningPhase.classList.remove('hidden');
         resultsPhase.classList.add('hidden');
         applyBtn.classList.add('hidden');
-        cancelBtn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop';
         cancelBtn.onclick = null;
         
         document.getElementById('bulkAutoLinkScanAvatar').src = '';
@@ -17840,6 +18027,8 @@ async function runBulkAutoLinkScan() {
     const superseded = () => run !== bulkAutoLinkRun;
     bulkAutoLinkIsScanning = true;
     setRunVerb(document.getElementById('bulkAutoLinkCancelBtn'), 'running');
+    const tryBtn = document.getElementById('bulkAutoLinkTryBtn');
+    tryBtn.hidden = true;
     bulkAutoLinkScanState.scanComplete = false;
 
     const registry = window.ProviderRegistry;
@@ -17848,7 +18037,17 @@ async function runBulkAutoLinkScan() {
     const disabled = new Set(getSetting('disabledProviders') || []);
     const providers = registry ? registry.getAllProviders().filter(p => p.supportsBulkLink && !disabled.has(p.id)) : [];
 
-    const unlinkedChars = await fetchUnlinkedCharacters();
+    let unlinkedChars;
+    try {
+        unlinkedChars = await fetchUnlinkedCharacters();
+    } catch (err) {
+        if (superseded()) return;
+        // the library could not be read: the scan is over and says so, its button the closing one
+        bulkAutoLinkIsScanning = false;
+        document.getElementById('bulkAutoLinkScanStatus').textContent = `The library could not be read: ${err.message}`;
+        setRunVerb(document.getElementById('bulkAutoLinkCancelBtn'), 'done');
+        return;
+    }
     if (superseded()) return;
     bulkAutoLinkScanState.lastUnlinkedCount = unlinkedChars.length;
 
@@ -17876,22 +18075,39 @@ async function runBulkAutoLinkScan() {
     document.getElementById('bulkAutoLinkUncertainCount').textContent = bulkAutoLinkResults.uncertain.length;
     document.getElementById('bulkAutoLinkNoMatchCount').textContent = bulkAutoLinkResults.nomatch.length;
     
-    for (let i = 0; i < charsToScan.length; i++) {
-        if (bulkAutoLinkAborted || superseded()) break;
-        
-        const char = charsToScan[i];
-        const charName = getCharacterName(char, 'Unknown');
-        const charCreator = String(char.creator || char.data?.creator || '').trim();
-        
-        const currentProgress = alreadyScanned + i + 1;
-        
-        document.getElementById('bulkAutoLinkScanAvatar').src = getCharacterAvatarSmallThumbUrl(char.id);
-        document.getElementById('bulkAutoLinkScanName').textContent = charName;
-        document.getElementById('bulkAutoLinkScanStatus').textContent = `Searching ${providers.length} providers for "${charName}"...`;
-        document.getElementById('bulkAutoLinkScanProgress').textContent = `${currentProgress}/${total}`;
-        document.getElementById('bulkAutoLinkScanFill').style.width = `${(currentProgress / total) * 100}%`;
-        
-        const providerPromises = providers.map(async (prov) => {
+    // the sites that asked for a pause in this scan, and the characters each of them still owes its search
+    const pauses = window.SitePauses.make();
+    bulkAutoLinkPauses = pauses;
+    const owed = [];
+    const stopped = new AbortController();
+    bulkAutoLinkStop = stopped;
+    const halted = () => bulkAutoLinkAborted || superseded();
+    const statusEl = document.getElementById('bulkAutoLinkScanStatus');
+    const allHeld = (provs) => provs.every(prov => pauses.held(prov.id));
+    // the bar counts the characters every site has answered for (and the one being asked about), never one a paused site still owes
+    const showProgress = (done) => {
+        document.getElementById('bulkAutoLinkScanProgress').textContent = `${done}/${total}`;
+        document.getElementById('bulkAutoLinkScanFill').style.width = `${(done / total) * 100}%`;
+    };
+    // the wait while every one of these providers is paused, saying whose pause and when the scan goes on; a Stop ends it at once
+    const waitFor = async (provs, waiting) => {
+        const say = () => {
+            const paused = pauses.among(new Set(provs().map(prov => prov.id)));
+            // the day and the time stay on one line
+            if (paused) statusEl.textContent = `${paused.who} asked for a pause. ${waiting()} goes on by itself ${window.SitePauses.clockWords(paused.until).replace(/ /g, '\u00a0')}`;
+        };
+        say();
+        // offered while the scan waits, and only then; a newer scan's button is its own
+        tryBtn.hidden = false;
+        await pauses.wait(stopped.signal, () => !halted() && allHeld(provs()), say);
+        if (!superseded()) tryBtn.hidden = true;
+    };
+
+    // one character's searches at these providers, a paused site's left out. missed: the providers that still owe it theirs
+    const searchAt = async (charName, charCreator, provs) => {
+        const free = provs.filter(prov => !pauses.held(prov.id));
+        const mark = window.SitePauses.mark();
+        const providerPromises = free.map(async (prov) => {
             try {
                 const results = await prov.searchForBulkLink(charName, charCreator);
                 return results.map(r => ({ ...r, providerId: prov.id }));
@@ -17900,53 +18116,131 @@ async function runBulkAutoLinkScan() {
                 return [];
             }
         });
-        const allProviderResults = await Promise.all(providerPromises);
-        // stopped while the sites answered: nothing more is asked, and a resume searches this character again
-        if (bulkAutoLinkAborted || superseded()) break;
-        const searchResults = allProviderResults.flat();
+        const lists = await Promise.all(providerPromises);
+        const missed = provs.filter(prov => !free.includes(prov));
+        free.forEach((prov, n) => {
+            // a search its site stopped came back empty because it was not answered: no word about the character
+            const met = pauses.stopOf(prov.id, mark);
+            if (!met) return;
+            pauses.hold(prov.id, prov.name, met);
+            lists[n] = [];
+            missed.push(prov);
+        });
+        return { searchResults: lists.flat(), missed };
+    };
 
+    // a character every site has answered for: ranked by the server and put in its list
+    const file = async (char, charName, searchResults) => {
         bulkAutoLinkScanState.scannedIds.add(char.id);
-        
+
         if (searchResults.length === 0) {
             bulkAutoLinkResults.nomatch.push({ char });
             document.getElementById('bulkAutoLinkNoMatchCount').textContent = bulkAutoLinkResults.nomatch.length;
-        } else {
-            // the server ranks the hits by the duplicate rule; unranked, a character waits for review and is never linked unasked
-            let ordered = searchResults, best = null;
-            try {
-                ({ ordered, best } = await rankLinkHits(char.id, searchResults));
-            } catch (err) {
-                showToast(`"${charName}" could not be ranked and waits in Needs Review: ${err.message}`, 'warning', 6000,
-                    { group: 'auto-link-unranked', item: charName, many: summarizeUnrankedLinks });
-            }
-            // a resume took over while this ranked: the new scan searches this character again
-            if (superseded()) { bulkAutoLinkScanState.scannedIds.delete(char.id); return; }
-            
-            if (best) {
-                bulkAutoLinkResults.confident.push({
-                    char,
-                    bestMatch: best,
-                    options: ordered.slice(0, 5),
-                    selectedOption: ordered.indexOf(best),
-                    selected: true
-                });
-                document.getElementById('bulkAutoLinkConfidentCount').textContent = bulkAutoLinkResults.confident.length;
-            } else {
-                bulkAutoLinkResults.uncertain.push({
-                    char,
-                    options: ordered.slice(0, 5),
-                    selectedOption: null
-                });
-                document.getElementById('bulkAutoLinkUncertainCount').textContent = bulkAutoLinkResults.uncertain.length;
-            }
+            return;
         }
-        
+        // the server ranks the hits by the duplicate rule; unranked, a character waits for review and is never linked unasked
+        let ordered = searchResults, best = null;
+        try {
+            ({ ordered, best } = await rankLinkHits(char.id, searchResults));
+        } catch (err) {
+            showToast(`"${charName}" could not be ranked and waits in Needs Review: ${err.message}`, 'warning', 6000,
+                { group: 'auto-link-unranked', item: charName, many: summarizeUnrankedLinks });
+        }
+        // a resume took over while this ranked: the new scan searches this character again
+        if (superseded()) { bulkAutoLinkScanState.scannedIds.delete(char.id); return; }
+
+        if (best) {
+            bulkAutoLinkResults.confident.push({
+                char,
+                bestMatch: best,
+                options: ordered.slice(0, 5),
+                selectedOption: ordered.indexOf(best),
+                selected: true
+            });
+            document.getElementById('bulkAutoLinkConfidentCount').textContent = bulkAutoLinkResults.confident.length;
+        } else {
+            bulkAutoLinkResults.uncertain.push({
+                char,
+                options: ordered.slice(0, 5),
+                selectedOption: null
+            });
+            document.getElementById('bulkAutoLinkUncertainCount').textContent = bulkAutoLinkResults.uncertain.length;
+        }
+    };
+
+    for (let i = 0; i < charsToScan.length; i++) {
+        if (halted()) break;
+        // every site paused: the scan waits where it stands, so the bar never runs ahead of what was asked
+        if (providers.length && allHeld(providers)) {
+            await waitFor(() => providers, () => 'The scan');
+            if (halted()) break;
+        }
+
+        const char = charsToScan[i];
+        const charName = getCharacterName(char, 'Unknown');
+        const charCreator = String(char.creator || char.data?.creator || '').trim();
+
+        const currentProgress = alreadyScanned + i + 1;
+        const asking = providers.filter(prov => !pauses.held(prov.id)).length;
+
+        document.getElementById('bulkAutoLinkScanAvatar').src = getCharacterAvatarSmallThumbUrl(char.id);
+        document.getElementById('bulkAutoLinkScanName').textContent = charName;
+        statusEl.textContent = `Searching ${asking === 1 ? '1 provider' : `${asking} providers`} for "${charName}"...`;
+        // the one being asked about counts as reached, unless a paused site is about to owe it: no step back for it
+        showProgress(currentProgress - owed.length - (asking < providers.length ? 1 : 0));
+
+        const { searchResults, missed } = await searchAt(charName, charCreator, providers);
+        // stopped while the sites answered: nothing more is asked, and a resume searches this character again
+        if (bulkAutoLinkAborted || superseded()) break;
+
+        // a site that asked for a pause still owes this character its search: it is filed once every site has answered
+        if (missed.length) {
+            owed.push({ char, charName, charCreator, searchResults, missed });
+            showProgress(currentProgress - owed.length);
+        } else {
+            await file(char, charName, searchResults);
+            if (superseded()) return;
+        }
+
         // Rate limiting - wait between requests
         if (!bulkAutoLinkAborted) {
-            await new Promise(resolve => setTimeout(resolve, 300));
+            await new Promise(resolve => setTimeout(resolve, BULK_AUTO_LINK_REST_MS));
         }
     }
-    
+
+    // the searches the paused sites owe, made as each site allows; with nothing else to ask the scan waits for the first of them
+    while (owed.length && !halted()) {
+        showProgress(total - owed.length);
+        const ready = owed.filter(o => !allHeld(o.missed));
+        if (!ready.length) {
+            await waitFor(() => [...new Set(owed.flatMap(o => o.missed))], () => (owed.length === 1 ? '1 character waits, and the scan' : `${owed.length} characters wait, and the scan`));
+            continue;
+        }
+        for (const o of ready) {
+            if (halted()) break;
+            // its site refused again since this pass began: it waits with the rest
+            const asking = o.missed.filter(prov => !pauses.held(prov.id));
+            if (!asking.length) continue;
+            document.getElementById('bulkAutoLinkScanAvatar').src = getCharacterAvatarSmallThumbUrl(o.char.id);
+            document.getElementById('bulkAutoLinkScanName').textContent = o.charName;
+            statusEl.textContent = `Searching ${providers.filter(prov => asking.includes(prov)).map(prov => prov.name).join(', ')} for "${o.charName}"...`;
+
+            const { searchResults, missed } = await searchAt(o.charName, o.charCreator, o.missed);
+            // stopped while the sites answered: nothing more is asked, and a resume searches this character again
+            if (bulkAutoLinkAborted || superseded()) break;
+
+            o.searchResults.push(...searchResults);
+            o.missed = missed;
+            if (!missed.length) {
+                owed.splice(owed.indexOf(o), 1);
+                await file(o.char, o.charName, o.searchResults);
+                if (superseded()) return;
+                showProgress(total - owed.length);
+            }
+            if (!bulkAutoLinkAborted) await new Promise(resolve => setTimeout(resolve, BULK_AUTO_LINK_REST_MS));
+        }
+    }
+
     // a newer scan owns the state and the view now
     if (superseded()) return;
     bulkAutoLinkIsScanning = false;
@@ -18017,6 +18311,27 @@ function summarizeUnrankedLinks(names) {
     const shown = names.slice(0, 3).map(n => `"${n}"`).join(', ');
     const more = names.length > 3 ? ` and ${names.length - 3} more` : '';
     return `${names.length} characters could not be ranked and wait in Needs Review: ${shown}${more}`;
+}
+
+// the scan dialog's run button: it stops a running scan (the loop then shows what it found) and closes the dialog once none runs
+function onBulkAutoLinkRunVerb(e) {
+    const btn = e.currentTarget;
+    // offering Resume: that press is the button's own handler's, and the dialog stays
+    if (btn.onclick) return;
+    const resultsPhase = document.getElementById('bulkAutoLinkResults');
+    if (!bulkAutoLinkIsScanning || (resultsPhase && !resultsPhase.classList.contains('hidden'))) {
+        document.getElementById('bulkAutoLinkModal').classList.remove('visible');
+        return;
+    }
+    bulkAutoLinkAborted = true;
+    bulkAutoLinkStop?.abort();
+    document.getElementById('bulkAutoLinkScanStatus').textContent = 'Stopping...';
+    setRunVerb(btn, 'stopping');
+}
+
+// the waiting scan's try: its paused sites are asked on the reader's word, and the scan goes on with what they answer
+function onBulkAutoLinkTryNow() {
+    return bulkAutoLinkPauses?.tryNow();
 }
 
 /**
@@ -18499,20 +18814,11 @@ document.getElementById('tagsManagerBtn')?.addEventListener('click', async () =>
 document.getElementById('closeBulkAutoLinkModal')?.addEventListener('click', () => {
     // Just set abort flag and close - state is preserved for resuming
     bulkAutoLinkAborted = true;
+    bulkAutoLinkStop?.abort();
     document.getElementById('bulkAutoLinkModal').classList.remove('visible');
 });
-document.getElementById('bulkAutoLinkCancelBtn')?.addEventListener('click', () => {
-    // If we're in scanning phase, just stop (let the scan loop show results)
-    // If we're in results phase, close the modal
-    const resultsPhase = document.getElementById('bulkAutoLinkResults');
-    if (resultsPhase && !resultsPhase.classList.contains('hidden')) {
-        document.getElementById('bulkAutoLinkModal').classList.remove('visible');
-    } else {
-        bulkAutoLinkAborted = true;
-        document.getElementById('bulkAutoLinkScanStatus').textContent = 'Stopping...';
-        setRunVerb(document.getElementById('bulkAutoLinkCancelBtn'), 'stopping');
-    }
-});
+document.getElementById('bulkAutoLinkCancelBtn')?.addEventListener('click', onBulkAutoLinkRunVerb);
+document.getElementById('bulkAutoLinkTryBtn')?.addEventListener('click', onBulkAutoLinkTryNow);
 document.getElementById('bulkAutoLinkApplyBtn')?.addEventListener('click', applyBulkAutoLinks);
 
 // Delegated handlers for bulk auto-link results
@@ -20460,7 +20766,8 @@ async function findCharacterDuplicates(forceRefresh = false) {
     if (statusEl) statusEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Reading the groups...';
     const ids = new Set();
     for (const g of answer.groups) { ids.add(g.reference); for (const d of g.duplicates) ids.add(d.id); }
-    const byId = new Map((await fetchCharactersByIds([...ids])).map(c => [c.id, c]));
+    // strict: a member that could not be read is unknown, never a group that is gone
+    const byId = new Map((await fetchCharactersByIds([...ids], { strict: true })).map(c => [c.id, c]));
     if (scanCancelled()) return null;
     const groups = [];
     for (const g of answer.groups) {
@@ -20567,7 +20874,7 @@ async function checkCharacterForDuplicatesAsync(newChar) {
     const minScore = numberSetting('duplicateMinScore');
     const matches = answered.filter(m => m.breakdown?.providerPath || m.textCompared === false || dupePassesMinScore(m, minScore, minScore >= 120));
     if (!matches.length) return [];
-    const byId = new Map((await fetchCharactersByIds(matches.map(m => m.id))).map(c => [c.id, c]));
+    const byId = new Map((await fetchCharactersByIds(matches.map(m => m.id), { strict: true })).map(c => [c.id, c]));
     return matches.map(m => ({ ...m, char: byId.get(m.id) })).filter(m => m.char);
 }
 
@@ -21269,7 +21576,18 @@ async function openCharDuplicatesModal(useCache = true) {
     modal.classList.add('visible');
     
     await new Promise(r => setTimeout(r, 50)); // Let modal render
-    const groups = await findCharacterDuplicates(!useCache);
+    const scanBefore = _dupScanGen;
+    let groups;
+    try {
+        groups = await findCharacterDuplicates(!useCache);
+    } catch (err) {
+        console.error('[Duplicates] the scan failed:', err);
+        // a scan cancelled or begun again since is not this one's to report
+        if (_dupScanGen !== scanBefore + 1) return;
+        _dupScanActive = false;
+        statusEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> The scan could not finish: ${escapeHtml(err?.message || String(err))}. Close this window and open it again to retry.`;
+        return;
+    }
     if (!groups) return; // scan cancelled by closing the modal
     await renderDuplicateGroups(groups);
 }
@@ -23656,7 +23974,8 @@ function _isOverlayVisible(reg, el) {
 function getTopmostOverlay() {
     let top = null;
     for (const reg of (window._overlayRegistry || [])) {
-        if (reg.escape === false) continue;
+        // a layer may sit an Escape out: escape false, or a function that answers for now
+        if (reg.escape === false || (typeof reg.escape === 'function' && !reg.escape())) continue;
         const el = document.getElementById(reg.id);
         if (!el || !_isOverlayVisible(reg, el)) continue;
         if (!top || _overlayIsAbove(el, top.el)) top = { reg, el };
@@ -23683,6 +24002,8 @@ function fieldOwningEscape(el) {
 document.addEventListener('keydown', (e) => {
     // Shift+Escape is the conversation's stop, never a close
     if (e.key !== 'Escape' || e.shiftKey) return;
+    // an input method's own Escape puts its candidates away and closes nothing
+    if (e.isComposing) return;
     // an open dropdown list takes the Escape wherever the focus is: it closes, and nothing under it hears the key
     const openList = document.querySelector('.custom-select-menu:not(.hidden)');
     if (openList) {
@@ -23746,6 +24067,7 @@ window.createStoreDocument = createStoreDocument;
 window.showToast = showToast;
 window.summarizeImportActivity = summarizeImportActivity;
 window.showConfirm = showConfirm;
+window.confirmSetDelete = confirmSetDelete;
 window.confirmDiscardEdits = confirmDiscardEdits;
 window.setRunVerb = setRunVerb;
 window.openSettingsToSection = openSettingsToSection;
@@ -23759,6 +24081,7 @@ window.lockMinWidth = lockMinWidth;
 window.unavailableReason = unavailableReason;
 window.fitRow = fitRow;
 window.refitRow = refitRow;
+window.makeVirtualList = makeVirtualList;
 window.fitListToViewport = fitListToViewport;
 window.closeAllTopbarDropdowns = closeAllTopbarDropdowns;
 window.TOPBAR_DROPDOWN_IDS = TOPBAR_DROPDOWN_IDS;
@@ -23799,6 +24122,7 @@ window.filterNamesNothing = filterNamesNothing;
 window.serverUrl = serverUrl;
 window.openUserGuide = openUserGuide;
 window.fetchCharactersByIds = fetchCharactersByIds;
+window.readListPage = readListPage;
 window.fetchCharactersWhere = fetchCharactersWhere;
 window.fetchCharactersPage = fetchCharactersPage;
 window.fetchCharacterIdsWhere = fetchCharacterIdsWhere;
@@ -23895,6 +24219,8 @@ window.adoptPlaylistMembership = adoptPlaylistMembership;
 window.forgetPlaylistOnRows = forgetPlaylistOnRows;
 window.onJob = onJob;
 window.followJob = followJob;
+window.deleteIdsInChunks = deleteIdsInChunks;
+window.deleteFilterAsJob = deleteFilterAsJob;
 window.stopJob = stopJob;
 window.showElement = show;
 window.hideElement = hide;

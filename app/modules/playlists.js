@@ -285,12 +285,12 @@ function getPlaylist(uid) {
 
 const MEMBERS_PAGE = 10000;
 
-// The members in the playlist's order, read a page at a time, then resolved to rows (deleted
-// characters drop out).
+// The members in the playlist's order, a page at a time, resolved to rows (deleted ones drop out);
+// a failed read throws.
 async function getPlaylistCharacters(uid) {
     if (!playlistsData?.playlists[uid]) return [];
     const ids = await CoreAPI.fetchAllPages(`/playlists/${encodeURIComponent(uid)}/members`, {}, { pageSize: MEMBERS_PAGE, key: 'ids' });
-    return CoreAPI.fetchCharactersByIds(ids);
+    return CoreAPI.fetchCharactersByIds(ids, { strict: true });
 }
 
 // The playlists a character is in, off its row, in the library's playlist order.

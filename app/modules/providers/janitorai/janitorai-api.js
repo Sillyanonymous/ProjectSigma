@@ -1,6 +1,6 @@
 // JanitorAI API helpers
 
-import { slugify, stripHtml, decodeHtmlEntities, PROVIDER_SERVICES_BASE, classifyErrorPage, browserTarget, serviceCall, browserClearCookies, browserFetch as hostedBrowserFetch, getBrowserMode, getBrowserEndpoint, hasBrowserEndpoint } from '../provider-utils.js';
+import { slugify, stripHtml, decodeHtmlEntities, PROVIDER_SERVICES_BASE, classifyErrorPage, browserTarget, serviceCall, browserClearCookies, browserFetch as hostedBrowserFetch, getBrowserMode, getBrowserEndpoint, hasBrowserEndpoint, siteFetch, httpFailureError } from '../provider-utils.js';
 // re-exported with the names bound here, since this file calls them itself
 export { getBrowserMode, getBrowserEndpoint, hasBrowserEndpoint };
 import { getValidJanitoraiToken, janitoraiForceRefresh } from './janitorai-session.js';
@@ -142,8 +142,13 @@ function classifiedHampterError(fallback, res) {
 
 function finishHampter(res, token) {
     if (res.status === 401) throw gatedError(!!token, 401);
-    // Its own code, or the generic branch below would call it a Cloudflare block.
-    if (res.status === 429) throw hampterError('JanitorAI is rate limiting this session', 'HAMPTER_RATE_LIMITED', 429);
+    if (res.status === 429) {
+        // the answer this app's server gave for a closed site says when it reopens, and the banner's button tries it
+        const closed = httpFailureError(429, res.body);
+        if (closed.siteClosed) throw closed;
+        // Its own code, or the generic branch below would call it a Cloudflare block.
+        throw hampterError('JanitorAI is rate limiting this session', 'HAMPTER_RATE_LIMITED', 429);
+    }
     // Without classifying, a Cloudflare interstitial arrives as a bare status code.
     if (!res.ok) {
         throw classifiedHampterError(res.status ? `JanitorAI HTTP ${res.status}` : 'JanitorAI request failed', res);
@@ -181,7 +186,7 @@ async function hampterAttempt(path, token, signal, wire = {}) {
     }
     let response = null;
     try {
-        response = await fetch(url, init);
+        response = await siteFetch(url, init);
     } catch (e) {
         // Abort is caller intent, not a transport failure; let it propagate.
         if (e?.name === 'AbortError') throw e;

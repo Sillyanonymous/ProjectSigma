@@ -7,7 +7,7 @@
  */
 
 import ProviderRegistry, { PROVIDER_MANIFEST } from './providers/provider-registry.js';
-import { proxiedUrl } from './providers/provider-utils.js';
+import { proxiedUrl, sitePauses, siteStopMark, siteClockWords } from './providers/provider-utils.js';
 import { registerExtensionExtractor } from './gallery-extractors/extractor-registry.js';
 import { connectBrowseExtensions } from './providers/browse-extensions.js';
 import CoreAPI from './core-api.js';
@@ -50,6 +50,9 @@ window.ClFeed = { registerPatcher: registerShellFeedPatcher, start: startFeed, r
 
 // the step list and bar for Settings' migration wizard (settings-modal.js is a classic script); the update dialog imports them
 window.StepProgress = { blockHtml: progressBlockHtml, paint: paintProgress, timeLeft };
+
+// the pauses a bulk run keeps, for library.js's auto-link scan (a classic script); the update check imports them
+window.SitePauses = { make: sitePauses, mark: siteStopMark, clockWords: siteClockWords };
 
 
 // ========================================
@@ -135,11 +138,11 @@ const ModuleLoader = {
         window.debugLog?.(`[ModuleLoader] Registered module: ${name}`);
     },
 
-    async initAll(dependencies) {
+    async initAll() {
         for (const [name, module] of Object.entries(this.modules)) {
             try {
                 if (module.init && !module._mlInitDone) {
-                    await module.init(dependencies);
+                    await module.init();
                     module._mlInitDone = true;
                     window.debugLog?.(`[ModuleLoader] Initialized module: ${name}`);
                 }
@@ -230,8 +233,6 @@ const SLICE_ENABLED = new Set([
 
 async function initModuleSystem() {
     window.debugLog?.('[ModuleLoader] Initializing module system...');
-
-    const dependencies = {};
 
     // ============================
     // TIER 2 - Lazy modules
@@ -527,7 +528,7 @@ async function initModuleSystem() {
     }
     }
 
-    await ModuleLoader.initAll(dependencies);
+    await ModuleLoader.initAll();
 
     // extensions load LAST, after everything first-party; the reverse bridge below drives settings' manager UI
     try {
@@ -645,7 +646,7 @@ function setupLazyBatchTagging() {
         // Awaited: the first open otherwise paints the modal unstyled until the link lands
         await loadModuleCSS('./batch-tagging.css');
         ModuleLoader.register('batch-tagging', mod.default);
-        await mod.default.init({});
+        await mod.default.init();
         mod.default._mlInitDone = true;
         window.debugLog?.('[ModuleLoader] Lazy-loaded batch-tagging');
     });
@@ -661,7 +662,7 @@ function setupLazyTagsManager() {
         const mod = await import('./tags-manager.js');
         await loadModuleCSS('./tags-manager.css');
         ModuleLoader.register('tags-manager', mod.default);
-        await mod.default.init({});
+        await mod.default.init();
         mod.default._mlInitDone = true;
         window.debugLog?.('[ModuleLoader] Lazy-loaded tags-manager');
     });
@@ -677,7 +678,7 @@ function setupLazyCommandPalette() {
         const mod = await import('./command-palette.js');
         await loadModuleCSS('./command-palette.css');
         ModuleLoader.register('command-palette', mod.default);
-        await mod.default.init({});
+        await mod.default.init();
         mod.default._mlInitDone = true;
         window.debugLog?.('[ModuleLoader] Lazy-loaded command-palette');
     });
@@ -698,7 +699,7 @@ function setupLazyBatchTransfer() {
         const mod = await import('./batch-transfer.js');
         await loadModuleCSS('./batch-transfer.css');
         ModuleLoader.register('batch-transfer', mod.default);
-        await mod.default.init({});
+        await mod.default.init();
         mod.default._mlInitDone = true;
         window.debugLog?.('[ModuleLoader] Lazy-loaded batch-transfer');
     });
@@ -719,16 +720,18 @@ function setupLazyChats() {
         (mod) => {
             const chats = mod.default;
             ModuleLoader.register('chats', chats);
-            chats.init({});
+            chats.init();
             chats._mlInitDone = true;
 
             window.chatsModule = {
                 fetchCharacterChats: chats.fetchCharacterChats,
                 createNewChat: chats.createNewChat,
+                pickChatFiles: chats.pickChatFiles,
                 openConversationForCharacter: chats.openConversationForCharacter,
                 openChatById: chats.openChatById,
                 loadAllChats: chats.loadAllChats,
                 renderChats: chats.renderChats,
+                selectChats: chats.selectChats,
                 applyChatWorlds: chats.applyChatWorlds,
                 applyChatWorldsBatch: chats.applyChatWorldsBatch,
                 // absent from the stubs below: each acts on a conversation that cant exist before this module loads
@@ -763,6 +766,7 @@ function setupLazyChats() {
     window.chatsModule = {
         fetchCharacterChats: chatStub('fetchCharacterChats'),
         createNewChat: chatStub('createNewChat'),
+        pickChatFiles: chatStub('pickChatFiles'),
         // Stubbed, unlike the conversation-state bridges: the detail modal can be open
         // long before this module has ever loaded, and its Chat button must still work.
         openConversationForCharacter: chatStub('openConversationForCharacter'),
@@ -770,6 +774,8 @@ function setupLazyChats() {
         openChatById: chatStub('openChatById'),
         loadAllChats: chatStub('loadAllChats'),
         renderChats: chatStub('renderChats'),
+        // stubbed like the open: an extension can select chats before this module loaded
+        selectChats: chatStub('selectChats'),
         applyChatWorlds: chatStub('applyChatWorlds'),
         applyChatWorldsBatch: chatStub('applyChatWorldsBatch'),
     };
@@ -779,6 +785,7 @@ function setupLazyChats() {
 
     // the conversation's open verb as a command, live before the module loads like its stub
     defineCommand('chat.open', ({ chatId, seq, messageId } = {}) => CoreAPI.openChatById(chatId, { seq, messageId }), { title: 'Open a chat' });
+    defineCommand('chats.select', (args) => window.chatsModule.selectChats(args), { title: 'Select chats' });
     defineCommand('chat.compose', composeFrom, { title: 'Put text in the composer' });
     defineCommand('chat.send', sendFrom, { title: 'Send a message as the reader' });
     // the reply's three verbs, the reader's own: with no conversation open, the module not loaded included, each answers false

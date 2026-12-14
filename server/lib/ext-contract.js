@@ -4,7 +4,7 @@
 const freeze = (o) => { for (const v of Object.values(o)) if (v && typeof v === 'object') freeze(v); return Object.freeze(o); };
 
 // the lore scan's facts, the same object for both of its pipelines
-const LORE_FACTS = 'PipelineFacts & { chatId: string; charId: string; trigger: PromptTrigger; dryRun: boolean; books: readonly string[]; texts: readonly string[] }';
+const LORE_FACTS = 'PipelineFacts & { chatId: string; charId: string; trigger: PromptTrigger; dryRun: boolean; lastSeq: number | null; books: readonly string[]; texts: readonly string[] }';
 
 export const PIPELINE_TYPES = freeze({
     'card.import': { value: 'Card', context: 'PipelineFacts & { sourceName: string | null; provider: string | null }' },

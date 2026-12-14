@@ -9,7 +9,10 @@ body.multi-select-mode .char-card {
 }
 
 /* always in dom (display:none), revealed in multi-select mode; real div + i for themer control */
-.char-card-checkbox {
+/* the same tick on a row of any other view */
+/* @canonical ms-check */
+.char-card-checkbox,
+.ms-check {
     display: none;
     position: absolute;
     top: 8px;
@@ -27,26 +30,31 @@ body.multi-select-mode .char-card {
     transition: all var(--dur-base);
 }
 
-.char-card-checkbox i {
+.char-card-checkbox i,
+.ms-check i {
     opacity: 0;
     transition: opacity var(--dur-fast);
 }
 
-body.multi-select-mode .char-card-checkbox {
+body.multi-select-mode .char-card-checkbox,
+body.multi-select-mode .ms-check {
     display: flex;
 }
 
-body.multi-select-mode .char-card.selected .char-card-checkbox {
+body.multi-select-mode .char-card.selected .char-card-checkbox,
+body.multi-select-mode .selected > .ms-check {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);
 }
 
-body.multi-select-mode .char-card.selected .char-card-checkbox i {
+body.multi-select-mode .char-card.selected .char-card-checkbox i,
+body.multi-select-mode .selected > .ms-check i {
     opacity: 1;
 }
 
-:where(html:not(.cl-mobile)) body.multi-select-mode .char-card:hover .char-card-checkbox {
+:where(html:not(.cl-mobile)) body.multi-select-mode .char-card:hover .char-card-checkbox,
+:where(html:not(.cl-mobile)) body.multi-select-mode :hover > .ms-check {
     border-color: var(--accent);
 }
 
@@ -93,9 +101,17 @@ body.multi-select-mode .char-card.selected .char-card-checkbox i {
     opacity: 0.9;
 }
 
+/* the label keeps the room of its wider wording (one pick, several), so a pick more moves no verb */
 .multi-select-label {
+    display: inline-grid;
     color: #aaa;
     font-size: var(--font-md);
+}
+.multi-select-label::after {
+    content: attr(data-widest);
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
 }
 
 /* the verbs keep what fits (fitRow), the rest wait behind More; a centred row that overflows spills past both ends */
@@ -108,7 +124,8 @@ body.multi-select-mode .char-card.selected .char-card-checkbox i {
     flex-wrap: nowrap;
 }
 
-/* the extensions' verbs sit in the row as if they were its own buttons */
+/* the view's verbs and the extensions' sit in the row as if they were its own buttons */
+.ms-view-actions,
 .ms-ext-actions {
     display: contents;
 }
@@ -139,7 +156,8 @@ body.multi-select-mode .char-card.selected .char-card-checkbox i {
     cursor: pointer;
     font-size: var(--font-md);
     font-weight: 500;
-    transition: all var(--dur-base) ease;
+    /* what the pointer changes eases; a verb going off or coming back does so at once */
+    transition: background-color var(--dur-base) ease, border-color var(--dur-base) ease, transform var(--dur-base) ease;
     white-space: nowrap;
 }
 
@@ -185,6 +203,15 @@ body.multi-select-mode .char-card.selected .char-card-checkbox i {
     background: rgba(100, 100, 120, 0.5);
 }
 
+/* a verb with nothing picked reads as off, and neither lifts nor lights under the pointer; one at work keeps its strength */
+.ms-btn:disabled {
+    opacity: var(--op-disabled);
+    pointer-events: none;
+}
+.ms-btn[aria-busy] {
+    opacity: 1;
+}
+
 /* =========================================================
    Mobile-mode overrides (html.cl-mobile)
    ========================================================= */
@@ -205,10 +232,12 @@ html.cl-mobile .multi-select-toolbar.hidden {
 }
 
 /* Kill per-card checkbox transition */
-html.cl-mobile body.multi-select-mode .char-card .char-card-checkbox {
+html.cl-mobile body.multi-select-mode .char-card .char-card-checkbox,
+html.cl-mobile body.multi-select-mode .ms-check {
     transition: none !important;
 }
-html.cl-mobile body.multi-select-mode .char-card .char-card-checkbox i {
+html.cl-mobile body.multi-select-mode .char-card .char-card-checkbox i,
+html.cl-mobile body.multi-select-mode .ms-check i {
     transition: none !important;
 }
 html.cl-mobile .multi-select-left {

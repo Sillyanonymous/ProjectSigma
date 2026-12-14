@@ -53,7 +53,7 @@ export function presetFor(db, chatId, { trigger = 'normal' } = {}) {
 }
 
 /**
- * The rows that reach the model: no is_system (ST's hidden) and no extra.hidden (ours, per message).
+ * The rows that reach the model: no is_system (a system line) and no extra.hidden (a hidden message).
  * @returns {Array<{seq: number, msg: object}>}
  */
 export function visibleHistory(db, chatId, { excludeSeq = null } = {}) {
@@ -473,9 +473,11 @@ export function runLoreScan(db, chatRow, {
 
     // the names the prompt builder already resolved, or this read's own
     const { card, persona, charName, userName } = names || chatNames(db, chatRow);
+    // the newest row of the window, told to the scan's macros and its hooks as a prompt block is told it
+    const lastSeq = vis.at(-1)?.seq ?? null;
     const env = macros || chatMacroEnv(db, chatRow, {
         card, charName, userName, persona,
-        chat: (rows || listMessageRows(db, chatRow.id)).map(r => r.msg), lastSeq: vis.at(-1)?.seq ?? null,
+        chat: (rows || listMessageRows(db, chatRow.id)).map(r => r.msg), lastSeq,
     });
     // row 0 expanded into a copy and the prompt pass over the window, so the panel and assistant scan what the prompt scans
     if (!visible) {
@@ -499,7 +501,7 @@ export function runLoreScan(db, chatRow, {
 
     // an extension's own books (ext:<id>:...) scan in the global scope; the answer's worlds leave them out
     const hookFacts = {
-        db, chatId: chatRow.id, charId: chatRow.char_id, trigger, dryRun,
+        db, chatId: chatRow.id, charId: chatRow.char_id, trigger, dryRun, lastSeq,
         get books() { return Object.freeze(worlds.map(w => w.name)); },
         get texts() { return Object.freeze([...scanWindow(historyTexts, settings.defaultScanDepth)]); },
     };

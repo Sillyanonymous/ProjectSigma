@@ -44,7 +44,6 @@ const absBB = (t) => absolutizeMediaPaths(t, BOTBOORU_BASE);
 const {
     onElement: on,
     showElement: show,
-    hideElement: hide,
     hideModal,
     debugLog,
     showToast,
@@ -52,7 +51,6 @@ const {
     safePurify,
     formatRichText,
     sanitizeTaglineHtml,
-    renderLoadingState,
     renderSkeletonGrid,
     getSetting,
     setSetting,

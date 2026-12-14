@@ -106,7 +106,7 @@ export function registerPixivRoutes(router) {
         if (pixivSessionCookie) headers['Cookie'] = pixivSessionCookie;
         try {
             // the cookie pins the host on the JSON leg; the image leg below carries none
-            const response = await fetchUpstream(targetUrl, { method: 'GET', headers });
+            const response = await fetchUpstream(req, targetUrl, { method: 'GET', headers });
             await relayUpstream(res, response);
         } catch (err) {
             console.error('[provider-services] Pixiv proxy error:', err.message);

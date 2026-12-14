@@ -313,11 +313,13 @@ const JOB_IDS_PAGE = 1000;
 let _resumeCursor = null;
 let _resumeReading = null;
 
-// these job rows as the server holds them now (a row gone is absent), a page of ids at a time
+// these job rows as the server holds them now (a row gone is absent), a page of ids a request, in its body
 async function readJobRows(ids) {
     const rows = [];
-    for (let i = 0; i < ids.length; i += JOB_IDS_PAGE) {
-        const page = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/media-jobs?ids=${ids.slice(i, i + JOB_IDS_PAGE).join(',')}&count=false`, 'GET'));
+    // a job that lost its row has no id to ask by, and a null in the list would be refused
+    const held = ids.filter(id => id != null && String(id).trim() !== '');
+    for (let i = 0; i < held.length; i += JOB_IDS_PAGE) {
+        const page = await CoreAPI.readAnswer(await CoreAPI.apiRequest('/media-jobs/query', 'POST', { ids: held.slice(i, i + JOB_IDS_PAGE), count: false }));
         rows.push(...page.items);
     }
     return rows;
@@ -329,11 +331,24 @@ function resumeNextPage() {
     return _resumeReading;
 }
 
+// a page whose characters could not be read is owed: it stays unread and is tried again, the reader told once until a walk lands
+let _resumeRetry = 0;
+let _resumeOwed = false;
+function retryResumeLater(e) {
+    console.warn('[MediaDLQueue] Could not read the queued downloads; trying again in a minute:', e.message);
+    if (!_resumeOwed) {
+        _resumeOwed = true;
+        CoreAPI.showToast('Could not read the queued media downloads. They stay queued and will be tried again in a minute.', 'error');
+    }
+    clearTimeout(_resumeRetry);
+    _resumeRetry = setTimeout(() => { _resumeRetry = 0; resumeNextPage(); }, RESUME_RETRY_MS);
+}
+
 async function resumePersistedJobs({ recheck = false } = {}) {
     // a recheck reads again only the rows it skipped, and resolves only their characters
     const wanted = recheck ? new Set(_skipped) : null;
     if (wanted && !wanted.size) return;
-    let persisted;
+    let persisted, existing, nextCursor;
     try {
         if (wanted) persisted = await readJobRows([...wanted]);
         else {
@@ -341,24 +356,32 @@ async function resumePersistedJobs({ recheck = false } = {}) {
             if (_resumeCursor) q.set('after', _resumeCursor);
             const page = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/media-jobs?${q}`, 'GET'));
             persisted = page.items;
-            _resumeCursor = page.nextCursor ?? null;
+            nextCursor = page.nextCursor ?? null;
         }
+        // one scoped read for the persisted ids, strict: a read that failed is unknown, never a character that is gone
+        existing = new Map(
+            (await CoreAPI.fetchCharactersByIds(persisted.map(e => requireCharId(e?.charId)).filter(Boolean), { strict: true }))
+                .map(c => [c.id, c]),
+        );
     } catch (e) {
         if (wanted) { scheduleResumeRecheck(RESUME_RETRY_MS); return; }
+        // rows known to be queued, read just now or owed from the try before, are tried again
+        if (persisted?.length || _resumeOwed) { retryResumeLater(e); return; }
         console.warn('[MediaDLQueue] Resume read failed; nothing more resumed this session:', e.message);
         return;
     }
     if (wanted) {
         // a row gone since, or taken here, leaves the set; one still held elsewhere joins it again below
         for (const id of wanted) _skipped.delete(id);
+    } else {
+        // the walk landed: nothing is owed, and a retry still waiting has nothing left to read
+        _resumeCursor = nextCursor;
+        _resumeOwed = false;
+        clearTimeout(_resumeRetry);
+        _resumeRetry = 0;
     }
     CoreAPI.debugLog(`[MediaDLQueue] Resume check: ${persisted.length} persisted entr${persisted.length === 1 ? 'y' : 'ies'}`);
     if (!persisted.length) return;
-    // one scoped read for the persisted ids; the row's completion flag skips a finished job
-    const existing = new Map(
-        (await CoreAPI.fetchCharactersByIds(persisted.map(e => requireCharId(e?.charId)).filter(Boolean)))
-            .map(c => [c.id, c]),
-    );
     // held: a job still to run or running; a finished, failed or stopped one never keeps a new row from running
     const queued = new Set(jobs.filter(j => j.state === 'pending' || j.state === 'active').map(j => j.charId));
     let resumed = 0;

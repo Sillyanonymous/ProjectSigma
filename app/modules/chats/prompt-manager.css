@@ -510,6 +510,15 @@ html.cl-mobile .cpm-head {
     min-height: var(--touch-target-min);
 }
 
+/* a held row asks for its menu: the browser lifts no drag of it, and selects or calls out no text under the finger */
+html.cl-mobile .cpm-row,
+html.cl-mobile .cpm-head {
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
 html.cl-mobile .cpm-list { gap: 1px; }
 
 html.cl-mobile .cpm-toggle {

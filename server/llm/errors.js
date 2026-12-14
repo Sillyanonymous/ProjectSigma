@@ -61,7 +61,8 @@ function extractMessage(bodyText) {
         if (typeof m === 'string' && m) return m;
         if (m && typeof m === 'object') return JSON.stringify(m);
     } catch { /* not JSON */ }
-    return bodyText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    // a page's styling and scripts are no words; an unclosed block runs to the end, so a body of unclosed tags is read once
+    return bodyText.replace(/<(style|script)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ').replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function parseRetryAfterMs(resp) {

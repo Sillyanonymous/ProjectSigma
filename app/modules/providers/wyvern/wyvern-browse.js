@@ -28,8 +28,6 @@ import {
 /* eslint-disable no-unused-vars */
 const {
     onElement: on,
-    showElement: show,
-    hideElement: hide,
     hideModal,
     debugLog,
     showToast,
@@ -37,12 +35,10 @@ const {
     safePurify,
     formatRichText,
     sanitizeTaglineHtml,
-    renderLoadingState,
     renderSkeletonGrid,
     getSetting,
     setSetting,
     setSettings,
-    getCurrentView,
     debounce,
     renderCreatorNotesSecure,
     renderCardHtmlSecure,

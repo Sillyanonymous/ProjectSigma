@@ -1,7 +1,7 @@
 // Shared ChubAI API utilities: headers, metadata, lorebook and gallery fetch, the V2 card builder and the metadata cache
 
 import CoreAPI from '../../core-api.js';
-import { proxiedUrl, httpFailureError, fetchWithProxy, readJsonClassified } from '../provider-utils.js';
+import { proxiedUrl, httpFailureError, fetchWithProxy, readJsonClassified, siteFetch } from '../provider-utils.js';
 
 // ========================================
 // CONSTANTS
@@ -47,11 +47,41 @@ export function savedChubToken() {
 export async function verifyChubToken(raw) {
     const token = normalizeChubToken(raw);
     if (!token) return { ok: false, error: 'No token entered' };
-    const resp = await fetch(`${CHUB_API_BASE}/api/account`, { headers: { Accept: 'application/json', Authorization: `Bearer ${token}` } });
+    const resp = await siteFetch(`${CHUB_API_BASE}/api/account`, { headers: { Accept: 'application/json', Authorization: `Bearer ${token}` } });
     if (!resp.ok) return { ok: false, error: `ChubAI answered HTTP ${resp.status}` };
     const account = await resp.json().catch(() => null);
     if (!(Number(account?.id) > 0)) return { ok: false, error: 'ChubAI did not recognize this token' };
     return { ok: true, name: String(account.user_name || account.name || 'your account') };
+}
+
+// how many tags the index is asked for, the ones on the most cards first: the last of them is still on a handful
+const CHUB_TAG_INDEX_SIZE = 20000;
+
+// an index answer as the tag filter keeps it: names lowercased, one of each, in the order given
+function chubTagsFromIndex(data) {
+    const seen = new Set();
+    const tags = [];
+    for (const t of Array.isArray(data?.tags) ? data.tags : []) {
+        const name = String(t?.name ?? t?.title ?? '').toLowerCase().trim();
+        if (name.length < 2 || name.length >= 40 || seen.has(name)) continue;
+        seen.add(name);
+        tags.push(name);
+    }
+    return tags;
+}
+
+/**
+ * ChubAI's tag index, the tags on the most cards first.
+ * @returns {Promise<string[]>} their names
+ */
+export async function fetchChubTagIndex() {
+    const response = await fetchWithProxy(`${CHUB_API_BASE}/tags`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        // both content flags on: the list is every tag there is, and the reader's own switches decide the cards
+        body: JSON.stringify({ search: '', sort: 'n_projects', limit: CHUB_TAG_INDEX_SIZE, nsfw: true, nsfl: true }),
+    });
+    return chubTagsFromIndex(await readJsonClassified(response));
 }
 
 export { fetchWithProxy } from '../provider-utils.js';
@@ -101,15 +131,15 @@ export async function fetchChubMetadata(fullPath, { strict = false } = {}) {
 
         let response;
         try {
-            response = await fetch(url, { headers: getChubHeaders(true) });
+            response = await siteFetch(url, { headers: getChubHeaders(true) });
         } catch (directError) {
             CoreAPI.debugLog('[Chub] Direct fetch failed, trying proxy:', directError.message);
             const proxyUrl = proxiedUrl(url);
-            response = await fetch(proxyUrl, { headers: getChubHeaders(true) });
+            response = await siteFetch(proxyUrl, { headers: getChubHeaders(true) });
         }
 
         if (!response.ok) {
-            if (strict) throw httpFailureError(response.status, await response.text().catch(() => ''));
+            if (strict) throw httpFailureError(response.status, await response.text().catch(() => ''), null, response.url);
             return null;
         }
 
@@ -192,10 +222,10 @@ async function fetchChubLinkedLorebook(projectId) {
     const headers = getChubHeaders(true);
     // Proxy only when fetch itself rejects (CORS/network); an HTTP error is a valid answer, not a proxy trigger.
     const tryFetch = async (url) => {
-        try { return await fetch(url, { headers }); }
+        try { return await siteFetch(url, { headers }); }
         catch (e) {
             if (e.name === 'AbortError') throw e;
-            return await fetch(proxiedUrl(url), { headers });
+            return await siteFetch(proxiedUrl(url), { headers });
         }
     };
     // a failed read throws, so an import can say it came in without the book; null is a card with none

@@ -1,8 +1,7 @@
 // Writes over a set of characters as set jobs: the set is fixed first, each chunk one transaction through the store's writer
-import { startSetJob } from './set-jobs.js';
+import { startSetJob, startDeleteSetJob } from './set-jobs.js';
 import { deleteCharacters, DELETE_MAX, setCharacterFlags, flagMoversSet } from '../db/characters-store.js';
 import { applyPlaylistChunk, getPlaylist } from '../db/playlists-store.js';
-import { httpError } from './http-error.js';
 
 // a favourite or a membership is a column or a row a character, cheap enough for this many a turn
 export const SET_WRITE_CHUNK = 1000;
@@ -12,23 +11,7 @@ export const SET_WRITE_CHUNK = 1000;
  * @returns the job as the route answers it
  */
 export function startDeleteJob(db, paths, set, { expect } = {}) {
-    const state = { deleted: 0, missing: 0 };
-    return startSetJob(db, {
-        kind: 'delete', label: 'Delete characters', origin: null, set,
-        admit(total) {
-            if (expect !== undefined && total !== expect) throw httpError(409, 'the set changed since it was counted', { total });
-        },
-        step(job, next) {
-            const ids = next(DELETE_MAX);
-            if (!ids.length) return false;
-            const out = deleteCharacters(db, paths, ids);
-            state.deleted += out.deleted.length;
-            state.missing += out.missing.length;
-            job.done += ids.length;
-            return true;
-        },
-        settle: () => ({ changed: state.deleted, missing: state.missing }),
-    });
+    return startDeleteSetJob(db, { kind: 'delete', label: 'Delete characters', set, expect, chunk: DELETE_MAX, remove: (ids) => deleteCharacters(db, paths, ids) });
 }
 
 /**

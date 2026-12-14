@@ -29,6 +29,7 @@ export const CHANGE_VOCABULARY = Object.freeze(Object.fromEntries(Object.entries
     regexConsent: ['updated'],
     regexScript: ['created', 'updated', 'deleted'],
     setting: ['updated'],
+    site: ['updated'],
     studioSession: ['created', 'updated', 'deleted'],
     tag: ['updated', 'deleted'],
     tagRun: ['created', 'deleted'],
@@ -40,8 +41,8 @@ export const CHANGE_VOCABULARY = Object.freeze(Object.fromEntries(Object.entries
 }).map(([entity, ops]) => [entity, Object.freeze(ops)])));
 export const CHANGE_ENTITIES = Object.freeze(Object.keys(CHANGE_VOCABULARY));
 
-// what a library store write reports; user, library, extension, extensionJob, backup, maintenance and appUpdate are announced outside one
-export const LIBRARY_WRITE_ENTITIES = Object.freeze(CHANGE_ENTITIES.filter(e => !['user', 'library', 'extension', 'extensionJob', 'backup', 'maintenance', 'appUpdate'].includes(e)));
+// what a library store write reports; user, library, extension, extensionJob, backup, maintenance, appUpdate and site are announced outside one
+export const LIBRARY_WRITE_ENTITIES = Object.freeze(CHANGE_ENTITIES.filter(e => !['user', 'library', 'extension', 'extensionJob', 'backup', 'maintenance', 'appUpdate', 'site'].includes(e)));
 
 const requestContext = new AsyncLocalStorage();
 // db handle -> { owner, frames }

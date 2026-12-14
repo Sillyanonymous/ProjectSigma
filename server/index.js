@@ -106,12 +106,15 @@ export async function createApp() {
             if (origin && (allowAll || config.corsOrigins.includes(origin))) {
                 res.setHeader('Access-Control-Allow-Origin', allowAll ? '*' : origin);
                 res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-                res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CL-Client, X-UTC-Offset, X-Time-Zone');
-                // the answer headers a client reads: what a bundle export left out, and a 401 that is the server's own sign-in
-                res.setHeader('Access-Control-Expose-Headers', 'X-Bundle-Count, X-Bundle-Skipped, X-Bundle-Skipped-Count, X-CL-Auth');
+                res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CL-Client, X-UTC-Offset, X-Time-Zone, X-CL-Site-Gate, X-CL-Try-Now');
+                // the answer headers a client reads: an export's counts, the server's own 401, a site's closing and its time
+                res.setHeader('Access-Control-Expose-Headers', 'X-Bundle-Count, X-Bundle-Skipped, X-Bundle-Skipped-Count, X-Export-Count, X-Export-Missing, X-CL-Auth, X-CL-Site-Closed, X-CL-Site-Host, Retry-After');
                 if (!allowAll) res.setHeader('Vary', 'Origin');
             }
-            if (req.method === 'OPTIONS') return res.sendStatus(204);
+            if (req.method === 'OPTIONS') {
+                res.setHeader('Access-Control-Max-Age', '600');
+                return res.sendStatus(204);
+            }
             next();
         });
     }

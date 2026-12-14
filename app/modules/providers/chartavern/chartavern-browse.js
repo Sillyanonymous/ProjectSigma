@@ -38,7 +38,6 @@ const {
     cleanupCreatorNotesContainer,
     renderCreatorNotesSecure,
     renderCardHtmlSecure,
-    renderLoadingState,
     renderSkeletonGrid,
 } = CoreAPI;
 

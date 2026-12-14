@@ -15,7 +15,12 @@ const PARAM_TABLE = {
     seed: 'seed',
     json: (on, body) => { if (on) body.response_format = { type: 'json_object' }; },
     reasoning: (r, body) => { body.reasoning_effort = r.effort; },
+    // some hosts report a streamed reply's usage only when asked, and a strict one refuses the field: asked only on the caller's word
+    streamUsage: (on, body) => { if (on && body.stream) body.stream_options = { include_usage: true }; },
 };
+
+// the model a host says answered (a router names the one it picked); nothing when it names none
+const modelOf = (data) => (typeof data?.model === 'string' && data.model ? { model: data.model } : {});
 
 function joinUrl(base, path) {
     return `${String(base).replace(/\/+$/, '')}${path}`;
@@ -101,11 +106,12 @@ export const openaiAdapter = {
             ...(typeof reasoning === 'string' && reasoning ? { reasoning } : {}),
             finishReason: choice.finish_reason ?? null,
             ...(data.usage ? { usage: data.usage } : {}),
+            ...modelOf(data),
         };
     },
 
     // Yields the normalized event vocabulary: {text} | {reasoning} |
-    // {done: {finishReason, usage?}}. Errors throw (LlmError) and the service
+    // {done: {finishReason, usage?, model?}}. Errors throw (LlmError) and the service
     // layer turns them into error events.
     async *chatStream(profile, req, signal) {
         const resp = await request(profile, '/chat/completions', {
@@ -113,6 +119,7 @@ export const openaiAdapter = {
         }, signal);
         let finishReason = null;
         let usage;
+        let model = {};
         let ended = false;
         let read = false;
         for await (const frame of parseSse(resp.body, signal)) {
@@ -131,11 +138,12 @@ export const openaiAdapter = {
             if (typeof reasoning === 'string' && reasoning) yield { reasoning };
             if (choice?.finish_reason) finishReason = choice.finish_reason;
             if (data?.usage) usage = data.usage;
+            if (data?.model) model = modelOf(data);
         }
         // neither [DONE] nor a finish reason means cut off, unless no frame read at all (an HTML page)
         if (!ended && !finishReason && !read) throw new LlmError('upstream', 'unrecognized response shape');
         if (!ended && !finishReason) throw new LlmError('network', 'the reply stream ended before the endpoint finished the reply', { retryable: true });
-        yield { done: { finishReason, ...(usage ? { usage } : {}) } };
+        yield { done: { finishReason, ...(usage ? { usage } : {}), ...model } };
     },
 
     async listModels(profile, signal) {

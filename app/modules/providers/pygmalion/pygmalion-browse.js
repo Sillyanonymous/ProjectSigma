@@ -29,7 +29,6 @@ const {
     formatRichText, debounce,
     apiRequest, cleanupCreatorNotesContainer,
     renderCreatorNotesSecure, renderCardHtmlSecure,
-    renderLoadingState,
     renderSkeletonGrid,
 } = CoreAPI;
 

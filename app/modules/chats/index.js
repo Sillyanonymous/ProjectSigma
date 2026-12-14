@@ -19,11 +19,11 @@ import Assistant from './assistant.js';
 import ExtensionWindows from './extension-windows.js';
 import HeaderLayout from './header-layout.js';
 import { EXT_ACTION_EVENT, EXT_REPAINT_EVENT, actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, chatCardContext, getActions as extGetActions, actionShows as extActionShows } from '../extension-host.js';
-import { hasHook, runFilter, runFilterAsync, runActions, watchHooks, fireEvent, hasListeners } from '../ext-registry.js';
+import { hasHook, runFilter, runFilterAsync, runActions, watchHooks, fireEvent, hasListeners, runCommand } from '../ext-registry.js';
 import { registerFeedPatcher, movesChatPick } from '../feed.js';
 import Keymap from '../keymap.js';
 import { createLivePainter, createLiveReveal, repaintLive, readerState, restoreReaderState, scrollPin, createPictureTray, picturesHtml, openPictures, wirePictureInputs, attachToChat, followPictureRemovals } from '../ai-panel.js';
-import { readinessOf, seesPictures } from '../connection-editor.js';
+import { readinessOf, seesPictures, PARAM_FIELDS } from '../connection-editor.js';
 
 // ========================================
 // THE LIST IS THE SERVER'S
@@ -52,6 +52,7 @@ let currentChatSort = 'recent';
 let _modalChatsChar = null;
 // Last per-character chat list (with chatMetadata) so row actions can resolve the entry.
 let _modalChatsList = [];
+let _importingChats = false;      // chat files are being brought in from the tab: one run at a time
 
 const PAGE_SIZE = 50;
 // avatar URLs known-loaded this session, so re-renders skip the opacity fade
@@ -118,6 +119,8 @@ function forgetChatsLocally(chatIds) {
     for (const id of chatIds) {
         if (_chatRows.delete(id) && _chatsTotal !== null) _chatsTotal = Math.max(0, _chatsTotal - 1);
     }
+    // a chat gone leaves the selection too, so no verb acts on a ghost
+    chatPicks()?.forgetMany(chatIds);
     // the conversation can be parked behind another view, so a delete from any surface takes the open pane too
     if (_convChatId && chatIds.includes(_convChatId)) closeConversation({ reask: false });
     else repaintChatListIfVisible();
@@ -137,6 +140,9 @@ function onCharactersDeleted(charIds, { elsewhere = false } = {}) {
 function renameChatLocally(chatId, name) {
     const entry = _chatRows.get(chatId);
     if (entry) entry.name = name;
+    // the open chat's header follows here, so a rename surface never has to know about the pane
+    const sub = chatId === _convChatId ? document.getElementById('chatConvSub') : null;
+    if (sub) { sub.textContent = name; sub.dataset.rawName = name; }
     repaintChatListIfVisible();
 }
 
@@ -171,6 +177,39 @@ async function deleteChatVerb(chat, { after } = {}) {
     forgetChatsLocally([chat.id]);
     CoreAPI.showToast('Chat deleted', 'success');
     await after?.();
+    return true;
+}
+
+// One chat's JSONL as a download: fetched, not linked, since apiRequest carries the session and the server base
+async function downloadChatJsonl(chatId, name) {
+    const resp = await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}/export`, 'GET');
+    if (!resp.ok) throw new Error(`server returned ${resp.status}`);
+    CoreAPI.downloadBlobAsFile(new Blob([await resp.text()], { type: 'application/jsonl' }), `${name || 'chat'}.jsonl`);
+}
+
+/**
+ * Rename one chat from any surface: the prompt, the write, the rename, a refusal in the server's words.
+ * @param {{id: string, name?: string}} chat name: the stored one, which the prompt opens on
+ * @returns {Promise<boolean>} whether it was renamed
+ */
+async function renameChatVerb(chat) {
+    if (!chat?.id) return false;
+    const current = chat.name || '';
+    const answer = await CoreAPI.showConfirm({
+        title: 'Rename chat',
+        confirmLabel: 'Rename',
+        input: { value: current, placeholder: 'Chat name' },
+    });
+    // a blank is refused here: the server maps it to no-rename while answering ok
+    const name = typeof answer === 'string' ? answer.trim() : '';
+    if (!name || name === current) return false;
+    try {
+        await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chat.id)}`, 'PATCH', { name }));
+    } catch (e) {
+        CoreAPI.showToast(`Could not rename: ${e.message}`, 'error');
+        return false;
+    }
+    renameChatLocally(chat.id, name);
     return true;
 }
 
@@ -644,6 +683,65 @@ async function openConversationForCharacter(char) {
     return true;
 }
 
+// what an import says once every file has been asked: the chats made, a name that had to change, the lines and files left out
+function chatImportSummary(made, failed) {
+    const dropped = made.reduce((n, m) => n + (m.dropped || 0), 0);
+    const renamed = made.filter(m => m.renamed);
+    const left = dropped ? `; ${dropped} unreadable line${dropped === 1 ? '' : 's'} left out` : '';
+    const not = failed.length ? ` Not imported: ${failed.join('; ')}` : '';
+    if (!made.length) return not.trim();
+    if (made.length === 1 && !failed.length) {
+        const one = made[0];
+        const count = `${one.messages} message${one.messages === 1 ? '' : 's'}`;
+        return one.renamed ? `Chat imported as "${one.name}", since a chat here already had the file's name (${count})${left}`
+            : `Chat imported: "${one.name}" (${count})${left}`;
+    }
+    const total = made.length + failed.length;
+    const head = failed.length ? `${made.length} of ${total} chats imported` : `${made.length} chats imported`;
+    return `${head}${renamed.length ? `, ${renamed.length} under a new name` : ''}${left}.${not}`;
+}
+
+// chat files brought in beside the character's chats: SillyTavern JSONL, the export's own format; one request a file
+async function importChatFiles(char, files) {
+    if (!char?.id || !files?.length || _importingChats) return;
+    _importingChats = true;
+    const btn = document.getElementById('importChatBtn');
+    if (btn) btn.disabled = true;
+    const made = [];
+    const failed = [];
+    for (const file of files) {
+        try {
+            const name = String(file.name || '').replace(/\.jsonl$/i, '');
+            made.push(await CoreAPI.readAnswer(await CoreAPI.apiRequest(
+                `/characters/${encodeURIComponent(char.id)}/chats/import?name=${encodeURIComponent(name)}`,
+                'POST', file, { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })));
+        } catch (e) {
+            failed.push(`${file.name}: ${e.message}`);
+        }
+    }
+    _importingChats = false;
+    if (btn) btn.disabled = false;
+    CoreAPI.showToast(chatImportSummary(made, failed), !failed.length ? 'success' : made.length ? 'warning' : 'error', failed.length ? 8000 : undefined);
+    if (!made.length) return;
+    // this tab's own writes never come back on the feed: its lists follow them as they follow another tab's
+    if (_chatRows.size) {
+        if (CoreAPI.getCurrentView() === 'chats' && !isConversationOpen()) void loadAllChats(true);
+        else _chatListOwed = true;
+    }
+    if (_modalChatsChar?.id === char.id) await fetchCharacterChats(char, { background: true });
+}
+
+// the tab's Import: the character is the one shown as the picker opens, whatever the tab shows when the files come
+function pickChatFiles(char) {
+    if (!char?.id) return;
+    const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: '.jsonl' });
+    input.addEventListener('change', () => {
+        const files = [...input.files];
+        if (files.length) void importChatFiles(char, files);
+    }, { once: true });
+    input.click();
+}
+
 // ========================================
 // TOP-LEVEL CHATS VIEW
 // ========================================
@@ -792,6 +890,8 @@ function initChatsView() {
             if (!card) return;
             const chat = findChatByElement(card);
             if (!chat) return;
+            // in the selection's mode a click anywhere in the row picks it
+            if (chatPicks()?.takeClick(chat.id)) return;
 
             const charNameEl = e.target.closest('.clickable-char-name');
             if (charNameEl) {
@@ -834,6 +934,7 @@ function initChatsView() {
             if (!item) return;
             const chat = findChatByElement(item);
             if (!chat) return;
+            if (chatPicks()?.takeClick(chat.id)) return;
 
             const actionBtn = e.target.closest('.chat-card-action, .chat-card-kebab');
             if (actionBtn) {
@@ -850,28 +951,36 @@ function initChatsView() {
         groupedView.addEventListener('keydown', (e) => chatRowKeydown(e, '.chat-group-item'));
     }
 
+    defineChatsSelection();
+
     CoreAPI.debugLog('Chats view initialized');
 }
 
-// right-click on desktop, long-press on a phone (synthesized); a native and synthetic press within a beat dedupe
-let _lastChatCtxAt = 0;
+// a right-click on a computer, a row held on a phone
 function chatContextMenu(e, selector) {
     const row = e.target.closest(selector);
     if (!row) return;
     const chat = findChatByElement(row);
     const menu = CoreAPI.getModule('context-menu');
     if (!chat || !menu?.showItems) return;
-    if (Date.now() - _lastChatCtxAt < 300) { e.preventDefault(); return; }
-    _lastChatCtxAt = Date.now();
     menu.showItems(e, chatContextItems(chat));
 }
 
-// The row's verbs, one list for the menu and the sheet: open, the lorebooks, an extension's, delete.
+// The row's verbs, one list for the menu and the sheet: open, the lorebooks, rename, select, an extension's, delete.
 function chatContextItems(chat) {
+    const picks = chatPicks();
+    // a picked row with several picked opens the selection's menu, built from the bar's own verbs
+    const ofSelection = picks?.menuFor(chat.id);
+    if (ofSelection) return ofSelection;
+    const picked = !!picks?.isSelected(chat.id);
     const items = [
         { type: 'header', label: CoreAPI.truncate(displayChatName(chat) || 'Chat', 32) },
         { icon: 'fa-solid fa-arrow-right', label: 'Open Chat', action: () => openChatFor(chat) },
         { icon: 'fa-solid fa-book-atlas', label: 'Lorebooks', action: () => openChatLoreForEntry(chat) },
+        { icon: 'fa-solid fa-i-cursor', label: 'Rename Chat', action: () => renameChatVerb(chat) },
+        { type: 'separator' },
+        // the characters' icons: a phone's sheet lifts the row under its header by them
+        { icon: picked ? 'fa-solid fa-square-minus' : 'fa-solid fa-square-check', label: picked ? 'Deselect' : 'Select for Batch', action: () => void runCommand('chats.select', { ids: [chat.id], value: !picked }) },
     ];
     // extension verbs behind a separator of their own; the phone's sheet clones this rendered menu
     if (extHasActions('chatCard')) {
@@ -894,6 +1003,7 @@ function chatRowKeydown(e, selector) {
     const chat = findChatByElement(row);
     if (!chat) return;
     e.preventDefault();
+    if (chatPicks()?.takeClick(chat.id)) return;
     openChatFor(chat);
 }
 
@@ -914,6 +1024,217 @@ function findChatByElement(el) {
 }
 
 // ========================================
+// SELECTING CHATS
+// ========================================
+// The batch selection's Chats half: the view's rows, its set and its verbs. The mode, the bar and the picks are
+// the selection module's.
+
+// every row carries the tick; the mode shows it and the selection's own sheet draws it
+const CHAT_TICK_HTML = '<div class="ms-check" aria-hidden="true"><i class="fa-solid fa-check"></i></div>';
+
+let _chatPicks = null;
+// the Chats selection, once the selection module has taken this view's spec
+function chatPicks() {
+    return _chatPicks || (_chatPicks = CoreAPI.selectionOf('chats'));
+}
+
+// a row painted while its chat is picked wears the pick: every paint path builds its rows through here
+function chatPickedClass(chat) {
+    return chatPicks()?.isSelected(chat.id) ? ' selected' : '';
+}
+
+// the set the list shows, as a filter: the search and the rules; a sort or a grouping orders the same chats
+function chatSetFilter() {
+    const params = chatsQueryParams();
+    for (const key of ['sort', 'order', 'grouped']) params.delete(key);
+    return params.toString();
+}
+
+const chatsOf = (n) => `${n.toLocaleString()} chat${n === 1 ? '' : 's'}`;
+// how a chat is named among others: chat names repeat across characters
+const chatLineOf = (chat) => `${chat.charName || 'Unknown'}: ${displayChatName(chat)}`;
+
+let _chatExportBusy = false;
+
+/**
+ * The selection's export: one picked chat is its own JSONL, any other set one archive the server writes, a folder a character.
+ * @param {{count: number, ids?: string[], filter?: string}} selection
+ */
+async function exportSelectedChats(selection) {
+    if (!selection.count || _chatExportBusy) return;
+    const picks = chatPicks();
+    // the server writes the whole archive before it answers, so the button says it is at work meanwhile
+    _chatExportBusy = true;
+    picks.updateToolbar();
+    try {
+        if (selection.ids?.length === 1) {
+            const chat = picks.getSelected()[0];
+            await downloadChatJsonl(chat.id, displayChatName(chat));
+            return;
+        }
+        const resp = await CoreAPI.apiRequest('/chats/export', 'POST', selection.filter !== undefined ? { filter: selection.filter } : { chatIds: selection.ids });
+        // a refusal is read as the server's words; an answer is the archive's bytes
+        if (!resp.ok) await CoreAPI.readAnswer(resp);
+        const written = Number(resp.headers.get('X-Export-Count')) || 0;
+        const missing = Number(resp.headers.get('X-Export-Missing')) || 0;
+        CoreAPI.downloadBlobAsFile(await resp.blob(), `cl-chats-${new Date().toISOString().slice(0, 10)}.zip`);
+        CoreAPI.showToast(`Exported ${chatsOf(written)}${missing ? `, ${missing.toLocaleString()} not found` : ''}`, 'success');
+    } catch (e) {
+        CoreAPI.showToast(`Could not export: ${e.message}`, 'error');
+    } finally {
+        _chatExportBusy = false;
+        picks.updateToolbar();
+    }
+}
+
+// the Export button's face while an archive is written: a spinner, and no second press
+function paintChatExport(btn) {
+    const icon = btn.querySelector('i');
+    if (icon) icon.className = _chatExportBusy ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-download';
+    // at work is not off: the bar keeps a busy verb at full strength
+    if (_chatExportBusy) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy');
+    if (_chatExportBusy) btn.disabled = true;
+}
+
+// how many chats a set holds, counted by the server: one request whatever the set's size
+async function tallyChatSet(filter) {
+    return CoreAPI.readAnswer(await CoreAPI.apiRequest('/chats/tally', 'POST', { filter }));
+}
+
+// a Select All's chats for an extension's verb: every page of the list's own answer to the filter
+async function* walkChatSet(filter) {
+    const params = new URLSearchParams(filter);
+    params.set('count', 'false');
+    yield await CoreAPI.fetchAllPages('/chats', params);
+}
+
+// a Select All's count and its first five chats, the set as the server holds it now
+async function chatSetPreview(filter) {
+    const first = new URLSearchParams(filter);
+    first.set('limit', '5');
+    first.set('count', 'false');
+    const [tally, page] = await Promise.all([
+        tallyChatSet(filter),
+        CoreAPI.readListPage('/chats', first),
+    ]);
+    return { count: tally.total, names: page.items.map(chatLineOf) };
+}
+
+/**
+ * The selection's delete: one picked chat keeps the single dialog; any other set is named in one confirm, then deleted by the server.
+ * @param {{count: number, ids?: string[], filter?: string}} selection
+ */
+async function deleteSelectedChats(selection) {
+    if (!selection.count) return;
+    const picks = chatPicks();
+    const byFilter = selection.filter !== undefined;
+    if (!byFilter && selection.ids.length === 1) {
+        await deleteChatVerb(picks.getSelected()[0]);
+        return;
+    }
+
+    // a Select All is counted again (the delete holds the server to the confirmed count); five names in one request
+    let count = selection.count, names;
+    if (byFilter) {
+        try {
+            ({ count, names } = await chatSetPreview(selection.filter));
+        } catch (e) {
+            CoreAPI.showToast(`Could not read the selection: ${e.message}`, 'error');
+            return;
+        }
+        if (!count) {
+            CoreAPI.showToast('The selection holds no chat now', 'info');
+            return;
+        }
+    } else {
+        names = picks.getSelected().slice(0, 5).map(chatLineOf);
+    }
+    const ok = await CoreAPI.confirmSetDelete({
+        title: `Delete ${chatsOf(count)}?`,
+        everything: byFilter && CoreAPI.filterNamesNothing(selection.filter) ? 'No search or filter is active: this is every chat in your library.' : '',
+        names,
+        count,
+        consequence: 'Every message in them goes with them. The characters are untouched.',
+    });
+    if (!ok) return;
+
+    // picked ids go a chunk a transaction and leave the page as their run ends; a Select All goes as a job
+    let out;
+    try {
+        out = byFilter
+            ? await CoreAPI.deleteFilterAsJob(() => CoreAPI.apiRequest('/chats/delete', 'POST', { filter: selection.filter, expect: count }))
+            : await CoreAPI.deleteIdsInChunks(selection.ids, chunk => CoreAPI.apiRequest('/chats/delete', 'POST', { chatIds: chunk }), forgetChatsLocally);
+    } catch (e) {
+        // a set that moved since the confirm is told by the count its refusal carries: said, and asked again
+        if (byFilter && Number.isInteger(e.total)) {
+            CoreAPI.showToast(`The selection changed since it was counted: it holds ${chatsOf(e.total)} now`, 'warning', 6000);
+            void deleteSelectedChats(picks.getSelection());
+            return;
+        }
+        CoreAPI.showToast(`Not deleted: ${e.message}`, 'error', 8000);
+        return;
+    }
+    // picked chats left the selection as each was forgotten; a Select All's set is emptied and the list asked again
+    if (byFilter) {
+        void runCommand('chats.select', { clear: true });
+        void loadAllChats(true);
+    }
+    // a job answers counts, a run of chunks the ids
+    const deleted = byFilter ? out.changed : out.deleted.length;
+    const missing = byFilter ? out.missing : out.missing.length;
+    CoreAPI.showToast(`${out.stopped ? 'Stopped: deleted' : 'Deleted'} ${chatsOf(deleted)}${missing ? `, ${missing.toLocaleString()} not found` : ''}`, out.stopped ? 'warning' : 'success');
+}
+
+// The Chats view's selection: its rows, its set (the search and the rules) and its verbs, handed to the selection module
+function defineChatsSelection() {
+    CoreAPI.defineSelection('chats', {
+        noun: ['chat', 'chats'],
+        rows: '.chat-card, .chat-hero, .chat-group-item',
+        idOf: (el) => el.dataset.chatId,
+        // the list on screen: the other grouping's container keeps its last rows, hidden, under the same ids
+        rowEl: (id) => document.getElementById(currentGrouping === 'grouped' ? 'chatsGroupedView' : 'chatsGrid')?.querySelector(`[data-chat-id="${CSS.escape(id)}"]`) || null,
+        // a pick is a chat the list has loaded: its row names it in the confirm
+        rowOf: (id) => _chatRows.get(id) || null,
+        set: {
+            filter: chatSetFilter,
+            tally: tallyChatSet,
+            // both sides are chatSetFilter's, so the same chats spell the same string
+            same: (a, b) => a === b,
+            shown: () => _chatsTotal,
+            walk: walkChatSet,
+        },
+        verbs: [
+            {
+                id: 'multiSelectChatsExportBtn', icon: 'fa-solid fa-download', label: 'Export', menuLabel: 'Export All',
+                title: 'Download the selected chats as JSONL (several go in one zip)', overflowLabel: 'Export', phoneBar: true,
+                // one picked chat is its own file; a Select All is an archive whatever it holds
+                confirm: (sel) => ({ title: 'Export Chats', desc: sel.getSelection().ids?.length === 1 ? 'Export 1 chat as a JSONL file' : `Export ${sel.counted()} as one zip, a folder for each character`, label: 'Export' }),
+                paint: paintChatExport,
+                run: exportSelectedChats,
+            },
+            {
+                id: 'multiSelectChatsDeleteBtn', icon: 'fa-solid fa-trash', label: 'Delete', menuLabel: 'Delete All', title: 'Delete the selected chats', danger: true,
+                run: deleteSelectedChats,
+            },
+        ],
+        slot: 'chatBulk',
+        contextKey: 'chats',
+        // an extension sees each chat as its card's menu shows it one
+        contextRow: chatCardContext,
+        command: 'chats.select',
+        // a conversation covers the list, and the key there picks messages
+        canBegin: () => !isConversationOpen(),
+    });
+}
+
+/** chats.select's body: the Chats selection's own select, once the selection module holds this view. */
+function selectChats(args) {
+    const picks = chatPicks();
+    if (!picks) throw new Error('chats.select: the selection is not ready yet');
+    return picks.select(args);
+}
+
+// ========================================
 // LOADING & FETCHING
 // ========================================
 
@@ -927,6 +1248,8 @@ function loadAllChats(force = false) {
     const params = chatsQueryParams();
     const key = params.toString();
     if (_chatsInflight && _chatsInflight.key === key && !force) return _chatsInflight.promise;
+    // a Select All holds the search and the rules: asked again over the same set it recounts, over another it ends
+    chatPicks()?.viewQueried(chatSetFilter());
     const loaded = key === _chatsQueryKey && _chatRows.size > 0;
     if (loaded) renderChats();
     const gen = ++_chatsLoadGen;
@@ -1094,7 +1417,7 @@ let _renderedChatsRows = null;
 function chatRowSignature(c) {
     return `${c.id}\x1f${c.name}\x1f${c.lastMesAt || ''}\x1f${c.messageCount || 0}\x1f`
         + `${previewOf(c)}\x1f${getChatWorlds(c).join(',')}\x1f${c.charChatCount ?? ''}\x1f`
-        + `${(c.draft || '').trim().slice(0, 240)}\x1f`
+        + `${(c.draft || '').trim().slice(0, 240)}\x1f${c.personaName || ''}\x1f`
         + `${c.charName || ''}\x1f${c.charId ? CoreAPI.getCharacterAvatarSmallThumbUrl(c.charId) || '' : ''}\x1e`;
 }
 
@@ -1215,8 +1538,8 @@ function renderGroupedChats(rows, appended) {
     chatsGrid.classList.add('hidden');
     groupedView.classList.remove('hidden');
 
-    // Same skip as the flat branch; a preserved rebuild here also keeps which groups the
-    // reader had expanded, which a rewrite silently collapses.
+    // Same skip as the flat branch; it also keeps the groups the reader folded,
+    // which a rewrite would open again.
     const rowSigs = rows.map(chatRowSignature);
     const sig = 'grouped\x1e' + (rows.length ? rowSigs.join('') : 'EMPTY');
     // a group's header shows its character, its count and its newest row's stamp, so they are layout
@@ -1445,7 +1768,8 @@ function chatCardClassicHtml(chat) {
         : '<span class="chat-card-noprev">No messages yet</span>';
 
     return `
-        <div class="chat-card" ${chatDataAttrs(chat)} tabindex="0">
+        <div class="chat-card${chatPickedClass(chat)}" ${chatDataAttrs(chat)} tabindex="0">
+            ${CHAT_TICK_HTML}
             <div class="chat-card-header">
                 ${chatAvatarHtml(chat.charId, chat.charName, 'chat-card-avatar-size')}
                 <div class="chat-card-char-info">
@@ -1480,7 +1804,8 @@ function createChatCard(chat) {
         : '<span class="chat-card-noprev">No messages yet</span>';
 
     return `
-        <div class="chat-card" ${chatDataAttrs(chat)} tabindex="0">
+        <div class="chat-card${chatPickedClass(chat)}" ${chatDataAttrs(chat)} tabindex="0">
+            ${CHAT_TICK_HTML}
             <div class="chat-card-portrait">${chatAvatarHtml(chat.charId, chat.charName, 'chat-card-avatar-size')}</div>
             <div class="chat-card-main">
                 <div class="chat-card-top">
@@ -1525,7 +1850,8 @@ function chatHeroHtml(chat) {
     // the same bytes again as the blurred backdrop: one request, the browser serves the second from cache
     const bleed = posterUrl ? `<img class="chat-hero-bleed" src="${posterUrl}" alt="" aria-hidden="true" onerror="this.remove()">` : '';
     return `
-        <div class="chat-hero" ${chatDataAttrs(chat)} tabindex="0">
+        <div class="chat-hero${chatPickedClass(chat)}" ${chatDataAttrs(chat)} tabindex="0">
+            ${CHAT_TICK_HTML}
             ${bleed}
             <div class="chat-hero-poster">${poster}<span class="chat-hero-play" aria-hidden="true"><i class="fa-solid fa-play"></i></span></div>
             <div class="chat-hero-main">
@@ -1545,7 +1871,8 @@ function createGroupedChatItem(chat) {
         : '<span class="chat-card-noprev">No messages yet</span>';
 
     return `
-        <div class="chat-group-item" ${chatDataAttrs(chat)} tabindex="0">
+        <div class="chat-group-item${chatPickedClass(chat)}" ${chatDataAttrs(chat)} tabindex="0">
+            ${CHAT_TICK_HTML}
             <div class="chat-group-item-main">
                 <div class="chat-card-top">
                     <span class="chat-card-title">${chatName}</span>
@@ -1823,6 +2150,8 @@ async function openConversation(chat) {
     if (!chat?.id) return giveUp();
     const { pane, grid, grouped, input } = convEls();
     if (!pane) return giveUp();
+    // the list's selection ends as a chat opens over it, or its bar would stand over the conversation
+    if (chatPicks()?.enabled) chatPicks().disable();
 
     // opening over an open chat: tear the old one down first (its stream, its composer line) while its id is current
     if (_convChatId && _convChatId !== chat.id) {
@@ -1854,6 +2183,7 @@ async function openConversation(chat) {
     _convMessages = [];
     // the previous chat's scripts never paint this one's rows
     _convRegex = null;
+    convSelectionEnd();
     _convPickPending.clear();
     _convEditKept.clear();
     _convEditBack = null;
@@ -2073,6 +2403,7 @@ function closeConversation({ reask = true } = {}) {
     // Leaving takes the dropdown and its capture listener with it, rather than parking
     // them in the hidden composer until the next document click cleans up.
     convCloseOptions();
+    convSelectionEnd();
     _convChatId = null;
     CoreAPI.setSetting('activeChatId', null);
     _convChar = null;
@@ -2524,6 +2855,7 @@ function convRunRowAction(act, seq, btn, messageId = null) {
     switch (act) {
         case 'edit': return convBeginEdit(seq, messageId);
         case 'copy': return convCopyMessage(seq);
+        case 'details': return convShowReplyDetails(seq, btn, messageId);
         case 'delete': return convDeleteMessage(seq, messageId);
         case 'branch': return convBranchFrom(seq, messageId);
         case 'regenerate': return convGenerate({ regenerate: true });
@@ -2531,6 +2863,7 @@ function convRunRowAction(act, seq, btn, messageId = null) {
         case 'hide': return convToggleHidden(seq, messageId);
         case 'swipe': return convSwipe(seq, Number(btn?.dataset.dir) || 1, messageId);
         case 'combine': return convOpenCombiner(seq, messageId);
+        case 'select': return convSelectionBegin(_convMessages[convIndexOfShown(seq, messageId)]?.id ?? null);
         default: return undefined;
     }
 }
@@ -2659,6 +2992,22 @@ async function convCopyMessage(seq) {
     if (i === -1) return;
     if (await CoreAPI.copyTextToClipboard(getMessageDisplayText(_convMessages[i].raw) || '')) CoreAPI.showToast('Message copied', 'success');
     else CoreAPI.showToast('Could not copy the message', 'error');
+}
+
+// a reply's details on the shared menu: each row its value over its name, pressed to copy the value
+function convShowReplyDetails(seq, btn, messageId = null) {
+    const entry = _convMessages[convIndexOfShown(seq, messageId)];
+    const menu = CoreAPI.getModule('context-menu');
+    const rows = entry ? convReplyDetails(entry.raw) : [];
+    if (!rows.length || !menu?.showAgain) return;
+    const box = btn?.isConnected ? btn.getBoundingClientRect() : null;
+    menu.showAgain(box ? { x: box.left, y: box.bottom } : { x: 0, y: 0 }, [{ type: 'header', label: 'Reply details' }, ...rows.map(r => ({
+        icon: `fa-solid ${r.icon}`, label: r.value, hint: r.name,
+        action: async () => {
+            if (await CoreAPI.copyTextToClipboard(r.value)) CoreAPI.showToast(`${r.name} copied`, 'success');
+            else CoreAPI.showToast('Could not copy', 'error');
+        },
+    }))]);
 }
 
 /** Hide keeps a message on screen but out of the prompt; the flag rides its extra, the server honours it at assembly. */
@@ -2814,6 +3163,8 @@ function convBeginEdit(seq, messageId = null) {
     // a phone's keyboard covers the page, and only the browser's own focus scroll keeps the box above it; a desktop keeps the list still
     box.focus(CoreAPI.isMobileMode() ? undefined : { preventScroll: true });
     box.setSelectionRange(box.value.length, box.value.length);
+    // one history guard per opened layer, or a phone's back spends the conversation's guard on the edit box
+    window.pushOverlayGuard?.();
 
     // a Cancel, a Save of nothing changed or one refused: the message stands as it was, so the close undoes the edit
     const close = () => convEditorGone(holder.querySelector('.chat-conv-edit'), () => {
@@ -2839,6 +3190,12 @@ function convBeginEdit(seq, messageId = null) {
         e.preventDefault();
         void save();
     });
+}
+
+/** Escape's and a phone's back's close: one open edit box is cancelled as its Cancel does, the one with the focus, else the lowest. */
+function convCancelEdit() {
+    const open = [...(convEls().list?.querySelectorAll('.chat-conv-edit') || [])];
+    (open.find(w => w.contains(document.activeElement)) || open.at(-1))?.querySelector('[data-edit="cancel"]')?.click();
 }
 
 /** Write an edit into the ACTIVE swipe and mes, named as the editor opened on it; true when it landed, 'stale' when refused as stale. */
@@ -2950,6 +3307,190 @@ async function convDeleteMessage(seq, messageId = null) {
     }
 }
 
+// several messages at once: a mode entered from a message's More, the chat's options or its own key
+
+// the picked messages by id while the mode is on, null while it is off; ids outlive a renumber, seqs do not
+let _convSelection = null;
+// the message last clicked, where a Shift-click's run starts
+let _convSelectionAnchor = null;
+
+// a system row carries no verbs, so it is never picked and a run steps over it
+function convSelectable(entry) {
+    return !!entry && Number.isInteger(entry.id) && !entry.raw?.is_system;
+}
+
+function convSelectionPicked() {
+    return _convSelection ? _convMessages.filter(e => _convSelection.has(e.id)) : [];
+}
+
+/** Start picking messages, the named one picked first; refused while a reply is on its way or an editor is open. */
+function convSelectionBegin(messageId = null) {
+    if (_convSelection || !isConversationOpen()) return;
+    if (convRowActionsLocked()) { CoreAPI.showToast('Wait for the reply to finish, then select', 'info'); return; }
+    if (convEditorOpen()) { CoreAPI.showToast('Save or cancel the edit first', 'info'); return; }
+    const { pane, list, composer } = convEls();
+    if (!pane || !list || !composer) return;
+    convCloseOptions();
+    list.querySelectorAll('.chat-conv-msg.actions-open').forEach(el => el.classList.remove('actions-open'));
+    _convSelection = new Set();
+    _convSelectionAnchor = null;
+    pane.setAttribute('data-picking', 'true');
+    composer.insertAdjacentHTML('beforeend', `
+        <div id="chatConvSelectBar" class="chat-conv-select-bar" role="toolbar" aria-label="Selected messages">
+            <span class="chat-conv-select-count" aria-live="polite"></span>
+            <span class="chat-conv-select-verbs">
+                <button type="button" class="cl-cwin-btn-text" data-sel="between" title="Select every message between the first and the last selected"><i class="fa-solid fa-arrows-up-down"></i><span>Select Between</span></button>
+                <button type="button" class="cl-cwin-btn-text" data-sel="hide"><i class="fa-solid fa-eye-slash"></i><span>Hide</span></button>
+                <button type="button" class="cl-cwin-btn-text is-danger" data-sel="delete" title="Delete the selected messages"><i class="fa-solid fa-trash"></i><span>Delete</span></button>
+            </span>
+            <button type="button" class="cl-cwin-btn-text chat-conv-select-done" data-sel="done" title="Stop selecting">Done</button>
+        </div>`);
+    document.getElementById('chatConvSelectBar').addEventListener('click', convSelectionOnBar);
+    // capture: in the mode a click in a row picks it, and no link, picture, fold or verb inside it hears the click
+    list.addEventListener('click', convSelectionOnRow, true);
+    // Escape and a phone's back leave the mode before the conversation; its tier lets a back close a dialog opened over the chat first
+    window.registerOverlay?.({ id: 'chatConvSelectBar', tier: 10, close: convSelectionEnd, visible: (el) => !!el && document.documentElement.classList.contains('cl-chat-open') });
+    // one history guard per opened layer, or a phone's back spends the conversation's guard ending the mode
+    window.pushOverlayGuard?.();
+    if (convSelectable(_convMessages.find(m => m.id === messageId))) {
+        convSelectionSet([messageId], true);
+        _convSelectionAnchor = messageId;
+    }
+    convSelectionSync();
+}
+
+/** Leave the mode: the ticks and the bar go, and the message box is back as it was. */
+function convSelectionEnd() {
+    if (!_convSelection) return;
+    _convSelection = null;
+    _convSelectionAnchor = null;
+    const { pane, list } = convEls();
+    pane?.removeAttribute('data-picking');
+    list?.removeEventListener('click', convSelectionOnRow, true);
+    list?.querySelectorAll('.chat-conv-msg.is-picked').forEach(el => el.classList.remove('is-picked'));
+    document.getElementById('chatConvSelectBar')?.remove();
+}
+
+function convSelectionSet(ids, on) {
+    const { list } = convEls();
+    for (const id of ids) {
+        if (on) _convSelection.add(id);
+        else _convSelection.delete(id);
+        list?.querySelector(`.chat-conv-msg[data-mid="${id}"]`)?.classList.toggle('is-picked', on);
+    }
+}
+
+// the picked messages furthest apart and the pickable ones between them still unpicked
+function convSelectionGap() {
+    const at = _convMessages.map((m, i) => (_convSelection.has(m.id) ? i : -1)).filter(i => i !== -1);
+    if (at.length < 2) return [];
+    return _convMessages.slice(at[0], at[at.length - 1] + 1).filter(m => convSelectable(m) && !_convSelection.has(m.id)).map(m => m.id);
+}
+
+function convSelectionOnRow(e) {
+    if (!_convSelection) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const entry = _convMessages.find(m => m.id === convMidOf(e.target.closest?.('.chat-conv-msg')));
+    if (!convSelectable(entry)) return;
+    const from = e.shiftKey ? _convMessages.findIndex(m => m.id === _convSelectionAnchor) : -1;
+    if (from === -1) {
+        convSelectionSet([entry.id], !_convSelection.has(entry.id));
+        _convSelectionAnchor = entry.id;
+    } else {
+        // Shift-click: the run from the message last clicked to this one, both ends in
+        const to = _convMessages.indexOf(entry);
+        convSelectionSet(_convMessages.slice(Math.min(from, to), Math.max(from, to) + 1).filter(convSelectable).map(m => m.id), true);
+    }
+    convSelectionSync();
+}
+
+function convSelectionOnBar(e) {
+    const act = e.target.closest('[data-sel]');
+    if (!act || act.disabled) return undefined;
+    switch (act.dataset.sel) {
+        case 'between': convSelectionSet(convSelectionGap(), true); return convSelectionSync();
+        case 'hide': return convSelectionHide();
+        case 'delete': return convSelectionDelete();
+        case 'done': return convSelectionEnd();
+        default: return undefined;
+    }
+}
+
+/** The bar after any change: a message gone from the chat leaves the selection, the count and each verb follow what is picked. */
+function convSelectionSync() {
+    const bar = document.getElementById('chatConvSelectBar');
+    if (!_convSelection || !bar) return;
+    const held = new Set(_convMessages.map(m => m.id));
+    for (const id of [..._convSelection]) if (!held.has(id)) _convSelection.delete(id);
+    const picked = convSelectionPicked();
+    const n = picked.length;
+    bar.querySelector('.chat-conv-select-count').textContent = n ? `${n} selected` : 'Select messages';
+    // one way for a mixed selection: hide while any picked message is still sent, show again once all are hidden
+    const unhide = n > 0 && picked.every(e => e.raw.extra?.hidden);
+    const hide = bar.querySelector('[data-sel="hide"]');
+    hide.disabled = !n;
+    hide.title = unhide ? 'Send the selected messages to the model again' : 'Hide the selected messages from the prompt';
+    hide.querySelector('i').className = `fa-solid ${unhide ? 'fa-eye' : 'fa-eye-slash'}`;
+    hide.querySelector('span').textContent = unhide ? 'Unhide' : 'Hide';
+    bar.querySelector('[data-sel="delete"]').disabled = !n;
+    bar.querySelector('[data-sel="between"]').disabled = !convSelectionGap().length;
+}
+
+/** Hide the picked messages from the prompt, or send them again when every one is hidden; the selection stays, so it can be turned back. */
+async function convSelectionHide() {
+    const picked = convSelectionPicked();
+    if (!picked.length || convRowActionsLocked()) return;
+    const chatId = _convChatId;
+    const hidden = !picked.every(e => e.raw.extra?.hidden);
+    try {
+        await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}/messages`, 'PATCH', { ids: picked.map(e => e.id), hidden }));
+        if (_convChatId === chatId) await convRereadOrOwe();
+    } catch (err) {
+        // a reader who left this chat is told nothing of it on another, as a single message's write tells them nothing
+        if (_convChatId === chatId) convShowError(`Could not ${hidden ? 'hide' : 'unhide'} the messages: ${err.message}`);
+    }
+}
+
+/** Delete the picked messages whole, once the reader has confirmed what goes; the mode ends with them. */
+async function convSelectionDelete() {
+    const picked = convSelectionPicked();
+    const n = picked.length;
+    if (!n || convRowActionsLocked()) return;
+    const chatId = _convChatId;
+    const swiped = picked.filter(e => (e.raw.swipes?.length || 0) > 1).length;
+    const SHOWN = 3;
+    const line = (e) => {
+        const text = String(getMessageDisplayText(e.raw) || '');
+        return `${convSpeakerName(e.raw, _convChar?.name || 'Character')}: ${CoreAPI.truncate(text, 80)}`;
+    };
+    const swipes = !swiped ? ''
+        : n === 1 ? 'Every swipe of it goes with it. '
+            : `${swiped} of them ${swiped === 1 ? 'has' : 'have'} swipes, and every swipe goes with its message. `;
+    const ok = await CoreAPI.showConfirm({
+        title: n === 1 ? 'Delete 1 Message' : `Delete ${n} Messages`,
+        message: `${swipes}This cannot be undone.`,
+        confirmLabel: 'Delete',
+        danger: true,
+        content: [
+            { type: 'list', items: picked.slice(0, SHOWN).map(line) },
+            ...(n > SHOWN ? [{ type: 'text', text: `and ${n - SHOWN} more` }] : []),
+        ],
+    });
+    if (!ok || _convChatId !== chatId) return;
+    try {
+        // by id, the ones the confirm listed: one deleted elsewhere meanwhile is answered missing, never another in its place
+        const out = await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/delete`, 'POST', { ids: picked.map(e => e.id) }));
+        if (_convChatId !== chatId) return;
+        convSelectionEnd();
+        await convRereadOrOwe();
+        const gone = out.missing?.length || 0;
+        CoreAPI.showToast(`${out.deleted} message${out.deleted === 1 ? '' : 's'} deleted${gone ? `, ${gone} already gone` : ''}`, 'success');
+    } catch (err) {
+        if (_convChatId === chatId) convShowError(`Could not delete the messages: ${err.message}`);
+    }
+}
+
 async function convBranchFrom(seq, messageId = null) {
     const entry = _convMessages[convIndexOfShown(seq, messageId)];
     if (!entry || !_convChatId) return;
@@ -2976,7 +3517,7 @@ async function convBranchFrom(seq, messageId = null) {
 }
 
 // the fields of a message that belong to the swipe that made them (the store's GENERATION_KEYS)
-const CONV_GENERATION_KEYS = Object.freeze(['reasoning', 'usage', 'interrupted', 'edited', 'guidance']);
+const CONV_GENERATION_KEYS = Object.freeze(['reasoning', 'usage', 'gen', 'interrupted', 'edited', 'guidance']);
 // a greeting pick still waiting on its answer, per message id: { target, chain }; emptied on open and close
 const _convPickPending = new Map();
 
@@ -3162,6 +3703,7 @@ async function convReloadMessages({ beforeRender = null } = {}) {
         });
         beforeRender?.();
         renderConversation(_convMessages);
+        convSelectionSync();
         // a re-read can grow the turn under a reader at the end (a stop's kept text, read late): they stay there
         convScrollToEnd({ quiet: true });
     } catch (e) {
@@ -3178,6 +3720,8 @@ function convSetBusy(busy, { replied = false } = {}) {
     }
     send?.classList.toggle('hidden', busy);
     stop?.classList.toggle('hidden', !busy);
+    // a reply on its way takes the bar's place back: Stop lives in the message box the bar stands in for
+    if (busy) convSelectionEnd();
     // a reply's end: the reply this tab asked for comes before what another tab wrote meanwhile (an impersonation adds none)
     if (!busy) convPayOwedRebuild({ behindOwn: replied });
     // A stream ending while the conversation is parked is the one completion nobody
@@ -3780,6 +4324,7 @@ function convMessageHtml(entry, { isLast = false, prev = null, depths = null } =
     if (isSystem) cls.push('system');
     if (isLast) cls.push('last-message');
     if (msg.extra?.hidden) cls.push('is-hidden');
+    if (_convSelection?.has(entry.id)) cls.push('is-picked');
     const swipes = convSwipeClusterHtml(entry, { isLast });
     // the prose ends in an unseen copy of the pill, sized by the counter's length
     const room = swipes ? ` data-swipe-len="${convSwipeCount(msg).length}"` : '';
@@ -3947,6 +4492,52 @@ function convMetaChipsHtml(entry, text) {
         `<span class="chat-conv-msg-chip${c.cls || ''}"${c.title ? ` title="${CoreAPI.escapeHtml(c.title)}"` : ''}${c.stamp ? ` data-stamp="${c.stamp}"` : ''}>${CoreAPI.escapeHtml(c.text)}</span>`).join('')}</span>`;
 }
 
+const convSeconds = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+
+/**
+ * A reply's details, only what is known: the call as this app recorded it, else what a SillyTavern chat kept for the swipe shown.
+ * @param {object} msg the stored message
+ * @returns {Array<{icon: string, name: string, value: string}>}
+ */
+function convReplyDetails(msg) {
+    if (!msg || msg.is_user) return [];
+    const extra = msg.extra || {};
+    const ours = !!extra.gen && typeof extra.gen === 'object';
+    const gen = ours ? extra.gen : {};
+    // SillyTavern keeps a swipe's model and times in that swipe's own entry; a message with no swipes keeps them on itself
+    const swiped = Array.isArray(msg.swipes) && msg.swipes.length > 0;
+    // only on a message this app never wrote to, its stamp still SillyTavern's: a reroll here keeps the import's fields, another call's
+    const theirs = !ours && typeof msg.send_date !== 'number';
+    const st = (!theirs ? null : swiped ? msg.swipe_info?.[Math.min(Math.max(msg.swipe_id ?? 0, 0), msg.swipes.length - 1)] : msg) || {};
+    const stExtra = st.extra && typeof st.extra === 'object' ? st.extra : {};
+    const rows = [];
+    const add = (icon, name, value) => { if (value !== null && value !== undefined && String(value) !== '') rows.push({ icon, name, value: String(value) }); };
+    const count = (n) => (Number.isFinite(n) ? n.toLocaleString() : null);
+    const seconds = (ms) => (Number.isFinite(ms) && ms >= 0 ? convSeconds(ms) : null);
+    // a Continue's record is of the part it added, and its rows say so
+    const of = (name) => (gen.continued === true ? `${name} of the continued part` : name);
+
+    const asked = gen.sent?.model || '';
+    const model = gen.model || stExtra.model || '';
+    add('fa-microchip', model && asked && asked !== model ? `${of('Model')} (asked for ${asked})` : of('Model'), model || asked);
+    const usage = extra.usage && typeof extra.usage === 'object' ? extra.usage : {};
+    add('fa-coins', of('Reply tokens'), count(usage.completion_tokens ?? usage.completionTokens));
+    add('fa-brain', of('Reasoning tokens'), count(usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens));
+    add('fa-arrow-right-to-bracket', of('Prompt tokens'), count(usage.prompt_tokens ?? usage.promptTokens));
+    add('fa-stopwatch', of('First token'), seconds(gen.firstTokenMs ?? stExtra.time_to_first_token));
+    add('fa-hourglass-end', gen.continued === true ? 'Continued part' : 'Whole reply', seconds(gen.totalMs ?? (Date.parse(st.gen_finished) - Date.parse(st.gen_started))));
+    const sent = gen.sent?.params && typeof gen.sent.params === 'object' ? gen.sent.params : {};
+    // a sent param's name is the connection editor's word for it; two have no field there
+    const names = { ...Object.fromEntries(PARAM_FIELDS.map(f => [f.key, f.label])), stop: 'Stop strings', json: 'JSON reply' };
+    // reasoning effort and temperature first, the rest as the connection editor orders them
+    add('fa-lightbulb', 'Reasoning effort', sent.reasoning?.effort);
+    for (const key of ['temperature', ...Object.keys(names).filter(k => k !== 'temperature')]) {
+        const v = sent[key];
+        add('fa-sliders', names[key], Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : null) : v);
+    }
+    return rows;
+}
+
 /** Reasoning is marginalia (a rule, dimmer text) through the reply's gate: a think block is just as untrusted. */
 function convReasoningHtml(msg, charName, regex = null) {
     const raw = msg.extra?.reasoning;
@@ -4035,9 +4626,11 @@ function convOverflowHtml(entry, { isLast, isUser }) {
     const btn = (action, icon, title, cls) => convActBtn(seq, action, icon, title, cls);
     return `
                 ${btn('copy', 'fa-copy', 'Copy source')}
+                ${convReplyDetails(entry.raw).length ? btn('details', 'fa-circle-info', 'Reply details') : ''}
                 ${btn('branch', 'fa-code-branch', 'Branch from here')}
                 ${!isUser && isLast ? btn('continue-here', 'fa-forward', 'Continue this reply') : ''}
                 ${btn('hide', 'fa-eye-slash', entry.raw.extra?.hidden ? 'Send to the model again' : 'Hide from the prompt')}
+                ${btn('select', 'fa-list-check', 'Select messages')}
                 ${extHasActions('message') ? extActionsFor('message', convActionContext({ seq, messageId: entry.id ?? null, message: entry.raw })).map(a => btn(`ext:${a.key}`, a.icon, CoreAPI.escapeHtml(a.label))).join('') : ''}
                 ${btn('delete', 'fa-trash', 'Delete message')}`;
 }
@@ -4514,6 +5107,7 @@ function convOptionGroups() {
                 { act: 'guided', icon: 'fa-wand-magic-sparkles', label: "Direct the Character's Next Reply" },
                 { act: 'impersonate', icon: 'fa-user-pen', label: 'Write My Next Message' },
                 { act: 'copy-last', icon: 'fa-copy', label: 'Copy Last Reply' },
+                { act: 'select', icon: 'fa-list-check', label: 'Select Messages' },
                 ...convDisplayToggles().filter(t => t.group === 'messages').map(t => ({
                     act: `display:${t.key}`, icon: t.icon, label: t.label, checked: t.on,
                 })),
@@ -4708,6 +5302,7 @@ function convRunOption(act) {
         case 'guided': return convGuided();
         case 'impersonate': return convImpersonate();
         case 'copy-last': return convCopyLastReply();
+        case 'select': return convSelectionBegin();
         default: return undefined;
     }
 }
@@ -4729,14 +5324,10 @@ async function convCopyLastReply() {
     else CoreAPI.showToast('Could not copy the reply', 'error');
 }
 
-// fetched, not linked: apiRequest carries the session and the server base, so it works detached and under auth
 async function convExportJsonl() {
     if (!_convChatId) return;
     try {
-        const resp = await CoreAPI.apiRequest(`/chats/${encodeURIComponent(_convChatId)}/export`, 'GET');
-        if (!resp.ok) throw new Error(`server returned ${resp.status}`);
-        const name = document.getElementById('chatConvSub')?.textContent || 'chat';
-        CoreAPI.downloadBlobAsFile(new Blob([await resp.text()], { type: 'application/jsonl' }), `${name}.jsonl`);
+        await downloadChatJsonl(_convChatId, document.getElementById('chatConvSub')?.textContent);
     } catch (e) {
         CoreAPI.showToast(`Could not export: ${e.message}`, 'error');
     }
@@ -4753,23 +5344,8 @@ async function convDeleteChat() {
 
 async function convRenameChat() {
     if (!_convChatId) return;
-    const subEl = document.getElementById('chatConvSub');
-    const current = subEl?.dataset.rawName ?? subEl?.textContent ?? '';
-    const name = await CoreAPI.showConfirm({
-        title: 'Rename chat',
-        confirmLabel: 'Rename',
-        input: { value: current, placeholder: 'Chat name' },
-    });
-    // a blank is refused here: the server maps it to no-rename while answering ok
-    if (typeof name !== 'string' || !name.trim() || name === current) return;
-    try {
-        await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(_convChatId)}`, 'PATCH', { name: name.trim() }));
-        const sub = document.getElementById('chatConvSub');
-        if (sub) { sub.textContent = name.trim(); sub.dataset.rawName = name.trim(); }
-        renameChatLocally(_convChatId, name.trim());
-    } catch (e) {
-        CoreAPI.showToast(`Could not rename: ${e.message}`, 'error');
-    }
+    const sub = document.getElementById('chatConvSub');
+    await renameChatVerb({ id: _convChatId, name: sub?.dataset.rawName ?? sub?.textContent ?? '' });
 }
 
 /**
@@ -5306,6 +5882,15 @@ function convOnStopKeyDown(e) {
     setTimeout(() => { if (!_convKeysHeard.has(e) && convInFront()) convStopReply(); }, 0);
 }
 
+// the chat window the reader last pressed in: a key the page scrolls with (Space, End) is that window's while it is open
+let _convPressedWindow = null;
+function convNotePress(e) {
+    _convPressedWindow = e.target?.closest?.('.cl-cwin') || null;
+}
+function convKeyInWindow(e) {
+    return !!e.target?.closest?.('.cl-cwin') || (!!_convPressedWindow?.isConnected && _convPressedWindow.classList.contains('is-open'));
+}
+
 // the commands' keys come from the keymap, which keeps a single key out of a field
 function convOnKeydown(e) {
     _convKeysHeard.add(e);
@@ -5318,6 +5903,14 @@ function convOnKeydown(e) {
     if (Keymap.is(e, 'conversation.stop') && (_convAbort || _convSendWait) && inFront()) { e.preventDefault(); convAbortGeneration(); return; }
     // the open gallery acts first on its own keys and the arrows; what it took stays its own
     if (e.defaultPrevented) return;
+    // the one key that answers while messages are picked: it ends the mode it starts; in a chat window it is the window's
+    if (Keymap.is(e, 'conversation.selectionMode') && !convKeyInWindow(e) && inFront()) {
+        e.preventDefault();
+        if (e.repeat) return;
+        return void (_convSelection ? convSelectionEnd() : convSelectionBegin());
+    }
+    // while messages are picked the chat's other keys rest: each acts on a row or on the message box the bar stands in for
+    if (_convSelection) return;
 
     const lastSeq = _convMessages[_convMessages.length - 1]?.seq;
     if (Keymap.is(e, 'conversation.focusInput') && inFront()) {
@@ -5326,7 +5919,7 @@ function convOnKeydown(e) {
         return;
     }
     // in a chat window the key is that window's own list's
-    if (Keymap.is(e, 'conversation.latest') && !e.target?.closest?.('.cl-cwin') && inFront()) {
+    if (Keymap.is(e, 'conversation.latest') && !convKeyInWindow(e) && inFront()) {
         e.preventDefault();
         convResetPin();
         return;
@@ -5469,6 +6062,7 @@ function initConversation() {
 
     document.addEventListener('keydown', convOnStopKeyDown, true);
     document.addEventListener('keydown', convOnKeydown);
+    document.addEventListener('pointerdown', convNotePress, true);
     input?.addEventListener('input', () => convFollowInput(input));
     // a backgrounded tab paints and ticks nothing; the partial and the stamps land in one pass when it returns
     document.addEventListener('visibilitychange', () => {
@@ -5515,6 +6109,8 @@ function initConversation() {
         visible: (el) => !el.classList.contains('hidden') && document.documentElement.classList.contains('cl-chat-open'),
     });
     window.registerOverlay?.({ id: 'chatConvOptionsMenu', tier: 7, close: convCloseOptionsFromStack, visible: (el) => !!el && document.documentElement.classList.contains('cl-chat-open') });
+    // an open edit box is a layer over the transcript; its tier lets a phone's back close every dialog opened over the chat first
+    window.registerOverlay?.({ id: 'chatConvMessages', tier: 10, close: convCancelEdit, visible: (el) => document.documentElement.classList.contains('cl-chat-open') && !!el.querySelector('.chat-conv-edit') });
 }
 
 // ========================================
@@ -5916,6 +6512,7 @@ export default {
     // Modal chats tab
     fetchCharacterChats,
     createNewChat,
+    pickChatFiles,
     openConversationForCharacter,
     // a chat by its id, for anything that holds an id and no list row (extensions: ctx.chats.open)
     openChatById,
@@ -5924,6 +6521,7 @@ export default {
     initChatsView,
     loadAllChats,
     renderChats,
+    selectChats,
     resetViewDefaults,
 
     // Chat lore (chat-bound lorebook) - consumed by the Lorebook Manager too

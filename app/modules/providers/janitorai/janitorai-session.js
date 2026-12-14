@@ -2,6 +2,7 @@
 // JANITORAI_ANON_KEY is JanitorAI's public publishable key, safe to ship in client code.
 
 import CoreAPI from '../../core-api.js';
+import { siteFetch } from '../provider-utils.js';
 
 const JANITORAI_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1jbXp4dHpvbW1wbnhreW5kZGJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3MjgzNzA3NDAsImV4cCI6MjA0Mzk0Njc0MH0.UfRPni4ga9Lmin8j0JjV5ouuK9bXp8tsqPJ8pMTDDAI';
 const JANITORAI_AUTH_BASE = 'https://mcmzxtzommpnxkynddbo.supabase.co/auth/v1';
@@ -54,7 +55,7 @@ export async function janitoraiRefreshGrant(refreshToken) {
     if (!refreshToken) return { access_token: '', refresh_token: '', dead: true };
     let resp;
     try {
-        resp = await fetch(`${JANITORAI_TOKEN_URL}?grant_type=refresh_token`, {
+        resp = await siteFetch(`${JANITORAI_TOKEN_URL}?grant_type=refresh_token`, {
             method: 'POST', headers: janitoraiAuthHeaders(), body: JSON.stringify({ refresh_token: refreshToken }),
         });
     } catch (e) {
@@ -76,7 +77,7 @@ export async function janitoraiVerifyToken(accessToken) {
     if (!accessToken) return { valid: false };
     let resp;
     try {
-        resp = await fetch(`${JANITORAI_AUTH_BASE}/user`, {
+        resp = await siteFetch(`${JANITORAI_AUTH_BASE}/user`, {
             headers: { 'apikey': JANITORAI_ANON_KEY, 'Authorization': `Bearer ${accessToken}` },
         });
     } catch {

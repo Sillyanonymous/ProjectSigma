@@ -21,11 +21,45 @@ export function listOf(v) {
         : (Array.isArray(v) ? v : String(v).split(',')).map(s => String(s).trim()).filter(Boolean);
 }
 
+/** A body's id list as strings, each once, the empty dropped; not an array answers none. */
+export const cleanIds = ids => [...new Set((Array.isArray(ids) ? ids : []).map(v => String(v)).filter(Boolean))];
+
 /** An integer: undefined when absent, NaN when not a number (the caller answers 400 by name). */
 export function intOf(v) {
     if (v === undefined) return undefined;
     const n = Number(v);
     return Number.isFinite(n) ? Math.trunc(n) : NaN;
+}
+
+// the lists whose query a body may carry, by their POST doors: each only reads
+export const QUERY_DOORS = ['/characters/query', '/chats/query', '/media-jobs/query'];
+
+const isScalar = (v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+// a key an address carries n times: an empty value for none, the value for one, a list for more
+const asRepeated = (values) => (values.length === 0 ? '' : values.length === 1 ? String(values[0]) : values.map(String));
+// rules as the address spells them (their JSON text, once or repeated), told from rules sent as JSON
+const isRulesText = (v) => Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string');
+// rules sent as JSON, back to their text; a number past a double's range stays the word its text would be read as
+const rulesText = (rules) => JSON.stringify(rules, (key, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v));
+
+/**
+ * A list query sent as a JSON body, in the exact shape an address gives the readers. Anything it cannot carry is a 400.
+ * @param {*} body the parsed request body; rules may be sent as JSON
+ * @returns {Object<string, string|string[]>}
+ */
+export function bodyQuery(body) {
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'the body must be a JSON object holding the list\'s parameters');
+    // no prototype, as a parsed address has none: a parameter named like an Object member is only itself
+    const query = Object.create(null);
+    for (const [key, value] of Object.entries(body)) {
+        if (isScalar(value)) query[key] = String(value);
+        else if (key === 'rules' ? isRulesText(value) : (Array.isArray(value) && value.every(isScalar))) query[key] = asRepeated(value);
+        else if (key === 'rules' && typeof value === 'object') {
+            // nesting too deep to write back out is no set of rules
+            try { query[key] = rulesText(value); } catch { throw httpError(400, 'rules must be URL-encoded JSON'); }
+        } else throw httpError(400, `${key} must be a string, a number, a boolean or a list of them`);
+    }
+    return query;
 }
 
 // a list that grows with the library answers a page; a whole-set reader walks nextCursor

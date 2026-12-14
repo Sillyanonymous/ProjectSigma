@@ -56,10 +56,21 @@ export function openReply(db, res, store) {
     // what stops the clean path and a late close from both writing the same turn
     let settled = false;
     const open = () => { if (!opened) { sseOpen(res); opened = true; } };
+    // when this round's model was asked, when its first chunk came, and what its done said
+    let askedAt = 0;
+    let firstAt = 0;
+    let said = null;
+    // the round as it went: who answered, what was sent, the wait for the first chunk and the whole of it
+    const details = () => (askedAt ? {
+        ...(said?.model ? { model: said.model } : {}),
+        ...(said?.sent ? { sent: said.sent } : {}),
+        ...(firstAt ? { firstTokenMs: firstAt - askedAt } : {}),
+        totalMs: Date.now() - askedAt,
+    } : null);
     const commit = (interrupted = null, usage = null) => {
         if (settled || !content) return null;
         settled = true;
-        return store(content, interrupted, { reasoning, usage });
+        return store(content, interrupted, { reasoning, usage, details: details() });
     };
     // a hang-up lands here, never in the catch. it discards the fragment unless chatKeepInterrupted
     // (a stop and a dropped socket look the same)
@@ -72,9 +83,13 @@ export function openReply(db, res, store) {
         get content() { return content; },
         async pipe(events) {
             let finish = null;
+            askedAt = Date.now();
+            firstAt = 0;
+            said = null;
             for await (const event of events) {
                 open();
-                if (event.done) { finish = event.done; continue; } // done is sent after the row lands
+                if (event.done) { finish = said = event.done; continue; } // done is sent after the row lands
+                if (!firstAt && (typeof event.text === 'string' || typeof event.reasoning === 'string')) firstAt = Date.now();
                 if (typeof event.text === 'string') content += event.text;
                 if (typeof event.reasoning === 'string') reasoning += event.reasoning;
                 sseWrite(res, 'chunk', event);

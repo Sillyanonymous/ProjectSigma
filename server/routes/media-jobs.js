@@ -3,23 +3,27 @@ import { listMediaJobsPage, enqueueMediaJob, enqueueMediaJobsSteps, updateMediaJ
 import { characterSetFrom } from '../lib/character-query.js';
 import { characterSetQuery } from '../db/characters-store.js';
 import { runSteps } from '../lib/steps.js';
-import { boolOf, listOf, pageOf, PAGE_DEFAULT, PAGE_MAX } from '../lib/query-params.js';
+import { boolOf, listOf, pageOf, bodyQuery, PAGE_DEFAULT, PAGE_MAX } from '../lib/query-params.js';
 
 // The media download queue the client worker resumes from: one row per character, pending or active
 
 export const mediaJobsRouter = Router();
 
-// a page of the queue, or the jobs ids names at their own count
-mediaJobsRouter.get('/', (req, res) => {
+// a page of the queue, or the jobs ids names at their own count; one reading wherever the query rides
+const jobList = (queryOf) => (req, res) => {
+    const query = queryOf(req);
     let ids;
-    if (req.query.ids !== undefined) {
-        ids = listOf(req.query.ids).map(Number);
+    if (query.ids !== undefined) {
+        ids = listOf(query.ids).map(Number);
         if (!ids.length || !ids.every(Number.isInteger)) return res.status(400).json({ error: 'ids is a comma list of job ids' });
         if (ids.length > PAGE_MAX) return res.status(400).json({ error: `ids names at most ${PAGE_MAX} jobs a request` });
     }
-    const page = pageOf(req.query, { def: ids?.length || PAGE_DEFAULT });
-    res.json(listMediaJobsPage(req.db, { ...page, ids, count: boolOf(req.query.count, 'count') }));
-});
+    const page = pageOf(query, { def: ids?.length || PAGE_DEFAULT });
+    res.json(listMediaJobsPage(req.db, { ...page, ids, count: boolOf(query.count, 'count') }));
+};
+mediaJobsRouter.get('/', jobList(req => req.query));
+// the same page for a query an address has no room for (a list of job ids): a read, whatever its method
+mediaJobsRouter.post('/query', jobList(req => bodyQuery(req.body)));
 
 mediaJobsRouter.post('/', (req, res) => {
     res.json(enqueueMediaJob(req.db, req.body || {}));

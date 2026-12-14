@@ -89,6 +89,9 @@ function collectDraft(root, stored, keyMode) {
     }
     const effort = q('p:reasoning')?.value;
     if (effort) params.reasoning = { effort }; else delete params.reasoning;
+    // off takes a stored yes away and writes no false; a stored false, or a form with no such switch, is left as it is
+    const usage = q('p:streamUsage');
+    if (usage?.checked) params.streamUsage = true; else if (usage && params.streamUsage === true) delete params.streamUsage;
     const patch = {
         name: q('name')?.value?.trim() || 'Untitled',
         kind: q('kind')?.value,
@@ -313,6 +316,14 @@ function editorHtml(state, kinds, uid, { back }) {
                     hint: 'For a host that takes only so many pictures at once: past it, a chat sends its oldest pictures as text. Blank is no limit.',
                     attrs: ' min="1" step="1"',
                 })}
+                <div class="cl-cwin-block">
+                    <label class="cl-cwin-field cl-cwin-toggle">
+                        <span class="cl-cwin-field-label">Ask for token usage</span>
+                        <input type="checkbox" class="cl-switch-input" id="${uid}-streamUsage" data-ce="p:streamUsage"${params.streamUsage === true ? ' checked' : ''}>
+                        <span class="cl-switch" aria-hidden="true"></span>
+                    </label>
+                    <p class="cl-cwin-hint">Some providers report a streamed reply's token counts only when asked, and a reply's details then show them. Leave it off for a provider that refuses a request field it does not know.</p>
+                </div>
             </div>
         </section>
 

@@ -1,8 +1,8 @@
 // Hidden-definition recovery: the site's own model copies a locked definition out, one field per turn, reassembled into a card
 import { CDP_NAV_TIMEOUT } from '../lib/cdp.js';
 import {
-    janitoraiCall, isAlphaDoneFrame, parseGenerateAlpha, JANITORAI_ORIGIN, randomHex, restoreJanitoraiMacros, resolveSettingsSource, unusableSourceReason,
-    sendChatMessage, undoProfileSeed, removeRunLeftovers, carryRestoreWarnings,
+    isAlphaDoneFrame, parseGenerateAlpha, JANITORAI_ASKS_FEWER, JANITORAI_ORIGIN, randomHex, restoreJanitoraiMacros, resolveSettingsSource, unusableSourceReason,
+    sendChatMessage, undoProfileSeed, removeRunLeftovers, carryRestoreWarnings, janitoraiSaid,
 } from './janitorai-page.js';
 
 
@@ -276,14 +276,15 @@ async function askOnce(page, prompt, step, { onChars = null, timeout = RECOVERY_
 /**
  * Recover a locked no-proxy definition from the site's own model. The result is MODEL OUTPUT; callers must label it.
  */
-export async function recoverLockedDefinition(page, token, detail, report = () => {}, cancelled = null) {
+export async function recoverLockedDefinition(page, ask, token, detail, report = () => {}, cancelled = null) {
     // narrates itself like the extraction: shapes only, never the token; a failed parse logs the reply's tail, its one diagnostic
     const started = Date.now();
     const step = (msg) => console.log(`[provider-services] recover +${((Date.now() - started) / 1000).toFixed(1)}s ${msg}`);
     step(`begin character=${detail?.id || 'unknown'}`);
 
     // before anything is created: janitorai disables the composer when the source cant generate, so refuse up front
-    const settings = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token));
+    const settings = await ask('GET', '/hampter/api-settings', null, token);
+    if (settings.status === 429) throw new Error(JANITORAI_ASKS_FEWER);
     const unusable = settings.status < 400 ? unusableSourceReason(settings.data) : '';
     step(`settings HTTP ${settings.status} source=${resolveSettingsSource(settings.data) || 'none'} sendable=${unusable ? 'no' : 'yes'}`);
     if (unusable) throw new Error(unusable);
@@ -296,31 +297,31 @@ export async function recoverLockedDefinition(page, token, detail, report = () =
     let failure = null;
     try {
         // First-chat profile gate: a fresh account gets the profile modal instead of a reply.
-        const profile = await page.evaluate(janitoraiCall('GET', '/hampter/profiles/mine', null, token));
+        const profile = await ask('GET', '/hampter/profiles/mine', null, token);
         const priorName = typeof profile.data?.name === 'string' ? profile.data.name : '';
         const priorAppearance = typeof profile.data?.profile === 'string' ? profile.data.profile : '';
         if (profile.status < 400 && !priorName.trim()) {
-            const set = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', {
+            const set = await ask('PATCH', '/hampter/profiles/mine', {
                 name: userSentinel, profile: priorAppearance || '',
-            }, token));
+            }, token);
             if (set.status < 400) profileRestore = { name: priorName, profile: priorAppearance };
         }
 
-        const persona = await page.evaluate(janitoraiCall('POST', '/hampter/personas', {
+        const persona = await ask('POST', '/hampter/personas', {
             appearance: '', avatar: '', groupId: null, name: userSentinel, pronouns: null,
-        }, token));
+        }, token);
         personaId = persona.data?.id || null;
         step(`persona HTTP ${persona.status} id=${personaId || 'none'}`);
 
-        const chat = await page.evaluate(janitoraiCall('POST', '/hampter/chats',
-            personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token));
+        const chat = await ask('POST', '/hampter/chats',
+            personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token);
         chatId = chat.data?.id;
         step(`chat HTTP ${chat.status} id=${chatId || 'none'}`);
-        if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})`);
+        if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})${janitoraiSaid(chat)}`);
 
         // The chats embedded character carries greetings verbatim even when the card endpoint hides
         // them, so read them here instead of asking the model.
-        const chatDetail = await page.evaluate(janitoraiCall('GET', `/hampter/chats/${chatId}`, null, token)).catch(() => null);
+        const chatDetail = await ask('GET', `/hampter/chats/${chatId}`, null, token).catch(() => null);
         const chatChar = chatDetail?.data?.character || {};
         const firstMessages = (Array.isArray(chatChar.first_messages) ? chatChar.first_messages : [])
             .filter(g => typeof g === 'string' && /[\p{L}\p{N}]/u.test(g));
@@ -435,9 +436,9 @@ export async function recoverLockedDefinition(page, token, detail, report = () =
         if (chatId) made.push(['chat', `/hampter/chats/${chatId}`]);
         if (personaId) made.push([`persona named ${userSentinel}`, `/hampter/personas/${personaId}`]);
         const warnings = [];
-        const leftover = await removeRunLeftovers(page, made, token, step);
+        const leftover = await removeRunLeftovers(ask, made, token, step);
         if (profileRestore) {
-            const warning = await undoProfileSeed(page, profileRestore, token, userSentinel, step);
+            const warning = await undoProfileSeed(ask, profileRestore, token, userSentinel, step);
             if (warning) warnings.push(warning);
         }
         if (leftover) warnings.push(leftover);

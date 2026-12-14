@@ -1,6 +1,7 @@
 // datacat provider service, mounted by provider-services.js init() under /api/provider-services
 import { randomUUID } from 'node:crypto';
 import { sessionSlot, guardProxyTarget, debugLog, BROWSER_UA, fetchUpstream, relayUpstream, validAnswer, invalidAnswer, rejectedStatus } from './shared.js';
+import { askSite } from './site-gate.js';
 import { readJsonCapped, readTextCapped } from '../lib/net-guard.js';
 
 
@@ -23,10 +24,10 @@ function dcHeaders(token) {
     };
 }
 
-async function testDcToken(token) {
-    const response = await fetch(`${DATACAT_BASE}/api/characters/recent-public?limit=1&offset=0&summary=1&minTotalTokens=889`, {
+async function testDcToken(req, token) {
+    const response = await askSite(`${DATACAT_BASE}/api/characters/recent-public?limit=1&offset=0&summary=1&minTotalTokens=889`, {
         headers: dcHeaders(token),
-    });
+    }, { req });
     return response;
 }
 
@@ -43,11 +44,11 @@ const DC_ALLOWED_PATHS = [
 ];
 
 // Resolve a usable public session ID for the extraction endpoint.
-async function getPublicSessionId(token) {
+async function getPublicSessionId(req, token) {
     try {
-        const resp = await fetch(`${DATACAT_BASE}/api/users`, {
+        const resp = await askSite(`${DATACAT_BASE}/api/users`, {
             headers: dcHeaders(token),
-        });
+        }, { req });
         if (!resp.ok) return null;
         const data = await readJsonCapped(resp);
         const publicUser = (data.users || []).find(u => u.isPublic);
@@ -68,7 +69,7 @@ export function registerDataCatRoutes(router) {
         const cached = tokenOf.get(req);
         if (cached && !force) {
             try {
-                const check = await testDcToken(cached);
+                const check = await testDcToken(req, cached);
                 if (check.ok) {
                     return res.json({ ok: true, cached: true, token: cached });
                 }
@@ -79,7 +80,7 @@ export function registerDataCatRoutes(router) {
         // Create anonymous session via the Liberator identify endpoint
         const deviceToken = randomUUID();
         try {
-            const response = await fetch(`${DATACAT_BASE}/api/liberator/identify`, {
+            const response = await askSite(`${DATACAT_BASE}/api/liberator/identify`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -88,7 +89,7 @@ export function registerDataCatRoutes(router) {
                     'Referer': DATACAT_ORIGIN + '/',
                 },
                 body: JSON.stringify({ deviceToken }),
-            });
+            }, { req });
 
             if (!response.ok) {
                 const text = await readTextCapped(response);
@@ -145,7 +146,7 @@ export function registerDataCatRoutes(router) {
         }
 
         try {
-            const response = await testDcToken(dcSessionToken);
+            const response = await testDcToken(req, dcSessionToken);
 
             if (response.ok) {
                 const data = await readJsonCapped(response);
@@ -198,7 +199,7 @@ export function registerDataCatRoutes(router) {
 
         let sessionId = null;
         if (wantPublicFeed) {
-            sessionId = await getPublicSessionId(dcSessionToken);
+            sessionId = await getPublicSessionId(req, dcSessionToken);
         }
 
         try {
@@ -215,7 +216,7 @@ export function registerDataCatRoutes(router) {
                 alwaysReextract,
             };
 
-            const response = await fetch(endpoint, {
+            const response = await askSite(endpoint, {
                 method: 'POST',
                 headers: {
                     ...dcHeaders(dcSessionToken),
@@ -223,7 +224,7 @@ export function registerDataCatRoutes(router) {
                     'X-Request-Id': requestId,
                 },
                 body: JSON.stringify(body),
-            });
+            }, { req });
 
             const data = await readJsonCapped(response);
             res.status(response.status).json(data);
@@ -244,7 +245,7 @@ export function registerDataCatRoutes(router) {
 
         try {
             // the session token pins the host: undici strips Cookie and Authorization across an off-host redirect, never a custom header
-            const response = await fetchUpstream(targetUrl, { method: 'GET', headers: dcHeaders(dcSessionToken) });
+            const response = await fetchUpstream(req, targetUrl, { method: 'GET', headers: dcHeaders(dcSessionToken) });
             await relayUpstream(res, response);
         } catch (err) {
             console.error('[provider-services] DC proxy error:', err.message);

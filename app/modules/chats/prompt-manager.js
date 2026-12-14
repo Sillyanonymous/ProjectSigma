@@ -77,6 +77,7 @@ let _staleFromFeed = false;  // a write elsewhere the open panel has yet to read
 
 let _editingId = null;       // the block open in the drawer, or null
 let _draft = null;           // that block as the editor holds it between redraws, unsaved; null until a redraw needs one
+const _asking = new Set();   // what open delete dialogs ask about, { ids }: a save answering under one gives its rows the server's ids
 let _settingsOpen = false;   // the preset's settings hold the drawer
 let _refusedSettings = null; // { id, values }: a Save the server refused, shown again as typed until the settings close
 let _defaultSettings = {};   // every setting's default, as the server sends it (never mirrored here)
@@ -192,14 +193,18 @@ async function savePreset(parts = ['blocks']) {
             if (row) Object.assign(row, { name: saved.name, updatedAt: saved.updatedAt, blockCount: saved.blocks.length });
             // the reader may have switched presets meanwhile; repainting the panel as this one made screen and server disagree
             if (_preset?.id === id) {
-                // a client-minted block comes back under a fresh uuid, so the open drawer follows it by position
-                if (_editingId && !saved.blocks.some(b => b.id === _editingId)) {
-                    const at = (_preset.blocks || []).findIndex(b => b.id === _editingId);
-                    if (at !== -1 && saved.blocks[at]) {
-                        if (_draft?.id === _editingId) _draft.id = saved.blocks[at].id;
-                        _editingId = saved.blocks[at].id;
-                    }
+                // a client-minted block comes back under a fresh uuid, so what holds its id follows it by position
+                const follow = (was) => {
+                    const at = saved.blocks.some(b => b.id === was) ? -1 : (_preset.blocks || []).findIndex(b => b.id === was);
+                    return at !== -1 && saved.blocks[at] ? saved.blocks[at].id : was;
+                };
+                if (_editingId) {
+                    const now = follow(_editingId);
+                    if (_draft?.id === _editingId) _draft.id = now;
+                    _editingId = now;
                 }
+                // and so do the rows an open delete dialog is asking about
+                for (const asked of _asking) asked.ids = new Set([...asked.ids].map(follow));
                 _preset = saved;
                 renderAll();
             }
@@ -612,6 +617,15 @@ function buildModel(blocks) {
     return items;
 }
 
+// the blocks a heading's badge counts: its own and its sub-groups'
+const sectionBlocks = (head) => head.members.concat(...(head.subs || []).map(s => s.members));
+
+/** The blocks a heading counts, by its id; none for a row that is no heading. */
+function sectionBlocksOf(id) {
+    const head = buildModel(_preset?.blocks || []).find(it => it.type === 'head' && it.id === id);
+    return head ? sectionBlocks(head) : [];
+}
+
 // A dragged heading carries its whole section; leaving the members behind would
 // silently re-parent them into the section above.
 function runFor(blocks, id) {
@@ -666,6 +680,9 @@ function displayName(b) {
     if (typeof b.key === 'string' && b.key.trim()) return b.key.trim();
     return b.marker || 'Untitled block';
 }
+
+// a count with its word: 1 block, 3 blocks
+const howMany = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function blockText(b) {
     return `${b.name || ''} ${b.marker || ''} ${b.key || ''} ${b.content || ''}`.toLowerCase();
@@ -758,7 +775,7 @@ function headHTML(it, filtering, blockCount) {
     const collapsed = !filtering && isCollapsed(it.id, blockCount);
     // A group reports its own rows PLUS everything in its sub-sections, so the badge
     // answers "how much of this section is on" without expanding anything.
-    const all = it.members.concat(...(it.subs || []).map(x => x.members));
+    const all = sectionBlocks(it);
     const total = all.length;
     const on = all.filter(b => b.enabled).length;
     return `<div class="cpm-head cpm-l${it.level}${collapsed ? ' cpm-collapsed' : ''}" data-id="${esc(it.id)}" draggable="${_dragEnabled}">
@@ -1354,13 +1371,15 @@ function closeFromHeader() {
 // BLOCK ACTIONS
 // ========================================
 
-function addBlock(block) {
+/** A block put into the open preset, last or at a place; its editor opens unless the caller passes edit false. */
+function addPresetBlock(block, at = null, edit = true) {
     if (!_preset) {
         CoreAPI.showToast('Pick a preset first: the built-in defaults are not editable', 'info');
         return;
     }
-    _preset.blocks = [...(_preset.blocks || []), block];
-    _editingId = block.id;
+    const blocks = _preset.blocks || [];
+    _preset.blocks = at === null ? [...blocks, block] : [...blocks.slice(0, at), block, ...blocks.slice(at)];
+    if (edit) _editingId = block.id;
     renderAll();
     renderDrawer();
     savePreset();
@@ -1369,7 +1388,7 @@ function addBlock(block) {
 function addGroup() {
     // Disabled with empty content, so the divider itself never reaches assembly; only
     // its NAME means anything, and only to this panel.
-    addBlock(newTextBlock(dividerName(0)));
+    addPresetBlock(newTextBlock(dividerName(0)));
 }
 
 function addSubgroup() {
@@ -1379,8 +1398,25 @@ function addSubgroup() {
         return;
     }
     // Appended at the end, which by construction nests under the last group. The
-    // no-preset case falls through to addBlock's own guard toast.
-    addBlock(newTextBlock(dividerName(1)));
+    // no-preset case falls through to addPresetBlock's own guard toast.
+    addPresetBlock(newTextBlock(dividerName(1)));
+}
+
+/** Where a heading's section takes a new row: after its own rows, so ahead of a group's first sub-group, or after its whole run. */
+function sectionEnd(id, own) {
+    const blocks = _preset?.blocks || [];
+    const run = runFor(blocks, id);
+    if (!run) return null;
+    if (own) for (let j = run[0] + 1; j < run[1]; j++) if (parseDivider(blocks[j].name)) return j;
+    return run[1];
+}
+
+// a new row inside a heading's section: a shut section opens, or the row would land out of sight
+function addInSection(id, block, own) {
+    const at = sectionEnd(id, own);
+    if (at === null) return;
+    if (isCollapsed(id, (_preset.blocks || []).length)) toggleCollapse(id);
+    addPresetBlock(block, at);
 }
 
 function addMarkerBlock() {
@@ -1392,7 +1428,7 @@ function addMarkerBlock() {
         CoreAPI.showToast('Every marker is already in this preset', 'info');
         return;
     }
-    addBlock(newMarkerBlock(free[0]));
+    addPresetBlock(newMarkerBlock(free[0]));
 }
 
 function duplicateBlock(id) {
@@ -1406,25 +1442,64 @@ function duplicateBlock(id) {
     savePreset();
 }
 
+/** A delete asked of the reader: confirmed, the rows go from the preset as it stands then, read again or swapped. */
+async function confirmDrop(ids, dialog) {
+    const asked = { ids };
+    _asking.add(asked);
+    const ok = await CoreAPI.showConfirm({ ...dialog, danger: true }).finally(() => _asking.delete(asked));
+    const blocks = _preset?.blocks || [];
+    if (!ok || !blocks.some(b => asked.ids.has(b.id))) return;
+    _preset.blocks = blocks.filter(b => !asked.ids.has(b.id));
+    if (asked.ids.has(_editingId)) _editingId = null;
+    renderAll();
+    renderDrawer();
+    savePreset();
+}
+
 async function deleteBlock(id) {
-    if (!_preset) return;
-    const blocks = _preset.blocks || [];
-    const b = blocks.find(x => x.id === id);
+    const b = (_preset?.blocks || []).find(x => x.id === id);
     if (!b) return;
     const div = parseDivider(b.name);
-    const ok = await CoreAPI.showConfirm({
+    await confirmDrop(new Set([id]), {
         title: div ? 'Delete this heading?' : 'Delete this block?',
         message: div
             ? `"${div.label}" is removed. The blocks under it stay and join the section above.`
             : `"${displayName(b)}" is removed from this preset. Other presets are untouched.`,
-        confirmLabel: 'Delete', danger: true,
+        confirmLabel: 'Delete',
     });
-    if (!ok) return;
-    _preset.blocks = blocks.filter(x => x.id !== id);
-    if (_editingId === id) _editingId = null;
-    renderAll();
-    renderDrawer();
-    savePreset();
+}
+
+/** A heading deleted with everything under it, once the reader has read what goes: one write. */
+async function deleteSection(id) {
+    const blocks = _preset?.blocks || [];
+    const run = runFor(blocks, id);
+    const head = run && parseDivider(blocks[run[0]].name);
+    const rows = head ? blocks.slice(run[0] + 1, run[1]) : [];
+    // an empty section has only its heading to delete, which is the heading's own verb
+    if (!rows.length) return;
+    const markers = rows.filter(b => b.kind === 'marker');
+    const subs = rows.filter(b => parseDivider(b.name)).length;
+    const texts = rows.length - markers.length - subs;
+    const holds = [texts ? howMany(texts, 'block') : '', markers.length ? howMany(markers.length, 'marker') : '', subs ? howMany(subs, 'sub-group') : ''].filter(Boolean).join(', ');
+    // the list reads as the preset does: the heading over its own rows, then each sub-group over its rows
+    const sections = [{ label: head.label, names: [] }];
+    for (const b of rows) {
+        const div = parseDivider(b.name);
+        if (div) sections.push({ label: div.label, names: [] });
+        else sections.at(-1).names.push(b.kind === 'marker' ? `${displayName(b)}, a marker` : displayName(b));
+    }
+    const items = sections.flatMap(s => [{ kind: 'heading', text: s.label }, s.names.length ? { kind: 'list', items: s.names } : { kind: 'text', text: 'No blocks of its own' }]);
+    await confirmDrop(new Set(blocks.slice(run[0], run[1]).map(b => b.id)), {
+        title: `Delete this ${head.level ? 'sub-group' : 'group'} and its blocks?`,
+        message: `"${head.label}" is removed from this preset with everything under it: ${holds}. Other presets are untouched.`,
+        content: [
+            { type: 'notes', title: 'What is deleted', items },
+            // a marker gone changes what the prompt holds, so each is named apart
+            ...(markers.length ? [{ type: 'note', tone: 'warning', text: `${markers.length === 1 ? 'A marker goes' : 'Markers go'} with it: ${markers.map(displayName).join(', ')}. Without a marker, the part it stood for is not sent to the model.` }] : []),
+            { type: 'note', tone: 'danger', text: 'This cannot be undone.' },
+        ],
+        confirmLabel: 'Delete All',
+    });
 }
 
 // ========================================
@@ -1624,24 +1699,132 @@ function toggleBlockEnabled(id, enabled) {
     savePreset();
 }
 
-/** Mobile only: the row's actions behind one kebab on the shared menu, rows DERIVED from the hidden buttons; Move up/down since touch has no drag. */
-function openRowActsSheet(kebab, e) {
+/** Every block a heading counts switched on, or off, at once: one write, and none when nothing changes. */
+function setSectionEnabled(id, enabled) {
+    const changed = sectionBlocksOf(id).filter(b => !!b.enabled !== enabled);
+    if (!changed.length) return;
+    for (const b of changed) b.enabled = enabled;
+    renderAll();
+    savePreset();
+}
+
+/** A row's menu, for a right-click and the phone's kebab; a row with no control of its own (shown, not edited) has none. */
+function openRowMenu(row, e) {
     const menu = CoreAPI.getModule('context-menu');
-    const row = kebab.closest('.cpm-row, .cpm-head');
-    const acts = [...(row?.querySelectorAll('.cpm-acts .cpm-act') || [])];
-    if (!menu?.showItems || !row || !acts.length) return;
-    menu.showItems(e, [
+    if (!menu?.showItems || !row?.querySelector('.cpm-acts .cpm-act')) return;
+    menu.showItems(e, rowMenuItems(row));
+}
+
+/** A row's verbs as the shared menu's rows: its own controls, pressed, beside the verbs no control holds (its moves, a heading's section verbs). */
+function rowMenuItems(row) {
+    const acts = [...row.querySelectorAll('.cpm-acts .cpm-act')];
+    const danger = (el) => el.classList.contains('cpm-act-danger');
+    const press = (el, label, icon) => ({
+        icon: icon || el.querySelector('i')?.className || '',
+        label: label || el.getAttribute('aria-label') || el.title || 'Action',
+        className: danger(el) ? 'danger' : '',
+        action: () => el.click(),
+    });
+    const toggle = row.querySelector('.cpm-toggle-input');
+    // a filter draws every section open, so a caret pressed then changes nothing on screen
+    const caret = _filterTerms.length ? null : row.querySelector('.cpm-caret');
+    const blocks = _preset?.blocks || [];
+    const run = runFor(blocks, row.dataset.id);
+    const head = row.classList.contains('cpm-head') ? parseDivider(blocks.find(b => b.id === row.dataset.id)?.name) : null;
+    // a heading's switch is its section's: each way is offered while a block it counts stands the other way
+    const inside = head ? sectionBlocksOf(row.dataset.id) : [];
+    const switches = [
+        ...(inside.some(b => !b.enabled) ? [{ icon: 'fa-solid fa-toggle-on', label: 'Enable All', action: () => setSectionEnabled(row.dataset.id, true) }] : []),
+        ...(inside.some(b => b.enabled) ? [{ icon: 'fa-solid fa-toggle-off', label: 'Disable All', action: () => setSectionEnabled(row.dataset.id, false) }] : []),
+    ];
+    // a step past a neighbour the filter hides would show nothing, so under a filter there is none, as there is no drag
+    const step = !_filterTerms.length && run;
+    const moves = [
+        ...(step && run[0] > 0 ? [{ icon: 'fa-solid fa-arrow-up', label: 'Move Up', action: () => nudgeRun(row.dataset.id, -1) }] : []),
+        ...(step && run[1] < blocks.length ? [{ icon: 'fa-solid fa-arrow-down', label: 'Move Down', action: () => nudgeRun(row.dataset.id, 1) }] : []),
+        // a group is sent nowhere: it is where the others are sent
+        ...(!head || head.level === 1 ? [{ icon: 'fa-solid fa-folder-plus', label: 'Move to Group', action: () => void pickMoveTarget(row.dataset.id) }] : []),
+    ];
+    return [
         { type: 'header', label: row.querySelector('.cpm-name, .cpm-head-name')?.textContent || 'Block' },
-        ...acts.map(a => ({
-            icon: a.querySelector('i')?.className || '',
-            label: a.getAttribute('aria-label') || a.title || 'Action',
-            className: a.classList.contains('cpm-act-danger') ? 'danger' : '',
-            action: () => a.click(),
-        })),
+        ...(head ? [
+            { icon: 'fa-solid fa-plus', label: 'New Text Block Here', action: () => addInSection(row.dataset.id, newTextBlock(), true) },
+            ...(head.level === 0 ? [{ icon: 'fa-solid fa-diagram-successor', label: 'New Sub-group Here', action: () => addInSection(row.dataset.id, newTextBlock(dividerName(1)), false) }] : []),
+            { type: 'separator' },
+        ] : []),
+        ...acts.filter(a => !danger(a)).map(a => press(a)),
+        ...(toggle ? [press(toggle, toggle.closest('.cpm-toggle')?.title, `fa-solid ${toggle.checked ? 'fa-toggle-off' : 'fa-toggle-on'}`)] : []),
+        ...switches,
+        ...(caret ? [press(caret, caret.title, `fa-solid ${caret.getAttribute('aria-expanded') === 'true' ? 'fa-chevron-up' : 'fa-chevron-down'}`)] : []),
+        ...(moves.length ? [{ type: 'separator' }, ...moves] : []),
         { type: 'separator' },
-        { icon: 'fa-solid fa-arrow-up', label: 'Move Up', action: () => nudgeRun(row.dataset.id, -1) },
-        { icon: 'fa-solid fa-arrow-down', label: 'Move Down', action: () => nudgeRun(row.dataset.id, 1) },
-    ]);
+        ...acts.filter(danger).map(a => press(a)),
+        // a section that holds rows can go whole; an empty one has only its heading to delete
+        ...(head && run[1] - run[0] > 1 ? [{ icon: 'fa-solid fa-folder-minus', label: head.level ? 'Delete Sub-group and Its Blocks' : 'Delete Group and Its Blocks', className: 'danger', action: () => void deleteSection(row.dataset.id) }] : []),
+    ];
+}
+
+/** Send a row, a heading with its run, to the end of a heading's section, or out of every group with none named; one write. */
+function moveToSection(id, headId) {
+    const blocks = _preset?.blocks || [];
+    const isSub = parseDivider(blocks.find(b => b.id === id)?.name)?.level === 1;
+    // out of every group is the place ahead of the first group's heading
+    const at = headId ? sectionEnd(headId, !isSub) : blocks.findIndex(b => parseDivider(b.name)?.level === 0);
+    if (at === null || at < 0 || !moveBlock(id, blocks[at]?.id)) return;
+    renderAll();
+    savePreset();
+}
+
+// a new group made last with the row and its run under it; unnamed, its name is asked for as a new group's is
+function moveToNewGroup(id, name = '') {
+    if (!_preset || !runFor(_preset.blocks || [], id)) return;
+    moveBlock(id, undefined);
+    addPresetBlock(newTextBlock(dividerName(0, name)), runFor(_preset.blocks, id)[0], !name.trim());
+}
+
+/** Where a row can be sent, as the picker's rows: each heading nested as drawn, its own place marked, the way out, a new group. */
+function moveChoices(id) {
+    const items = buildModel(_preset?.blocks || []);
+    const mine = items.find(it => it.id === id);
+    const level = mine ? parseDivider(mine.block.name)?.level : 0;
+    // a group is sent nowhere, and a row that is gone has nowhere to go
+    if (!mine || level === 0) return [];
+    // a sub-group lives under a group: it is shown the groups alone, and has no way out of them
+    const isSub = level === 1;
+    const here = mine.parents.at(-1) ?? null;
+    const rows = items.filter(it => it.type === 'head' && it.id !== id && (!isSub || it.level === 0)).map(h => {
+        const inside = sectionBlocks(h);
+        return {
+            id: h.id, headId: h.id, title: h.label, depth: h.level, tone: h.level ? 'b' : 'a',
+            icon: h.level ? 'fa-solid fa-diagram-successor' : 'fa-solid fa-layer-group',
+            note: [inside.length ? howMany(inside.length, 'block') : 'Empty', h.subs.length ? howMany(h.subs.length, 'sub-group') : ''].filter(Boolean).join(', '),
+            // the place the row is in already: shown so the list reads whole, marked, and a pick of it moves nothing
+            status: h.id === here ? 'Here' : '', here: h.id === here,
+            lines: h.members.map(displayName),
+        };
+    });
+    // the headings first, so the row Enter starts on is a place and never the way out
+    return [
+        ...rows,
+        ...(!isSub && here ? [{ id: 'none', headId: null, title: 'No Group', note: 'Out of every group', icon: 'fa-solid fa-arrow-up-from-bracket' }] : []),
+        { id: 'new', make: true, title: 'New Group', note: 'Or type a name for it above', icon: 'fa-solid fa-folder-plus' },
+    ];
+}
+
+// Move to Group asks where in the app's own picker: a text finds a heading, or names a new group
+async function pickMoveTarget(id) {
+    const items = moveChoices(id);
+    if (!items.length) return;
+    const panel = document.getElementById('chatPromptPanel');
+    const tone = (name) => { const v = panel ? getComputedStyle(panel).getPropertyValue(name).trim() : ''; return v ? `rgb(${v})` : ''; };
+    const picked = await CoreAPI.pickFromPalette({
+        kind: 'choice', title: 'Move to', placeholder: 'Find or name a group', items,
+        free: true, freeTitle: (text) => `New group "${text}"`, freeIcon: 'fa-solid fa-folder-plus', tones: [tone('--cpm-group-rgb'), tone('--cpm-sub-rgb')],
+    });
+    if (picked === null || picked?.here) return;
+    if (typeof picked === 'string') return moveToNewGroup(id, picked);
+    if (picked.make) return moveToNewGroup(id);
+    moveToSection(id, picked.headId);
 }
 
 /** Move a row's whole run one slot among its neighbours; the sheet's touch reorder. */
@@ -1733,14 +1916,14 @@ function injectPanel() {
         const bbtn = e.target.closest('[data-block-act]');
         if (!bbtn) return;
         switch (bbtn.dataset.blockAct) {
-            case 'add-text': return addBlock(newTextBlock());
+            case 'add-text': return addPresetBlock(newTextBlock());
             case 'add-marker': return addMarkerBlock();
             case 'add-group': return addGroup();
             case 'add-subgroup': return addSubgroup();
             case 'edit': return openDrawer(bbtn.dataset.id);
             case 'duplicate': return duplicateBlock(bbtn.dataset.id);
             case 'delete': return deleteBlock(bbtn.dataset.id);
-            case 'acts': return openRowActsSheet(bbtn, e);
+            case 'acts': return openRowMenu(bbtn.closest('.cpm-row, .cpm-head'), e);
             case 'save-edit': return saveDrawer();
             case 'cancel-edit': return closeDrawer();
             case 'save-settings': return saveSettings();
@@ -1776,6 +1959,8 @@ function injectPanel() {
         if (!input) return;
         toggleBlockEnabled(input.dataset.id, input.checked);
     });
+    // a right-click on a row or a heading asks for its verbs; a row held on a phone sends the same event
+    list?.addEventListener('contextmenu', (e) => openRowMenu(e.target.closest('.cpm-row, .cpm-head'), e));
 
     attachDragReorder(list);
 

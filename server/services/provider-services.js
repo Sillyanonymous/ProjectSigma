@@ -1,6 +1,7 @@
 // Provider services, mounted at /api/provider-services: the proxies and sessions browsers cant do, and the hosted browser
 
 import { registerBrowserRoutes } from './browser-service.js';
+import { registerSiteGateRoutes } from './site-gate.js';
 import { registerPygmalionRoutes } from './pygmalion-service.js';
 import { registerBotbooruRoutes } from './botbooru-service.js';
 import { registerCharacterTavernRoutes } from './charactertavern-service.js';
@@ -21,6 +22,7 @@ export function init(router) {
         });
     });
 
+    registerSiteGateRoutes(router);
     // the browser first: a consumer registers itself when its own routes mount
     registerBrowserRoutes(router);
     registerPygmalionRoutes(router);

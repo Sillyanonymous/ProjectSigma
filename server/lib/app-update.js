@@ -7,6 +7,7 @@ import { writeFileAtomic } from './atomic-write.js';
 import { readJsonFile } from './json-file.js';
 import { readJsonCapped } from './net-guard.js';
 import { httpError } from './http-error.js';
+import { QUERY_DOORS } from './query-params.js';
 import { emitChange } from '../db/changes.js';
 import { forEachOpenLibrary, openDb } from '../db/database.js';
 import { openServerDb, accountHandles, forEachAccountLibrary } from '../db/server-store.js';
@@ -244,6 +245,8 @@ let _inFlight = 0;
 /** Counts the writes in flight (a reply being written, an import, an upload), the update's own aside; mounted on /api. */
 export function trackWork(req, res, next) {
     if (SAFE_METHODS.has(req.method) || req.path.startsWith('/app/update')) return next();
+    // a list asked by body reads as its GET does: nothing a restart would cut short
+    if (req.method === 'POST' && QUERY_DOORS.includes(req.path)) return next();
     // from the merge to the restart a write would be cut by the exit, so it waits for the reload instead
     if (_updating && _updating.phase !== 'backup') return res.status(503).json({ error: 'Project Σ is updating and reloads in a moment; try again after it' });
     _inFlight++;
@@ -259,7 +262,7 @@ export function busyWork() {
     const out = [];
     if (backupsBusy()) out.push('a backup is running');
     const handles = accountHandles(config.multiUser ? openServerDb() : null);
-    if (handles.some(h => setJobsBusy(h))) out.push('a job over many characters is running (tags, favourites or a delete)');
+    if (handles.some(h => setJobsBusy(h))) out.push('a job over many characters or chats is running (tags, favourites or a delete)');
     if (handles.some(h => listJobs(h).some(j => j.status === 'running' || j.status === 'queued'))) out.push('an extension job is running');
     if (_inFlight > 0) out.push(`${_inFlight === 1 ? 'a request is' : `${_inFlight} requests are`} still running (a reply being written, an import or an upload)`);
     return out;

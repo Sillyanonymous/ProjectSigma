@@ -73,7 +73,7 @@ export function registerCivitaiRoutes(router) {
 
         try {
             // a key on the request pins the host: an off-host redirect must never see it
-            const response = await fetchUpstream(targetUrl, { method: 'GET', headers }, { pinHost: !!civitaiApiKey });
+            const response = await fetchUpstream(req, targetUrl, { method: 'GET', headers }, { pinHost: !!civitaiApiKey });
             await relayUpstream(res, response);
         } catch (err) {
             console.error('[provider-services] Civitai proxy error:', err.message);

@@ -5,6 +5,7 @@
 
 import CoreAPI from '../core-api.js';
 import { registerExtractor } from './extractor-registry.js';
+import { siteFetch } from '../providers/provider-utils.js';
 
 const DROPBOX_PATTERNS = [
     /dropbox\.com\/scl\/(?:fo|fi)\/[A-Za-z0-9_-]+\//
@@ -90,7 +91,7 @@ async function fetchPage(url, signal) {
     if (!helperUrl) throw new Error('Invalid Dropbox URL');
     let response;
     try {
-        response = await fetch(helperUrl, { signal });
+        response = await siteFetch(helperUrl, { signal });
     } catch (err) {
         if (err.name === 'AbortError') throw err;
         throw new Error(`Dropbox service unreachable: ${err.message}`);

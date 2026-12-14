@@ -527,10 +527,10 @@ if (isCli) {
         db?.close();
     }
 } else {
-    // every write to a library is activity, the upkeep's own record and notices aside; a backup's notices move the queue too
+    // every write to a library is activity, the upkeep's own record and notices and a site's closing aside; a backup's notices move the queue too
     subscribeChanges((owner, records, db) => {
         if (owner === SERVER_SCOPE || !db?.open) return;
         if (records.some(r => r.entity === 'backup')) backupMoved(db);
-        if (records.some(r => r.entity !== 'maintenance' && !(r.entity === 'document' && r.ids?.includes(UPKEEP_KEY)))) noteFtsActivity(db);
+        if (records.some(r => r.entity !== 'maintenance' && r.entity !== 'site' && !(r.entity === 'document' && r.ids?.includes(UPKEEP_KEY)))) noteFtsActivity(db);
     });
 }

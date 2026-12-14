@@ -1,8 +1,10 @@
-// A write over a set of characters as chunked jobs, one lane per account; one big transaction would hold every account
+// A write over a set (characters, or chats) as chunked jobs, one lane per account; one big transaction would hold every account
 import { ownerOf, runWithRequest, SERVER_SCOPE } from '../db/changes.js';
 import { runWithReader } from './reader-context.js';
 import { materializeSet, dropSet, setChunk } from '../db/set-jobs-store.js';
 import { nextTurn } from './steps.js';
+import { httpError } from './http-error.js';
+import { cleanIds } from './query-params.js';
 
 const FINISHED_KEEP = 20;
 
@@ -52,6 +54,69 @@ export function startSetJob(db, { kind, label, origin = null, set = null, storag
     lane.queue.push(job);
     pump(user);
     return view(job);
+}
+
+// how many of these ids, from the first, one delete removes: all of them, or what take says, one at least
+const stepOf = (ids, take) => (take ? Math.max(1, Math.min(ids.length, take(ids) || 1)) : ids.length);
+
+/**
+ * A delete over a set as a job, a step of ids a turn; with expect, a size mismatch is a 409 before any delete.
+ * @param {object} spec { kind, label, set, expect?, chunk, take?: (ids) => number, remove: (ids) => {deleted: string[], missing: string[]} }
+ * @returns the job as the route answers it
+ */
+export function startDeleteSetJob(db, { kind, label, set, expect, chunk, take = null, remove }) {
+    const state = { deleted: 0, missing: 0 };
+    // read from the set and not removed yet: a step that takes fewer than were read leaves the rest for the next
+    let waiting = [];
+    return startSetJob(db, {
+        kind, label, origin: null, set,
+        admit(total) {
+            if (expect !== undefined && total !== expect) throw httpError(409, 'the set changed since it was counted', { total });
+        },
+        step(job, next) {
+            if (!waiting.length) waiting = next(chunk);
+            if (!waiting.length) return false;
+            const ids = waiting.splice(0, stepOf(waiting, take));
+            const out = remove(ids);
+            state.deleted += out.deleted.length;
+            state.missing += out.missing.length;
+            job.done += ids.length;
+            return true;
+        },
+        settle: () => ({ changed: state.deleted, missing: state.missing }),
+    });
+}
+
+/**
+ * A set delete as its route answers it: ids in steps (at most max), a filter's set as a job, a moved set its 409.
+ * @param {object} spec { ids, filter, expect, idsName, noun, max, take?: (ids) => number, remove: (ids) => {deleted, missing}, startJob: (filter, expect) => job }
+ * @returns {Promise<{ status: number, body: object }>}
+ */
+export async function deleteSetAnswer({ ids, filter, expect, idsName, noun, max, take = null, remove, startJob }) {
+    if (filter !== undefined) {
+        if (ids !== undefined) throw httpError(400, `${idsName} or filter, not both`);
+        if (expect !== undefined && (!Number.isInteger(expect) || expect < 0)) throw httpError(400, `expect must be the count of ${noun}s the reader confirmed`);
+        try {
+            return { status: 202, body: { ok: true, job: startJob(filter, expect) } };
+        } catch (err) {
+            if (err?.statusCode === 409) return { status: 409, body: { error: err.message, total: err.total } };
+            throw err;
+        }
+    }
+    const list = cleanIds(ids);
+    if (!list.length) throw httpError(400, `${idsName} array required`);
+    if (list.length > max) throw httpError(400, `a delete names at most ${max} ${noun}s a request; send the selection in chunks`);
+    const deleted = [], missing = [];
+    for (let rest = list; rest.length;) {
+        const step = rest.slice(0, stepOf(rest, take));
+        rest = rest.slice(step.length);
+        const out = remove(step);
+        deleted.push(...out.deleted);
+        missing.push(...out.missing);
+        // whatever waits (another request, a hang-up) runs between two steps
+        if (rest.length) await nextTurn();
+    }
+    return { status: 200, body: { ok: true, touched: deleted.length, deleted, missing } };
 }
 
 function pump(user) {

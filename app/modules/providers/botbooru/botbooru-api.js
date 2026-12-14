@@ -1,7 +1,7 @@
 // Shared Botbooru API utilities; the site sends no CORS headers, so every request rides fetchWithProxy (Authorization survives it)
 
 import CoreAPI from '../../core-api.js';
-import { fetchWithProxy as _rawFetchWithProxy, httpFailureError, PROVIDER_SERVICES_BASE, readJsonClassified } from '../provider-utils.js';
+import { fetchWithProxy as _rawFetchWithProxy, httpFailureError, PROVIDER_SERVICES_BASE, readJsonClassified, noteRelayed } from '../provider-utils.js';
 
 // ========================================
 // CONSTANTS
@@ -74,7 +74,7 @@ export async function fetchWithProxy(url, opts = {}) {
             const path = url.slice(BOTBOORU_BASE.length) || '/';
             const headers = { 'X-CL-Botbooru-Auth': auth };
             if (opts.body != null) headers['Content-Type'] = 'application/json';
-            const r = await _apiRequest(`${BOTBOORU_PROXY_BASE}${path}`, opts.method || 'GET', null, { headers, body: opts.body, signal: opts.signal });
+            const r = await noteRelayed(await _apiRequest(`${BOTBOORU_PROXY_BASE}${path}`, opts.method || 'GET', null, { headers, body: opts.body, signal: opts.signal }), 'botbooru');
             if (!r.ok) throw httpFailureError(r.status, await r.text().catch(() => ''), 'the server');
             return r;
         }

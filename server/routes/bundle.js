@@ -14,7 +14,7 @@ import { boolOf, listOf } from '../lib/query-params.js';
 import { characterFilterOpts } from '../lib/character-query.js';
 import { requireArchiveType, closeSignal } from '../lib/request-guard.js';
 import { nextTurn } from '../lib/steps.js';
-import { safeFileName } from '../lib/stored-file.js';
+import { safeFileName, safeEntryName, takeEntryName } from '../lib/stored-file.js';
 
 export const bundleRouter = Router();
 
@@ -105,10 +105,7 @@ bundleRouter.post('/export', async (req, res) => {
                 for (const chat of listChatsForChar(db, id)) {
                     const jsonl = composeChatJsonl(db, chat.id);
                     if (!jsonl) continue;
-                    const stem = safeName(chat.name);
-                    let chatFile = `${stem}.jsonl`;
-                    for (let n = 2; taken.has(chatFile.toLowerCase()); n++) chatFile = `${stem} (${n}).jsonl`;
-                    taken.add(chatFile.toLowerCase());
+                    const chatFile = takeEntryName(taken, safeEntryName(chat.name, 'chat'), '.jsonl');
                     entry.chatNames[chatFile] = chat.name;
                     writer.add(`chats/${id}/${chatFile}`, Buffer.from(jsonl, 'utf8'));
                     entry.chatFiles.push(chatFile);
@@ -164,6 +161,7 @@ bundleRouter.post('/export', async (req, res) => {
         writer.add('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
         writer.finalize();
     } catch (err) {
+        writer.abort();
         dropPack(zipPath);
         throw err;
     }

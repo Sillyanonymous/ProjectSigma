@@ -1,13 +1,13 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { regexWrite, regexWriteAll } from '../lib/regex/chat-passes.js';
 import { PLACE, screenPlace } from '../lib/regex/engine.js';
-import { skipIfGone } from '../lib/request-guard.js';
+import { skipIfGone, closeSignal } from '../lib/request-guard.js';
 import {
     listChats, getChatDetail, replaceChatMessages,
-    patchChat, deleteChat, composeChatJsonl, searchChatMessages,
+    patchChat, deleteChat, deleteChats, CHAT_DELETE_MAX, chatDeleteStep, chatSetQuery, tallyChats, chatSetIds, chatArchiveHead, composeChatJsonl, searchChatMessages,
     appendChatMessage,
-    patchChatMessage, appendSwipe, removeSwipe, appendToMessage, deleteChatMessage, replaceMessageText,
-    chatExists, getChatRow, chatNameTaken, messageRowAt, CHAT_SORTS, SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX, formatStDate, projectMessages, reservedMessageKey, refuseUnlessShown,
+    patchChatMessage, appendSwipe, removeSwipe, appendToMessage, deleteChatMessage, deleteChatMessages, setChatMessagesHidden, replaceMessageText,
+    chatExists, getChatRow, chatNameTaken, freeChatName, parseStChatJsonl, messageRowAt, CHAT_SORTS, SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX, formatStDate, projectMessages, reservedMessageKey, refuseUnlessShown,
     shownActiveOf, refuseUnlessActiveShown,
 } from '../db/chats-store.js';
 import { getCharacter } from '../db/characters-store.js';
@@ -25,37 +25,75 @@ import { chatStream } from '../llm/service.js';
 import { GENERATE_MODES, triggerOfMode } from '../llm/vocabulary.js';
 import { openReply, logStoreFailure } from '../llm/reply-tail.js';
 import { settingValue } from '../db/settings-store.js';
-import { intOf, boolOf, pageOf } from '../lib/query-params.js';
+import { intOf, boolOf, pageOf, listOf, cleanIds, bodyQuery, IDS_MAX } from '../lib/query-params.js';
+import { httpError } from '../lib/http-error.js';
+import { startDeleteSetJob, deleteSetAnswer } from '../lib/set-jobs.js';
+import { ZipFileWriter, packPath, dropPack, sendPack } from '../lib/zip.js';
+import { nextTurn } from '../lib/steps.js';
+import { safeEntryName, takeEntryName } from '../lib/stored-file.js';
 import { entryUid } from '../lib/world-entry.js';
 import { runHook } from '../db/hook-seat.js';
 
 export const chatsRouter = Router();
 
-chatsRouter.get('/', skipIfGone, (req, res) => {
-    const { limit, after } = pageOf(req.query);
-    const offset = intOf(req.query.offset);
+// the list's rules parameter, as the list and a filter both carry it
+function rulesOf(value) {
+    try { return JSON.parse(String(value)); }
+    catch { throw httpError(400, 'rules must be URL-encoded JSON'); }
+}
+
+// what picks chats in the list's query, and what only orders or pages it: a set is named by the first, the second ignored
+const SET_PARAMS = ['charId', 'world', 'q', 'rules', 'notIds'];
+const LIST_ONLY_PARAMS = ['sort', 'order', 'grouped', 'count', 'limit', 'offset', 'after'];
+
+// the parameters that pick chats, read one way for the list and for a set named by filter
+function chatPickOpts(query) {
+    return {
+        charId: query.charId ? String(query.charId) : undefined,
+        world: query.world ? String(query.world) : undefined,
+        q: query.q ? String(query.q) : undefined,
+        rules: query.rules !== undefined ? rulesOf(query.rules) : undefined,
+        notIds: listOf(query.notIds),
+    };
+}
+
+/** The set of chats a filter names (a GET /chats query string, notIds leaving some out); any other parameter is a 400. */
+function chatSetOf(db, filter) {
+    if (typeof filter !== 'string') throw httpError(400, 'filter must be a GET /chats query string');
+    const sp = new URLSearchParams(filter);
+    const unknown = [...new Set(sp.keys())].filter(key => !SET_PARAMS.includes(key) && !LIST_ONLY_PARAMS.includes(key));
+    if (unknown.length) throw httpError(400, `unknown filter parameter(s) ${unknown.join(', ')}; a filter takes the parameters of GET /chats`);
+    // a repeated parameter reads as the list's own query reads it: every value
+    const query = {};
+    for (const key of SET_PARAMS) {
+        const all = sp.getAll(key);
+        if (all.length) query[key] = all.length > 1 ? all : all[0];
+    }
+    return chatSetQuery(db, chatPickOpts(query));
+}
+
+// the list by its query, wherever the query rides: one reading, so the address and the body answer alike
+const chatList = (queryOf) => (req, res) => {
+    const query = queryOf(req);
+    const { limit, after } = pageOf(query);
+    const offset = intOf(query.offset);
     if (Number.isNaN(offset)) return res.status(400).json({ error: 'offset must be a number' });
     // an unknown sort is refused by name, never a silent fallback
-    const sort = req.query.sort ? String(req.query.sort) : undefined;
+    const sort = query.sort ? String(query.sort) : undefined;
     if (sort !== undefined && !(sort in CHAT_SORTS)) return res.status(400).json({ error: `sort must be one of: ${Object.keys(CHAT_SORTS).join(', ')}` });
-    const order = req.query.order !== undefined ? String(req.query.order) : undefined;
+    const order = query.order !== undefined ? String(query.order) : undefined;
     if (order !== undefined && !['asc', 'desc'].includes(order)) return res.status(400).json({ error: "order must be 'asc' or 'desc'" });
-    let rules;
-    if (req.query.rules !== undefined) {
-        try { rules = JSON.parse(String(req.query.rules)); }
-        catch { return res.status(400).json({ error: 'rules must be URL-encoded JSON' }); }
-    }
     res.json(listChats(req.db, {
-        charId: req.query.charId ? String(req.query.charId) : undefined,
-        world: req.query.world ? String(req.query.world) : undefined,
-        q: req.query.q ? String(req.query.q) : undefined,
-        rules,
+        ...chatPickOpts(query),
         sort, order,
-        grouped: boolOf(req.query.grouped, 'grouped') === true,
-        count: boolOf(req.query.count, 'count'),
+        grouped: boolOf(query.grouped, 'grouped') === true,
+        count: boolOf(query.count, 'count'),
         limit, offset, after,
     }));
-});
+};
+chatsRouter.get('/', skipIfGone, chatList(req => req.query));
+// the same list for a query an address has no room for (the ids a selection leaves out): a read, whatever its method
+chatsRouter.post('/query', skipIfGone, chatList(req => bodyQuery(req.body)));
 
 // registered before /:id so the literal path wins the match
 chatsRouter.get('/search', skipIfGone, (req, res) => {
@@ -83,6 +121,77 @@ chatsRouter.get('/active', (req, res) => {
     const detail = getChatDetail(req.db, id, { msgTail: 1 });
     if (!detail) return res.status(404).json({ error: 'active chat not found' });
     res.json({ chatId: detail.id, chatName: detail.name, charId: detail.charId, charName: detail.charName });
+});
+
+// a selection's count in one read; a POST so the filter rides the body
+chatsRouter.post('/tally', (req, res) => {
+    res.json(tallyChats(req.db, chatSetOf(req.db, (req.body || {}).filter)));
+});
+
+// bulk delete: at most CHAT_DELETE_MAX ids a request, or by filter as a job, a step sized by its messages; expect refuses a moved set (409)
+chatsRouter.post('/delete', async (req, res) => {
+    const { chatIds, filter, expect } = req.body || {};
+    const remove = (ids) => deleteChats(req.db, req.paths, ids);
+    const take = (ids) => chatDeleteStep(req.db, ids);
+    const out = await deleteSetAnswer({
+        ids: chatIds, filter, expect, idsName: 'chatIds', noun: 'chat', max: CHAT_DELETE_MAX, take, remove,
+        startJob: (named, count) => startDeleteSetJob(req.db, { kind: 'delete-chats', label: 'Delete chats', set: chatSetOf(req.db, named), expect: count, chunk: CHAT_DELETE_MAX, take, remove }),
+    });
+    res.status(out.status).json(out.body);
+});
+
+// a set of chats as one archive for a reader: a folder a character by name, each chat the JSONL its own export writes
+chatsRouter.post('/export', async (req, res) => {
+    const db = req.db;
+    const { chatIds, filter } = req.body || {};
+    if (chatIds !== undefined && filter !== undefined) return res.status(400).json({ error: 'chatIds or filter, not both' });
+    let set;
+    if (filter !== undefined) set = chatSetOf(db, filter);
+    else {
+        const ids = cleanIds(chatIds);
+        if (!ids.length) return res.status(400).json({ error: 'chatIds array or a filter required' });
+        if (ids.length > IDS_MAX) return res.status(400).json({ error: `chatIds names at most ${IDS_MAX} chats a request; send the selection's filter` });
+        set = chatSetQuery(db, { ids });
+    }
+    const ids = chatSetIds(db, set);
+    if (!ids.length) return res.status(400).json({ error: 'nothing to export' });
+
+    const zipPath = packPath();
+    const writer = new ZipFileWriter(zipPath);
+    // a reader who leaves stops the archive before its next chat
+    const gone = closeSignal(res);
+    const folders = new Map();     // character id -> { name, taken }
+    const folderNames = new Set();
+    let written = 0;
+    try {
+        for (const id of ids) {
+            if (gone.aborted) break;
+            const head = chatArchiveHead(db, id);
+            const jsonl = head ? composeChatJsonl(db, id) : null;
+            // a chat deleted since the set was read is left out and counted
+            if (jsonl) {
+                let folder = folders.get(head.charId);
+                // two characters of one name take two folders, two chats of one name two files
+                if (!folder) folders.set(head.charId, folder = { name: takeEntryName(folderNames, safeEntryName(head.charName, 'character')), taken: new Set() });
+                writer.add(`${folder.name}/${takeEntryName(folder.taken, safeEntryName(head.name, 'chat'), '.jsonl')}`, Buffer.from(jsonl, 'utf8'));
+                written++;
+            }
+            // one yield a chat, or composing a long set holds the event loop for all of it
+            await nextTurn();
+        }
+        writer.finalize();
+        if (gone.aborted) { dropPack(zipPath); return; }
+    } catch (err) {
+        writer.abort();
+        dropPack(zipPath);
+        throw err;
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="cl-chats-${new Date().toISOString().slice(0, 10)}.zip"`);
+    // the archive is whole before the headers go, so the counts are exact
+    res.setHeader('X-Export-Count', String(written));
+    res.setHeader('X-Export-Missing', String(ids.length - written));
+    sendPack(res, zipPath);
 });
 
 // a single message's answer ({ id, seq, message, ... }), its message a ChatMessage
@@ -386,6 +495,32 @@ chatsRouter.delete('/:id/messages/:seq', (req, res) => {
     return res.json({ ok: true, seqs });
 });
 
+// the messages a batch names, by id: an id never moves onto another message, so a batch has no stale refusal
+function batchMessageIds(v, res) {
+    if (Array.isArray(v) && v.length && v.every(n => Number.isInteger(n) && n > 0) && new Set(v).size === v.length) return v;
+    res.status(400).json({ error: 'ids must be a list of message ids (positive integers), at least one and none named twice' });
+    return null;
+}
+
+chatsRouter.post('/:id/messages/delete', (req, res) => {
+    const ids = batchMessageIds(req.body?.ids, res);
+    if (!ids) return undefined;
+    const result = deleteChatMessages(req.db, req.params.id, ids);
+    if (!result) return res.status(404).json({ error: 'chat not found' });
+    return res.json({ ok: true, ...result });
+});
+
+chatsRouter.patch('/:id/messages', (req, res) => {
+    const ids = batchMessageIds(req.body?.ids, res);
+    if (!ids) return undefined;
+    const hidden = req.body.hidden;
+    if (hidden !== true && hidden !== false) return res.status(400).json({ error: 'hidden must be true or false' });
+    const chatRow = getChatRow(req.db, req.params.id);
+    if (!chatRow) return res.status(404).json({ error: 'chat not found' });
+    const result = setChatMessagesHidden(req.db, req.params.id, ids, hidden, { finishFirst: finishFirstMessage(req.db, chatRow) });
+    return res.json({ ok: true, ...result });
+});
+
 // One swipe added to a message, or one dropped, each naming what the reader was shown; a stale page is refused 409
 chatsRouter.post('/:id/messages/:seq/swipes', (req, res) => {
     const seq = intOf(req.params.seq);
@@ -473,7 +608,7 @@ chatsRouter.post('/:id/generate', async (req, res) => {
     let draft = null;
     // the chat's preset's settings, once the build has read them (a continue joins on its joiner)
     let presetSettings = null;
-    const reply = openReply(db, res, (text, interrupted, { reasoning, usage }) => {
+    const reply = openReply(db, res, (text, interrupted, { reasoning, usage, details: gen }) => {
         // impersonate is a draft for the composer, never a stored turn; it takes the reader's text scripts first
         if (mode === 'impersonate') { draft = regexWrite(db, chatId, text, { pass: 'draft', where: PLACE.userInput }); return null; }
         // an extension may rewrite the reply before its stored (the client adopts the stored row)
@@ -487,7 +622,7 @@ chatsRouter.post('/:id/generate', async (req, res) => {
             if (!live || live.data !== targetData) { targetConflict = true; return null; }
         }
         try {
-            if (mode === 'swipe') return appendSwipe(db, chatId, targetSeq, text, { interrupted, reasoning, usage, guidance });
+            if (mode === 'swipe') return appendSwipe(db, chatId, targetSeq, text, { interrupted, reasoning, usage, gen, guidance });
             if (mode === 'continue') {
                 // stored as SillyTavern stores a continued reply: the text so far as its text scripts wrote it, the new part cleaned the same way
                 const held = JSON.parse(targetData);
@@ -495,10 +630,11 @@ chatsRouter.post('/:id/generate', async (req, res) => {
                 let [more] = regexWriteAll(db, chatId, [text], { pass: 'written', where: PLACE.aiOutput });
                 // the preset's joiner goes between the text so far and the new part, unless the text ends on a space
                 if (presetSettings?.continueJoiner && !String(held.mes ?? '').endsWith(' ')) more = presetSettings.continueJoiner + more;
-                return appendToMessage(db, chatId, targetSeq, more, { interrupted, reasoning, usage, base });
+                // this call wrote the added part alone, and its record says so
+                return appendToMessage(db, chatId, targetSeq, more, { interrupted, reasoning, usage, gen: gen && { ...gen, continued: true }, base });
             }
             if (mode === 'regenerate' && Number.isInteger(targetSeq)) {
-                return replaceMessageText(db, chatId, targetSeq, text, { interrupted, reasoning, usage, guidance });
+                return replaceMessageText(db, chatId, targetSeq, text, { interrupted, reasoning, usage, gen, guidance });
             }
             return appendChatMessage(db, chatId, {
                 name: charName,
@@ -510,6 +646,7 @@ chatsRouter.post('/:id/generate', async (req, res) => {
                     ...(interrupted ? { interrupted } : {}),
                     ...(reasoning.trim() ? { reasoning } : {}),
                     ...(usage ? { usage } : {}),
+                    ...(gen ? { gen } : {}),
                     ...(guidance ? { guidance } : {}),
                 },
             });
@@ -655,6 +792,13 @@ chatsRouter.get('/:id/export', (req, res) => {
 // mounted at /api/characters/:id/chats
 export const characterChatsRouter = Router({ mergeParams: true });
 
+// the name a chat takes when none is asked for: the character's, and the time as SillyTavern stamps it
+function chatNameOr(asked, charName) {
+    return (typeof asked === 'string' && asked.trim())
+        ? asked.trim()
+        : `${charName} - ${formatStDate()}`;
+}
+
 // Start a chat: header from the card + settings, message 0 = the greetings as written, the
 // showing one expanded as ST's display expands a first message
 characterChatsRouter.post('/', (req, res) => {
@@ -668,9 +812,7 @@ characterChatsRouter.post('/', (req, res) => {
     // Same precedence as assembly: the active persona is the authority for {{user}}.
     const userName = activePersona?.name || 'User';
 
-    const name = (typeof req.body?.name === 'string' && req.body.name.trim())
-        ? req.body.name.trim()
-        : `${charName} - ${formatStDate()}`;
+    const name = chatNameOr(req.body?.name, charName);
     if (chatNameTaken(db, req.params.id, name)) {
         return res.status(409).json({ error: 'a chat with that name already exists for this character' });
     }
@@ -735,3 +877,22 @@ function regexGreetings(db, chatId) {
     const changed = mes !== msg.mes || (swipes && swipes.some((t, i) => t !== msg.swipes[i]));
     if (changed) patchChatMessage(db, chatId, 0, { mes, ...(swipes ? { swipes } : {}) });
 }
+
+const CHAT_FILE_TYPES = ['application/jsonl', 'application/x-ndjson', 'application/octet-stream'];
+
+// a chat file beside the chats the character has: SillyTavern's JSONL, which the export writes too. A taken name is never a replace
+characterChatsRouter.post('/import', express.raw({ type: CHAT_FILE_TYPES, limit: '100mb' }), (req, res) => {
+    const db = req.db;
+    const char = getCharacter(db, req.params.id);
+    if (!char) return res.status(404).json({ error: 'character not found' });
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'a chat file body required (JSONL)' });
+    const parsed = parseStChatJsonl(req.body.toString('utf8'));
+    // a header, or a line that is a message: anything else is some other file
+    if (!parsed || !(parsed.header.chat_metadata !== undefined || parsed.messages.some(m => typeof m.mes === 'string'))) {
+        return res.status(422).json({ error: 'no chat found in this file: a chat file is JSONL, one message a line' });
+    }
+    const asked = chatNameOr(req.query.name, char.card?.data?.name || char.name || 'Character');
+    const name = freeChatName(db, req.params.id, asked);
+    const { id } = storeSuppliedChat(db, { charId: req.params.id, name, header: parsed.header, messages: parsed.messages, imported: true });
+    return res.json({ id, name, renamed: name !== asked, messages: parsed.messages.length, dropped: parsed.dropped });
+});

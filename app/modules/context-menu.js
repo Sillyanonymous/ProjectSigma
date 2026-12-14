@@ -13,7 +13,7 @@ let opener = null; // the control whose click opened the menu: a click on it aga
 let dismissedBy = null; // the click that closed the menu on its opener, whose own handler then asks for it again
 const isOpen = () => menuElement.classList.contains('visible');
 
-export function init(deps) {
+export function init() {
     if (isInitialized) {
         console.warn('[ContextMenu] Already initialized');
         return;
@@ -99,10 +99,17 @@ export function show(event, char, cardElement) {
     open(buildMenuItems(char, cardElement), event.clientX, event.clientY);
 }
 
+/** Where a menu asked for by this event stands: its pointer, or under what it was asked on when it has none (a keyboard's menu). */
+export function menuAnchor(event, el = null) {
+    if (event.clientX || event.clientY) return { x: event.clientX, y: event.clientY };
+    const box = (el || event.target)?.getBoundingClientRect?.();
+    return box ? { x: box.left, y: box.bottom } : { x: 0, y: 0 };
+}
+
 /**
  * A menu of the caller's own items, no character behind it; a click on the control that opened it closes it.
  * @param {Event} event the click or right-click that asks for it, itself and never a copy
- * @param {{x: number, y: number}|null} [at] a viewport point to anchor to, the pointer when absent
+ * @param {{x: number, y: number}|null} [at] a viewport point to anchor to; absent, the pointer, or under the target when the event has none
  */
 export function showItems(event, items, at = null) {
     if (!menuElement) return;
@@ -110,7 +117,13 @@ export function showItems(event, items, at = null) {
     event.stopPropagation();
     if (event === dismissedBy) { dismissedBy = null; return; }
     opener = event.type === 'click' ? openerOf(event) : null;
-    open(items, at ? at.x : event.clientX, at ? at.y : event.clientY);
+    const p = at || menuAnchor(event);
+    open(items, p.x, p.y);
+}
+
+/** A second menu in the first's place: asked once the click that chose it has closed the first. */
+export function showAgain(at, items) {
+    setTimeout(() => showItems({ preventDefault() {}, stopPropagation() {}, clientX: at.x, clientY: at.y }, items, at), 0);
 }
 
 export function hide() {
@@ -153,114 +166,8 @@ export function menuKeys(e, rows, { press, close, leave = close }) {
 }
 
 function buildMenuItems(char, cardElement) {
-    const isSelected = CoreAPI.isCharacterSelected(char.id);
-    const selectionCount = CoreAPI.getSelectionCount();
-    
-    if (isSelected && selectionCount > 1) {
-        return buildBulkMenuItems(selectionCount);
-    }
-    
-    return buildSingleMenuItems(char, cardElement);
-}
-
-function buildBulkMenuItems(count) {
-    const items = [];
-    
-    items.push({
-        type: 'header',
-        label: `${count} Characters Selected`
-    });
-    
-    items.push({
-        icon: 'fa-solid fa-tags',
-        label: 'Edit Tags',
-        action: () => {
-            const batchTagging = CoreAPI.getModule('batch-tagging');
-            if (batchTagging?.openModal) {
-                batchTagging.openModal();
-            }
-        }
-    });
-    
-    // Bulk check for updates (provider-linked only)
-    items.push({
-        icon: 'fa-solid fa-arrows-rotate',
-        label: 'Check for Updates',
-        action: () => {
-            const cardUpdates = CoreAPI.getModule('card-updates');
-            if (cardUpdates?.checkSelectedCharacters) {
-                cardUpdates.checkSelectedCharacters();
-            }
-        }
-    });
-
-    items.push({
-        icon: 'fa-solid fa-cloud-arrow-down',
-        label: 'Download Media',
-        action: () => {
-            const selection = CoreAPI.getSelection();
-            if (selection.count) CoreAPI.queueMediaDownloads(selection);
-        }
-    });
-
-    items.push({
-        icon: 'fa-solid fa-list-ul',
-        label: 'Add to Playlist',
-        action: () => {
-            const selection = CoreAPI.getSelection();
-            if (selection.count) CoreAPI.openPlaylistPicker(selection);
-        }
-    });
-    
-    items.push({ type: 'separator' });
-    
-    items.push({
-        icon: 'fa-solid fa-star',
-        label: 'Add All to Favorites',
-        action: () => bulkToggleFavorites(true)
-    });
-    
-    items.push({
-        icon: 'fa-regular fa-star',
-        label: 'Remove All from Favorites',
-        action: () => bulkToggleFavorites(false)
-    });
-    
-    items.push({ type: 'separator' });
-    
-    items.push({
-        icon: 'fa-solid fa-download',
-        label: 'Export All',
-        action: () => bulkExport()
-    });
-
-    items.push({ type: 'separator' });
-
-    // extension bulk verbs behind their own separator, with the selection bar's contexts; the phone sheet clones this menu
-    const bulk = CoreAPI.getModule('multi-select');
-    const extActs = bulk ? extActionsFor('bulk', bulk.bulkWhenContext()) : [];
-    if (extActs.length) {
-        for (const a of extActs) items.push({ icon: `fa-solid ${a.icon}`, label: a.label, action: () => bulk.runBulkAction(a.key) });
-        items.push({ type: 'separator' });
-    }
-
-    items.push({
-        icon: 'fa-solid fa-trash',
-        label: 'Delete All',
-        className: 'danger',
-        action: () => bulkDelete()
-    });
-    
-    items.push({ type: 'separator' });
-    
-    items.push({
-        icon: 'fa-solid fa-xmark',
-        label: 'Clear Selection',
-        className: 'secondary',
-        action: () => runCommand('library.select', { clear: true })
-    });
-    
-    return items;
+    // a picked card with several picked opens the selection's menu, built from the bar's own verbs
+    return CoreAPI.selectionOf('characters')?.menuFor(char.id) || buildSingleMenuItems(char, cardElement);
 }
 
 function buildSingleMenuItems(char, cardElement) {
@@ -302,7 +209,7 @@ function buildSingleMenuItems(char, cardElement) {
             if (!multiSelectEnabled) {
                 CoreAPI.enableMultiSelect();
             }
-            CoreAPI.toggleCharacterSelection(char, cardElement);
+            CoreAPI.toggleCharacterSelection(char);
         }
     });
     
@@ -640,7 +547,7 @@ async function filterSetPreview(filter) {
     for (const [k, v] of [['idsOnly', 'true'], ['fields', 'name'], ['limit', '5'], ['count', 'false']]) first.set(k, v);
     const [tally, page] = await Promise.all([
         CoreAPI.apiRequest('/characters/tally', 'POST', { filter }).then(CoreAPI.readAnswer),
-        CoreAPI.apiRequest(`/characters?${first}`, 'GET').then(CoreAPI.readAnswer),
+        CoreAPI.readListPage('/characters', first),
     ]);
     return { count: tally.total, names: page.items.map(item => item.name) };
 }
@@ -669,18 +576,12 @@ async function bulkDelete() {
     }
     const whole = selection.filter !== undefined && CoreAPI.filterNamesNothing(selection.filter);
 
-    // the dialog escapes every block itself, so the names go in raw
-    const ok = await CoreAPI.showConfirm({
-        title: `Delete ${count.toLocaleString()} characters?`,
-        confirmLabel: 'Delete All',
-        danger: true,
-        content: [
-            ...(whole ? [{ type: 'note', tone: 'danger', text: 'No search or filter is active: this is every character in your library.' }] : []),
-            { type: 'list', items: names },
-            ...(count > names.length ? [{ type: 'text', text: `and ${(count - names.length).toLocaleString()} more` }] : []),
-            { type: 'text', text: 'Each character is removed together with its chats, gallery files, snapshots, and provider links.' },
-            { type: 'note', tone: 'danger', text: 'This cannot be undone.' },
-        ],
+    const ok = await CoreAPI.confirmSetDelete({
+        title: `Delete ${charactersOf(count)}?`,
+        everything: whole ? 'No search or filter is active: this is every character in your library.' : '',
+        names,
+        count,
+        consequence: 'Each character is removed together with its chats, gallery files, snapshots, and provider links.',
     });
     if (!ok) return;
     await bulkDeleteCharacters(selection.filter !== undefined ? { filter: selection.filter, count } : selection);
@@ -754,6 +655,8 @@ export default {
     init,
     show,
     showItems,
+    showAgain,
+    menuAnchor,
     hide,
     placeMenu,
     menuKeys,

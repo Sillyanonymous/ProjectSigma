@@ -2,11 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { CDP_NAV_TIMEOUT, PAGE_TEXT_CAPPED } from '../lib/cdp.js';
 import { PARSE_MAX_BYTES } from '../lib/net-guard.js';
+import { serverMayAsk, closedAnswer, serverAnswered } from './site-gate.js';
 
 // one second per try, generous: the composer is disabled while janitorai generates, and a follow-up turn can land mid-answer
 const COMPOSER_WAIT_TRIES = 120;
 export const JANITORAI_ORIGIN = 'https://janitorai.com';
+const JANITORAI_HOST = new URL(JANITORAI_ORIGIN).host;
 export const JANITORAI_UUID_RE = /^[a-f0-9-]{36}$/i;
+// what a run says when its first read is refused: nothing on the account was touched yet
+export const JANITORAI_ASKS_FEWER = 'JanitorAI is asking for fewer requests right now, so nothing was changed. Try again later.';
 
 /** Build an in-page fetch against janitorai, as an expression string for Runtime.evaluate. */
 export function janitoraiCall(method, path, body, token) {
@@ -22,10 +26,31 @@ export function janitoraiCall(method, path, body, token) {
     return `(async () => {
         const r = await fetch(${JSON.stringify(path)}, ${JSON.stringify(init)});
         const t = await ${PAGE_TEXT_CAPPED}(r, ${PARSE_MAX_BYTES});
-        if (t === null) return { status: r.status, data: null, text: 'the answer passed ${PARSE_MAX_BYTES} bytes' };
+        const retryAfter = r.headers.get('retry-after');
+        if (t === null) return { status: r.status, data: null, text: 'the answer passed ${PARSE_MAX_BYTES} bytes', retryAfter };
         let d = null; try { d = JSON.parse(t); } catch { /* not JSON: the text rides instead */ }
-        return { status: r.status, data: d, text: d ? null : t.slice(0, 400) };
+        return { status: r.status, data: d, text: d ? null : t.slice(0, 400), retryAfter };
     })()`;
+}
+
+/**
+ * The page's calls to janitorai's API; a call the closed site would get is answered as the site's own 429 would.
+ * @param {{ by?: string }|null} who the asking account, for its try
+ * @returns {(method: string, path: string, body: object|null, token: string, how?: { undo?: boolean }) => Promise<{ status: number, data: any, text: string|null }>} undo: a call that puts the account back, sent though the site is closed
+ */
+export function janitoraiAsker(page, who) {
+    const by = who?.by ?? null;
+    return async (method, path, body, token, { undo = false } = {}) => {
+        // a call that puts the account back is sent whatever the site said: an account left changed is the worse outcome
+        const may = serverMayAsk(JANITORAI_HOST, { by, evenIfClosed: undo });
+        if (!may.go) return { status: 429, data: closedAnswer(may.closing).body, text: null };
+        const sentAt = Date.now();
+        const out = await page.evaluate(janitoraiCall(method, path, body, token));
+        const refusal = out?.status === 429 ? (out.text ?? JSON.stringify(out.data)) : null;
+        // a call that puts the account back never opens the site by going through: only a reader's try does
+        serverAnswered(JANITORAI_HOST, { status: out?.status, retryAfter: out?.retryAfter ?? null, body: refusal }, { sentAt, by, tried: may.tried && !undo });
+        return out;
+    };
 }
 
 // supabase names the session sb-<first label of its auth host>-auth-token, so a move of the auth host renames it
@@ -210,8 +235,8 @@ export function randomHex(bytes) {
  * Put back a profile name a run seeded with its sentinel; answers the reader's warning when it could not, else ''.
  * @param {{name: string, profile: string}} profileRestore - the PATCH body that undoes the seed
  */
-export async function undoProfileSeed(page, profileRestore, token, sentinel, step) {
-    const undone = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', profileRestore, token)).catch(() => null);
+export async function undoProfileSeed(ask, profileRestore, token, sentinel, step) {
+    const undone = await ask('PATCH', '/hampter/profiles/mine', profileRestore, token, { undo: true }).catch(() => null);
     step(`profile restore HTTP ${undone?.status ?? 'failed'}`);
     if (undone && undone.status < 400) return '';
     console.warn(`[provider-services] COULD NOT RESTORE the profile name (HTTP ${undone?.status ?? 'failed'}); the account is left named with the run's sentinel`);
@@ -222,10 +247,10 @@ export async function undoProfileSeed(page, profileRestore, token, sentinel, ste
  * Delete what a run made on the account, in order; answers the reader's warning naming what stayed, else ''.
  * @param {Array<[string, string]>} made - [noun, path] pairs, eg. ['chat', '/hampter/chats/{id}']
  */
-export async function removeRunLeftovers(page, made, token, step) {
+export async function removeRunLeftovers(ask, made, token, step) {
     const stayed = [];
     for (const [noun, path] of made) {
-        const r = await page.evaluate(janitoraiCall('DELETE', path, null, token)).catch(() => null);
+        const r = await ask('DELETE', path, null, token, { undo: true }).catch(() => null);
         step(`delete ${noun} HTTP ${r?.status ?? 'failed'}`);
         // already gone is removed
         if (!r || (r.status >= 400 && r.status !== 404)) stayed.push(noun);
@@ -299,10 +324,18 @@ export function unusableSourceReason(data) {
         : 'This JanitorAI account is set to use a proxy but has none selected, so janitorai will not let a chat send. Open your API settings on janitorai.com, pick the JanitorAI model (or select your proxy), then try again.';
 }
 
-/** Flatten an unexpected prompt-request body into one short line for the error toast. */
+/** Flatten an unexpected janitorai answer body into one short line for the error toast. */
 function promptErrorSnippet(body) {
-    const flat = String(body || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    // no tag reaches past the next "<" and an unclosed block runs to the end, so a body of unclosed tags is read once
+    const flat = String(body || '').replace(/<(style|script)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ').replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     return flat ? flat.slice(0, 200) : 'the response was empty';
+}
+
+/** ": <what janitorai said>" for a refused call (4xx or 5xx), else '': a good answer's body can hold the character. */
+export function janitoraiSaid(out) {
+    if (!(out?.status >= 400)) return '';
+    const said = out.text || (out.data != null ? JSON.stringify(out.data) : '');
+    return said.trim() ? `: ${promptErrorSnippet(said)}` : '';
 }
 
 /**
@@ -454,16 +487,17 @@ export function parseGenerateAlpha(stream) {
 /**
  * The generateAlpha capture; every account mutation is undone in the finally. The persona is a random sentinel that round-trips to {{user}}.
  */
-export async function extractHiddenDefinition(page, token, detail) {
+export async function extractHiddenDefinition(page, ask, token, detail) {
     // Rare and user-driven, so it narrates itself. Shapes only, never the token or the definition.
     const started = Date.now();
     const step = (msg) => console.log(`[provider-services] extract +${((Date.now() - started) / 1000).toFixed(1)}s ${msg}`);
     step(`begin character=${detail?.id || 'unknown'} token=${token ? 'yes' : 'no'}`);
 
-    const snapshot = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token));
+    const snapshot = await ask('GET', '/hampter/api-settings', null, token);
     step(`settings HTTP ${snapshot.status} materialized=${snapshot.data?.materialized ?? 'absent'} `
         + `source=${resolveSettingsSource(snapshot.data) || 'none'} `
         + `scopes=${JSON.stringify({ settings: snapshot.data?.settings === null ? null : Object.keys(snapshot.data?.settings || {}).length, legacy: Object.keys(snapshot.data?.legacy_config || {}).length, presets: (snapshot.data?.proxy_configs || []).length })}`);
+    if (snapshot.status === 429) throw new Error(JANITORAI_ASKS_FEWER);
     // walked, not the first truthy scope: an empty legacy_config is truthy and hid the real settings
     const prevGeneration = resolveGenerationSettings(snapshot.data);
     // Never hand a leftover switch back to the account as though the reader had chosen it.
@@ -499,27 +533,27 @@ export async function extractHiddenDefinition(page, token, detail) {
     let failure = null;
     try {
         // a fresh account's first chat raises a profile modal that eats the message; seeding the name (a sentinel) stops it
-        const profile = await page.evaluate(janitoraiCall('GET', '/hampter/profiles/mine', null, token));
+        const profile = await ask('GET', '/hampter/profiles/mine', null, token);
         const priorName = typeof profile.data?.name === 'string' ? profile.data.name : '';
         const priorAppearance = typeof profile.data?.profile === 'string' ? profile.data.profile : '';
         step(`profile HTTP ${profile.status} defaultPersona=${priorName ? 'set' : 'EMPTY'}`);
         if (profile.status < 400 && !priorName.trim()) {
-            const set = await page.evaluate(janitoraiCall('PATCH', '/hampter/profiles/mine', {
+            const set = await ask('PATCH', '/hampter/profiles/mine', {
                 name: userSentinel, profile: priorAppearance || '',
-            }, token));
+            }, token);
             step(`profile seed HTTP ${set.status}`);
             if (set.status < 400) profileRestore = { name: priorName, profile: priorAppearance };
         }
-        const persona = await page.evaluate(janitoraiCall('POST', '/hampter/personas', {
+        const persona = await ask('POST', '/hampter/personas', {
             appearance: '', avatar: '', groupId: null, name: userSentinel, pronouns: null,
-        }, token));
+        }, token);
         personaId = persona.data?.id || null;
         step(`persona HTTP ${persona.status} id=${personaId || 'none'}`);
 
         // Ephemeral range: nothing listens there by convention, so this cant reach a local
         // model server the user is running on a well-known port.
         const deadPort = 49152 + Math.floor(Math.random() * 16384);
-        const created = await page.evaluate(janitoraiCall('POST', '/hampter/api-settings/proxy-configs', {
+        const created = await ask('POST', '/hampter/api-settings/proxy-configs', {
             // Rejected server-side once used, so it cannot be a constant.
             client_id: randomUUID(),
             name: randomHex(8),
@@ -528,24 +562,24 @@ export async function extractHiddenDefinition(page, token, detail) {
             // Only has to be non-blank; the request is never meant to arrive anywhere.
             api_key: `sk-${randomHex(20)}`,
             prompt_id: null,
-        }, token));
+        }, token);
         const cfgs = created.data?.proxy_configs || [];
         proxyId = cfgs.length ? cfgs[cfgs.length - 1].id : null;
         step(`preset HTTP ${created.status} id=${proxyId || 'none'} port=${deadPort}`);
-        if (!proxyId) throw new Error(`JanitorAI rejected the temporary preset (HTTP ${created.status})`);
+        if (!proxyId) throw new Error(`JanitorAI rejected the temporary preset (HTTP ${created.status})${janitoraiSaid(created)}`);
 
-        const switched = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
+        const switched = await ask('PATCH', '/hampter/api-settings', {
             source: 'proxy',
             [presetKey]: proxyId,
             // A bounded context makes the server rewrite the prompt, losing the section
             // boundaries the definition is read from.
             generation_settings: { context_length: 0 },
-        }, token));
+        }, token);
         if (switched.status >= 400) {
-            throw new Error(`JanitorAI refused the temporary settings change (HTTP ${switched.status}).`);
+            throw new Error(`JanitorAI refused the temporary settings change (HTTP ${switched.status})${janitoraiSaid(switched)}`);
         }
         // only the proxy source assembles the prompt in-browser; an ignored switch would read like a rate limit 45s later
-        const confirm = await page.evaluate(janitoraiCall('GET', '/hampter/api-settings', null, token));
+        const confirm = await ask('GET', '/hampter/api-settings', null, token);
         const appliedSource = resolveSettingsSource(confirm.data);
         step(`switch PATCH ${switched.status} -> readback source=${appliedSource || 'none'} `
             + `materialized=${confirm.data?.materialized ?? 'absent'}`);
@@ -562,11 +596,11 @@ export async function extractHiddenDefinition(page, token, detail) {
             throw new Error(`JanitorAI did not switch to the temporary preset, so the definition cannot be read (HTTP ${switched.status}, it reported ${shape}). Open your API settings on janitorai.com once, then try again.`);
         }
 
-        const chat = await page.evaluate(janitoraiCall('POST', '/hampter/chats',
-            personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token));
+        const chat = await ask('POST', '/hampter/chats',
+            personaId ? { character_id: detail.id, persona_id: personaId } : { character_id: detail.id }, token);
         chatId = chat.data?.id;
         step(`chat HTTP ${chat.status} id=${chatId || 'none'}`);
-        if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})`);
+        if (!chatId) throw new Error(`Could not open a chat with that character (HTTP ${chat.status})${janitoraiSaid(chat)}`);
 
         const capture = page.captureResponse(/generateAlpha/, { timeout: 45000, frameDone: isAlphaDoneFrame });
         try {
@@ -616,14 +650,14 @@ export async function extractHiddenDefinition(page, token, detail) {
         if (chatId) made.push(['chat', `/hampter/chats/${chatId}`]);
         if (personaId) made.push([`persona named ${userSentinel}`, `/hampter/personas/${personaId}`]);
         if (proxyId) made.push(['API preset', `/hampter/api-settings/proxy-configs/${proxyId}`]);
-        const leftover = await removeRunLeftovers(page, made, token, step);
-        const restored = await page.evaluate(janitoraiCall('PATCH', '/hampter/api-settings', {
+        const leftover = await removeRunLeftovers(ask, made, token, step);
+        const restored = await ask('PATCH', '/hampter/api-settings', {
             source: prevSource,
             // null means nothing selected, the right value for an account that had no selection before ours
             [presetKey]: selected.value,
             // Replayed wholesale; rebuilding it would swap tuning values we dont model for defaults.
             generation_settings: restoreGeneration,
-        }, token)).catch(() => null);
+        }, token, { undo: true }).catch(() => null);
         // a silent restore failure leaves the account on our proxy, so its said out loud and carried to the reader
         step(`restore source=${prevSource} ctx=${restoreGeneration.context_length} HTTP ${restored?.status ?? 'failed'}`);
         const warnings = [];
@@ -634,7 +668,7 @@ export async function extractHiddenDefinition(page, token, detail) {
 
         // Leave the account as found; their own first-run prompt still belongs to them.
         if (profileRestore) {
-            const warning = await undoProfileSeed(page, profileRestore, token, userSentinel, step);
+            const warning = await undoProfileSeed(ask, profileRestore, token, userSentinel, step);
             if (warning) warnings.push(warning);
         }
         if (leftover) warnings.push(leftover);

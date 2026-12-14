@@ -347,18 +347,6 @@ function onOutsidePicker(e) {
 // THE RIGHT-CLICK
 // ========================================
 
-// a keyboard's menu (Shift+F10, the menu key) has no pointer: it opens under what it was asked on
-function anchorFor(e, el) {
-    if (e.clientX || e.clientY) return { x: e.clientX, y: e.clientY };
-    const r = (el || e.target).getBoundingClientRect();
-    return { x: r.left, y: r.bottom };
-}
-
-// a second menu in the first's place: asked once the click that chose it has closed the first
-function showAgain(at, items) {
-    setTimeout(() => menuApi()?.showItems?.({ preventDefault() {}, stopPropagation() {}, clientX: at.x, clientY: at.y }, items, at), 0);
-}
-
 function where(id) {
     for (const node of _drawn) {
         if (node.id === id) return { list: _drawn, index: _drawn.indexOf(node), group: null };
@@ -406,12 +394,12 @@ function moveToGroupMenu(id, at, back) {
     const w = where(id);
     const items = [
         { type: 'header', label: `Move ${itemLabel(id)} to` },
-        { icon: 'fa-solid fa-arrow-left', label: 'Back', action: () => showAgain(at, back()) },
+        { icon: 'fa-solid fa-arrow-left', label: 'Back', action: () => menuApi()?.showAgain?.(at, back()) },
         ...groupsOtherThan(w?.group?.id).map(g => ({ icon: `fa-solid ${g.icon || GROUP_ICONS[0]}`, label: groupLabel(g), action: () => change((a, d, l) => A.moveNode(a, d, l, id, { into: g.id }), { focus: g.id }) })),
         ...(groupsOtherThan(w?.group?.id).length ? [{ type: 'separator' }] : []),
         { icon: 'fa-solid fa-folder-plus', label: 'New Group', action: () => newGroupFor(id) },
     ];
-    showAgain(at, items);
+    menuApi()?.showAgain?.(at, items);
 }
 
 // what the reader hid that the row could draw now: a live opener, or a group with a live member
@@ -424,9 +412,9 @@ function hiddenRows() {
 
 function hiddenMenu(at, back) {
     const { rows, groups } = hiddenRows();
-    showAgain(at, [
+    menuApi()?.showAgain?.(at, [
         { type: 'header', label: 'Hidden Buttons' },
-        { icon: 'fa-solid fa-arrow-left', label: 'Back', action: () => showAgain(at, back()) },
+        { icon: 'fa-solid fa-arrow-left', label: 'Back', action: () => menuApi()?.showAgain?.(at, back()) },
         ...rows.map(id => (groups.has(id)
             ? { icon: `fa-solid ${groups.get(id).icon || GROUP_ICONS[0]}`, label: groupLabel(groups.get(id)), hint: 'Group', action: () => change((x, d, l) => A.setHidden(x, d, l, id, false), { focus: id }) }
             : { icon: `fa-solid ${itemIcon(id)}`, label: itemLabel(id), action: () => change((x, d, l) => A.setHidden(x, d, l, id, false), { focus: id }) })),
@@ -547,7 +535,7 @@ function onHeaderContext(e) {
     const menu = menuApi();
     if (!menu?.showItems) return;
     const node = _row.contains(e.target) ? e.target.closest('[data-arr-id]') : null;
-    const at = anchorFor(e, node);
+    const at = menu.menuAnchor(e, node);
     const items = (node && menuFor(node.dataset.arrId, at)) || headerMenu(at);
     if (!items.length) return;
     menu.showItems(e, items, at);
@@ -557,17 +545,19 @@ function onGroupContext(e) {
     const row = e.target.closest('[data-arr-id]');
     const menu = menuApi();
     if (!row || !menu?.showItems) return;
-    const at = anchorFor(e, row);
+    const at = menu.menuAnchor(e, row);
     const items = menuFor(row.dataset.arrId, at);
     if (items) menu.showItems(e, items, at);
 }
 
 /** The right-click on a row behind More: the opener's own menu, in the More list's place. */
 export function contextForCollapsed(el, e) {
+    const menu = menuApi();
     const id = el?.dataset?.arrId;
-    const at = anchorFor(e, e.currentTarget || el);
-    const items = id && menuFor(id, at);
-    if (items) showAgain(at, items);
+    if (!id || !menu?.showAgain) return;
+    const at = menu.menuAnchor(e, e.currentTarget || el);
+    const items = menuFor(id, at);
+    if (items) menu.showAgain(at, items);
 }
 
 // ========================================

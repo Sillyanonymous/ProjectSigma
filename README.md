@@ -4,8 +4,12 @@ A self-hosted home for your AI character cards. Project Σ keeps your characters
 gallery media in one library on your own machine, lets you search it like a database, chat with your characters through
 your own AI connection, and browse the popular character sites without leaving the app.
 
-Project Σ is the successor to the [Character Library](https://github.com/Sillyanonymous/SillyTavern-CharacterLibrary)
-extension for SillyTavern: you can see it as a standalone Character Library.
+Project Σ is built from scratch, from the ground up. It is not a fork of SillyTavern, or of anything else. It started as
+the successor to the [Character Library](https://github.com/Sillyanonymous/SillyTavern-CharacterLibrary) extension for
+SillyTavern, and it works with SillyTavern's cards, lorebooks, chats and presets, so you can
+[bring your whole SillyTavern library over](https://sillyanonymous.github.io/ProjectSigma/guide.html#sillytavern-migration).
+That compatibility is with the file formats alone: Project Σ does not build on, or share any code with, SillyTavern or
+any other engine.
 
 It runs as a small server on your computer or a home server, and you use it from any browser on your network, phones
 included. Everything lives in one `data/` folder. The library is built to stay quick at sizes that would stall a folder of
@@ -71,7 +75,7 @@ Bug reports, questions and requests: the issue tracker, for now, is the reports-
   across and verifies it. See also [accounts](https://sillyanonymous.github.io/ProjectSigma/guide.html#accounts-and-server).
 - <img src="docs/assets/icons/server.svg" width="16" height="16" alt=""> [An API underneath](https://sillyanonymous.github.io/ProjectSigma/guide.html#api). Everything the app does goes through a documented HTTP API: power users can
   automate tasks and script their own library with it (bulk tagging and cleanup, scheduled imports and exports, backups
-  on a timer, reports on the collection), and extension creators build on it.
+  on a timer, reports on the collection), and extension creators build on it. See also [more than an app](#more-than-an-app).
 
 ![A character's details: the picture, tags and playlists beside the card's description and first message](docs/assets/screenshots/details.webp)
 
@@ -88,6 +92,37 @@ Bug reports, questions and requests: the issue tracker, for now, is the reports-
 ![Check for updates: a linked character's changes on its site, compared field by field before anything is written](docs/assets/screenshots/updates.webp)
 
 ![The same library in the default look and in the bundled Midnight theme](docs/assets/screenshots/themes.webp)
+
+## More than an app
+
+Project Σ is closer to Plex or Jellyfin than to a desktop program. Your library (characters, chats, lorebooks, personas
+and media) lives in one database on a small server, and the app you see in the screenshots is just one client of that
+server: it does everything through the same documented HTTP API that anything else can use. So anything that can send a
+web request can be another client, and extensions add to the app and the server alike.
+
+![Project Σ's architecture: the library database, the server with its HTTP API, change feed, background jobs and extension code, and the clients that use it: the web app, extensions, scripts, Home Assistant, chat bots, AI agents, spreadsheets and notes](docs/assets/screenshots/architecture.webp)
+
+A few things that makes possible, with nothing changed in the app:
+
+- your phone buzzes when a long reply lands while you are in another room;
+- you chat with a character from Telegram while the open app follows along live;
+- Home Assistant dims the lights when the scene turns dark;
+- card files dropped into a folder import and tag themselves;
+- your character becomes your own assistant, with a voice, reading your messages and keeping your spreadsheet;
+- your own AI agent searches, sorts and tags your library for you.
+
+That list is only a start, and listing it all is the wrong way to look at it: asking what the API can do is like asking
+what a computer can do. Your whole library is a database with a door anything can knock on: every character, chat,
+message, lorebook and setting, read and written over plain HTTP, through more than 250 documented operations. If you can
+describe it, you or your AI can build it.
+
+For what belongs inside the app, extensions get the same reach as the app's own code, on the page and on the server:
+their own windows, views, commands, prompt blocks, macros, background jobs, even their own database tables.
+
+You do not have to be a programmer for any of it. [The API reference](https://sillyanonymous.github.io/ProjectSigma/api-docs.html),
+[the API guide](https://sillyanonymous.github.io/ProjectSigma/guide.html#api) and
+[the extension authors' guide](https://sillyanonymous.github.io/ProjectSigma/guide.html#extensions) are written so you can
+hand them to a coding assistant and describe what you want.
 
 ## Quick start
 

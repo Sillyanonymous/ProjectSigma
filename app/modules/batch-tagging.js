@@ -4,8 +4,10 @@ import { runCommand } from './ext-registry.js';
 
 let isInitialized = false;
 let currentTagAnalysis = null;
-// what the editor acts on: { ids } or { filter } (a /characters query the server resolves); null = the library's selection, read on use
+// what the editor acts on, fixed as it opens: { ids } or { filter } (a /characters query the server resolves)
 let target = null;
+// the target is the library's selection as it stood then, which a landed apply clears
+let targetIsSelection = false;
 // the tally's answer for the target on screen; a later open or a close outdates it
 let tallySeq = 0;
 let tallyTotal = null;
@@ -14,7 +16,7 @@ let applyInProgress = false;
 // the server's job for a by-filter apply while it runs: Cancel stops it between chunks
 let applyJobId = null;
 
-export function init(deps) {
+export function init() {
     if (isInitialized) {
         console.warn('[BatchTagging] Already initialized');
         return;
@@ -46,13 +48,17 @@ export function openModal(given) {
         return;
     }
 
-    target = typeof given?.filter === 'string' ? { filter: given.filter }
+    const named = typeof given?.filter === 'string' ? { filter: given.filter }
         : Array.isArray(given?.ids) && given.ids.length ? { ids: [...given.ids] }
             : null;
-    if (!target && !selectionTarget()) {
+    // the selection is read once, here: one that changes behind the open editor is not what the editor showed
+    const on = named || selectionTarget();
+    if (!on) {
         CoreAPI.showToast('No characters selected', 'warning');
         return;
     }
+    target = on;
+    targetIsSelection = !named;
 
     document.getElementById('batchTagAddInput').value = '';
     document.getElementById('batchTagRemoveInput').value = '';
@@ -93,7 +99,7 @@ async function loadTally() {
     const container = document.getElementById('batchTagExisting');
     if (countEl) countEl.textContent = '...';
     if (container) container.innerHTML = '<div class="bt-empty"><i class="fa-solid fa-spinner fa-spin"></i> Reading their tags...</div>';
-    const on = target || selectionTarget() || { ids: [] };
+    const on = target;
     let data = null;
     let error = null;
     try {
@@ -267,8 +273,8 @@ async function applyBatchTags() {
         return;
     }
 
-    const onSelection = !target;
-    const on = target || selectionTarget();
+    const onSelection = targetIsSelection;
+    const on = target;
     if (!on) {
         CoreAPI.showToast('No characters selected', 'error');
         return;

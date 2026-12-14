@@ -8,6 +8,8 @@ const SEARCH_MS = 60;
 // a letter or two names most of a library's words, so the card and message searches wait for a third
 const INSIDE_MIN = 3;
 const PREVIEW_MIN_WIDTH = 900;
+// how many of a row's own lines its preview lists before it says how many more
+const PREVIEW_LINES = 14;
 const RECENT_KEY = 'cl-palette-recent';
 const OWN_MENU_ITEM = 'commandPaletteMenuBtn';
 // a group opened from its heading asks its list a page of this many at a time
@@ -257,8 +259,7 @@ function selectionCount() {
     return CoreAPI.getSelection()?.count || 0;
 }
 
-function tagSelection(tag) {
-    const sel = CoreAPI.getSelection();
+function tagSelection(tag, sel = CoreAPI.getSelection()) {
     return runCommand('tags.apply', sel.filter !== undefined ? { filter: sel.filter, add: [tag] } : { ids: sel.ids, add: [tag] });
 }
 
@@ -270,7 +271,9 @@ function argumentVerbs() {
         { title: 'Show characters tagged', label: 'Show characters tagged…', icon: 'fa-solid fa-filter', detail: 'Pick a tag: the library shows the characters that carry it.', arg: { kind: 'tag', title: 'Show characters tagged', run: (tag) => runCommand('library.filter', { tag }) } },
         { title: 'Search the library for', label: 'Search the library for…', icon: 'fa-solid fa-magnifying-glass', detail: 'Type a search: the library runs it in Characters.', arg: { kind: 'text', title: 'Search the library for', run: (query) => runCommand('library.search', { query }) } },
     ];
-    if (selectionCount()) verbs.push({ title: 'Add a tag to the selection', label: 'Add a tag to the selection…', note: `${selectionCount()} selected`, icon: 'fa-solid fa-tags', detail: 'Pick a tag, or type a new one, for every selected character.', arg: { kind: 'tag', title: 'Add a tag to the selection', free: true, run: (tag) => tagSelection(tag) } });
+    // read once, as the verb is offered: the count it shows is the set it tags, whatever the selection becomes behind the tag picker
+    const sel = CoreAPI.getSelection();
+    if (sel?.count) verbs.push({ title: 'Add a tag to the selection', label: 'Add a tag to the selection…', note: `${sel.count} selected`, icon: 'fa-solid fa-tags', detail: 'Pick a tag, or type a new one, for every selected character.', arg: { kind: 'tag', title: 'Add a tag to the selection', free: true, run: (tag) => tagSelection(tag, sel) } });
     return verbs.map(v => ({ kind: 'action', id: `verb:${v.title}`, title: v.label, note: v.note, icon: v.icon, detail: v.detail, arg: v.arg }));
 }
 
@@ -400,10 +403,33 @@ function searchNow() {
 // a new text un-answers the list: no pager and no text answered until its first page lands, the last text's being aborted
 const dropPager = (m) => Object.assign(m, { walk: null, next: null, stalled: false, itemsFor: null });
 
+// a caller's own row, for a picker over the list it was handed: drawn as given, nested by its depth
+function ownEntry(it) {
+    return {
+        kind: 'choice', id: `choice:${it.id}`, title: String(it.title ?? ''), note: it.note || '', icon: it.icon || 'fa-solid fa-circle',
+        depth: it.depth || 0, tone: it.tone || '', status: it.status || '', lines: it.lines || [], data: it,
+    };
+}
+
+// a nested list under a text, by title: a match, the rows under a heading that matches, the heading over a match (marked aside)
+function nestedMatches(items, q) {
+    if (!q) return items;
+    // a note says what a row holds, which is no name to find it by
+    const hit = items.map(e => matchScore(e.title, q) > 0);
+    return items.flatMap((e, i) => {
+        if (hit[i]) return [e];
+        for (let j = i - 1, d = e.depth; j >= 0 && d > 0; j--) if (items[j].depth < d) { if (hit[j]) return [e]; d = items[j].depth; }
+        for (let j = i + 1; j < items.length && items[j].depth > e.depth; j++) if (hit[j]) return [{ ...e, aside: true }];
+        return [];
+    });
+}
+
 // a picker lists its kind as the kind's own group does: the first page, the rest as the list nears its end
 function argumentSearch(q, mine, signal) {
     const m = mode;
     dropPager(m);
+    // a caller's own list is whole from the start: nothing is asked for, and the text only filters it
+    if (m.spec.items) { waiting = 0; Object.assign(m, { items: m.spec.items.map(ownEntry), itemsFor: '' }); return draw(); }
     const walk = walkFor(m.spec.kind, q, signal, m.direct);
     // a text argument lists nothing: what is typed is the answer
     if (!walk) { Object.assign(m, { walk: null, items: [], itemsFor: q, next: null }); return draw(); }
@@ -534,12 +560,19 @@ async function draw(keep = false) {
     } else if (mode?.kind === 'arg') {
         const spec = mode.spec;
         // a caller's word on a row (Linked, Bound) is its status; a row's own hint tells of its own open, which is not this pick
-        const items = (mode.items || []).filter(e => mode.itemsFor === q || ownWords(e, q)).map(e => ({ ...e, group: e.kind, status: markOf(spec, e), detail: '' }));
+        const own = !!spec.items;
+        // a caller's own list carries its own words and headings: no kind heading, and its rows keep their nesting under a text
+        const items = (own ? nestedMatches(mode.items || [], q) : (mode.items || []).filter(e => mode.itemsFor === q || ownWords(e, q)))
+            .map(e => ({ ...e, group: own ? '' : e.kind, status: own ? e.status : markOf(spec, e), detail: '' }));
         const free = q && (spec.kind === 'text' || (spec.free && !items.some(e => e.title.toLowerCase() === q.toLowerCase())));
-        shown = [
-            ...(free ? [{ kind: 'action', group: 'action', id: `free:${q}`, title: spec.kind === 'text' ? `${spec.title} "${q.slice(0, 60)}"` : `${spec.title}: "${q.slice(0, 40)}"`, icon: 'fa-solid fa-arrow-turn-down', free: q }] : []),
-            ...items,
-        ];
+        const typed = free ? [{
+            kind: 'action', group: own ? '' : 'action', id: `free:${q}`, icon: spec.freeIcon || 'fa-solid fa-arrow-turn-down', free: q,
+            title: typedTitle(spec, q),
+        }] : [];
+        // in a caller's list the typed row comes last: Enter picks what matches, and makes a new one only when nothing does
+        shown = own ? [...items, ...typed] : [...typed, ...items];
+        // a heading kept only to stand over a match is not where Enter starts
+        if (own && !keptId && at === 0) at = Math.max(0, shown.findIndex(e => !e.aside));
     } else if (mode?.kind === 'group') {
         const g = mode.group;
         // a server's group in the order it answered, pages appended; the page's own entries ranked, uncapped
@@ -579,7 +612,7 @@ function paintList(stay = false) {
             : !mode && e.arg ? '<span class="cl-palette-hint"><kbd class="cl-kbd">Enter</kbd> continue</span>' : '';
         const hint = more.replace(/<button[\s\S]*<\/button>/, '');
         const button = more.match(/<button[\s\S]*<\/button>/)?.[0] || '';
-        return `${head}<li class="cl-palette-item${e.danger ? ' is-danger' : ''}${e.kind === 'message' ? ' is-message' : ''}${e.kind === 'entry' ? ' is-entry' : ''}" role="presentation" data-at="${i}"><div class="cl-palette-option" role="option" id="cl-palette-opt-${i}" aria-selected="false">${pic}<span class="cl-palette-text"><span class="cl-palette-title">${e.titleHtml ?? esc(e.title)}</span>${e.note ? `<span class="cl-palette-note">${esc(e.note)}</span>` : ''}</span>${statusHtml(e)}${hint}</div>${button}</li>`;
+        return `${head}<li class="cl-palette-item${e.danger ? ' is-danger' : ''}${e.kind === 'message' ? ' is-message' : ''}${e.kind === 'entry' ? ' is-entry' : ''}${e.depth ? ' is-nested' : ''}${e.tone ? ` is-tone-${e.tone === 'b' ? 'b' : 'a'}` : ''}" role="presentation" data-at="${i}"><div class="cl-palette-option" role="option" id="cl-palette-opt-${i}" aria-selected="false">${pic}<span class="cl-palette-text"><span class="cl-palette-title">${e.titleHtml ?? esc(e.title)}</span>${e.note ? `<span class="cl-palette-note">${esc(e.note)}</span>` : ''}</span>${statusHtml(e)}${hint}</div>${button}</li>`;
     }).join('') + (coming ? '<li class="cl-palette-empty" role="presentation">Loading more</li>' : '')
         + (partialText({ waiting, failed: amiss }) ? `<li class="cl-palette-empty" role="presentation">${partialText({ waiting, failed: amiss })}</li>` : '')
         : `<li class="cl-palette-empty" role="presentation">${emptyText({ waiting: waiting || (coming ? 1 : 0), failed: amiss, prompt: !!mode && mode.kind !== 'actions' && !input.value.trim(), none })}</li>`;
@@ -667,9 +700,13 @@ function paintPreview() {
             <div class="cl-palette-pv-title">${esc(e.title)}</div><div class="cl-palette-pv-note">${esc([e.note, d.messageCount ? `${d.messageCount} messages` : '', when].filter(Boolean).join(', '))}</div>
             ${d.lastMes ? `<p class="cl-palette-pv-text">${esc(String(d.lastMes).slice(0, 300))}</p>` : ''}`;
     } else {
+        // a caller's own row may say what it holds, a line each
+        const lines = (e.lines || []).slice(0, PREVIEW_LINES);
+        const rest = (e.lines || []).length - lines.length;
         body = `<span class="cl-palette-pv-icon"><i class="${esc(e.icon || 'fa-solid fa-circle')}" aria-hidden="true"></i></span>
             <div class="cl-palette-pv-title">${esc(e.title)}</div>${e.note ? `<div class="cl-palette-pv-note">${esc(e.note)}</div>` : ''}${statusHtml(e)}
-            ${e.detail ? `<p class="cl-palette-pv-text">${esc(String(e.detail).slice(0, 300))}</p>` : ''}`;
+            ${e.detail ? `<p class="cl-palette-pv-text">${esc(String(e.detail).slice(0, 300))}</p>` : ''}
+            ${lines.length ? `<ul class="cl-palette-pv-lines">${lines.map(l => `<li>${esc(l)}</li>`).join('')}${rest > 0 ? `<li class="cl-palette-pv-rest">and ${rest} more</li>` : ''}</ul>` : ''}`;
     }
     previewEl.innerHTML = body;
 }
@@ -695,6 +732,8 @@ function setMode(next, placeholder, { text = '' } = {}) {
     chipEl.textContent = !next ? '' : next.kind === 'arg' ? next.spec.title : next.kind === 'group' ? groupLabel(next.group) : next.entry.title;
     input.value = text;
     input.placeholder = placeholder;
+    // a caller's list may wear its screen's two colours on its rows' icons; any other mode wears none
+    ['a', 'b'].forEach((k, i) => box.style.setProperty(`--cl-palette-tone-${k}`, next?.spec?.tones?.[i] || ''));
     at = 0;
     searchNow();
     if (!CoreAPI.isMobileMode()) input.focus();
@@ -731,13 +770,19 @@ async function openMore(entry) {
 function openArg(spec, { direct = false } = {}) {
     const from = mode?.kind === 'group' ? mode : null;
     if (!mode) searchText = input.value;
-    setMode({ kind: 'arg', spec, items: [], prev: from, prevText: input.value, direct }, spec.kind === 'text' ? 'Type what to search for' : `Pick a ${spec.kind}${spec.free ? ', or type a new one' : ''}`);
+    setMode({ kind: 'arg', spec, items: [], prev: from, prevText: input.value, direct }, spec.placeholder || (spec.kind === 'text' ? 'Type what to search for' : `Pick a ${spec.kind}${spec.free ? ', or type a new one' : ''}`));
 }
 
 // a caller's word for a row; a mark that throws marks nothing, and the list is still drawn
 const markOf = (spec, e) => { try { return String(spec.mark?.(pickedValue(spec, e)) || ''); } catch { return ''; } };
 
-// what a picker answers for a listed row: a tag's name, a lorebook's or a character's row
+// the typed row's title: the caller's words for it, or the picker's own where it has none or its own throw
+const typedTitle = (spec, q) => {
+    if (spec.freeTitle) try { return String(spec.freeTitle(q.slice(0, 60))); } catch { /* the picker's own, below */ }
+    return spec.kind === 'text' ? `${spec.title} "${q.slice(0, 60)}"` : `${spec.title}: "${q.slice(0, 40)}"`;
+};
+
+// what a picker answers for a listed row: a tag's name, a lorebook's or a character's row, a caller's own item
 const pickedValue = (spec, e) => (spec.kind === 'tag' ? e.title : spec.kind === 'lorebook' ? e.data || { name: e.title } : e.data || { id: e.ref?.id });
 
 async function runAt(i) {
@@ -921,9 +966,9 @@ export function close() {
 }
 
 /**
- * The palette opened on one of its pickers, for another screen: a character, a lorebook or a tag by search.
- * @param {{kind: 'character'|'lorebook'|'tag', title: string, mark?: (value: object|string) => string}} spec what to pick, the chip the field wears, and a word for a listed row
- * @returns {Promise<object|string|null>} what the reader picked (a character's or a lorebook's row, a tag's name); null when they left it
+ * The palette opened on one of its pickers, for another screen: a character, a lorebook, a tag, or one of the caller's own rows.
+ * @param {{kind: 'character'|'lorebook'|'tag'|'choice', title: string, mark?: (value: object|string) => string, items?: object[], placeholder?: string, free?: boolean, freeTitle?: (text: string) => string, freeIcon?: string, tones?: string[]}} spec what to pick, the chip the field wears, and a word for a listed row; for 'choice', items are the rows ({ id, title, note, icon, depth, tone, status, lines })
+ * @returns {Promise<object|string|null>} what the reader picked (a character's or a lorebook's row, a tag's name, the caller's own item, or the text typed for a new one); null when they left it
  */
 export function pick(spec) {
     return new Promise((resolve) => {

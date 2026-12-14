@@ -2,7 +2,7 @@
 
 import CoreAPI from '../../core-api.js';
 import { ProviderBase } from '../provider-interface.js';
-import { importFromPng, proxiedUrl, hasBrowserEndpoint, classifyErrorPage, parseProviderUrl, decodeHtmlEntities } from '../provider-utils.js';
+import { importFromPng, proxiedUrl, hasBrowserEndpoint, classifyErrorPage, parseProviderUrl, decodeHtmlEntities, siteFetch } from '../provider-utils.js';
 import jannyBrowseView from './janny-browse.js';
 import {
     JANNY_IMAGE_BASE,
@@ -79,7 +79,7 @@ function isValidCharacterHtml(html) {
 // ========================================
 
 async function serverProxyFetchHtml(url, signal = null) {
-    const r = await fetch(proxiedUrl(url), { headers: { 'Accept': 'text/html,application/xhtml+xml,*/*' }, signal });
+    const r = await siteFetch(proxiedUrl(url), { headers: { 'Accept': 'text/html,application/xhtml+xml,*/*' }, signal });
     // read before the status is judged: Cloudflare serves its challenge at 403, and "HTTP
     // 403" alone hides the one cause the reader can act on
     const html = await r.text();

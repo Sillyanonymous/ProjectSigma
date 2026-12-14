@@ -9,7 +9,7 @@ import {
     syncSortStandIn, CREATOR_SORT_STANDIN, setFilterCount,
 } from '../browse-view.js';
 import CoreAPI from '../../core-api.js';
-import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, importThroughCommand, proxiedUrl, readJsonClassified, renderBrowseError, definitionFailedNotice } from '../provider-utils.js';
+import { IMG_PLACEHOLDER, formatNumber, BROWSE_PURIFY_CONFIG, skeletonLines, deferRender, deferCall, isMobileMode, importThroughCommand, proxiedUrl, readJsonClassified, renderBrowseError, definitionFailedNotice, siteFetch } from '../provider-utils.js';
 import {
     fetchChubMetadata,
     CHUB_API_BASE,
@@ -19,6 +19,7 @@ import {
     extractNodes,
     normalizeChubToken,
     savedChubToken,
+    fetchChubTagIndex,
 } from './chub-api.js';
 
 // ========================================
@@ -29,7 +30,6 @@ import {
 const {
     onElement: on,
     showElement: show,
-    hideElement: hide,
     hideModal,
     debugLog,
     showToast,
@@ -37,7 +37,6 @@ const {
     safePurify,
     formatRichText,
     sanitizeTaglineHtml,
-    renderLoadingState,
     renderSkeletonGrid,
     getSetting,
     setSetting,
@@ -121,17 +120,15 @@ let chubViewMode = 'browse'; // 'browse' or 'timeline'
 let chubAuthorFilter = null; // Username to filter by
 let chubAuthorSort = 'id'; // Sort for author view (id = newest)
 let chubTimelineCharacters = [];
-let chubTimelinePage = 1; // the next page of the source the list came from
+let chubTimelinePage = 1; // the feed's next page
 let chubTimelineHasMore = true;
-let chubTimelineLoadedFrom = null; // 'feed' or 'creators': the source the loaded list came from
-let chubTimelineSort = 'newest'; // Sort for the joined timeline (client-side); the feed keeps its own order
 let chubUserFavoriteIds = new Set(); // Cache of user's favorited character IDs
 let chubFavoriteIdsFetchedAt = 0;    // lets per-card reads reuse the Set instead of refetching 500 rows
 let chubTimelineLoadInFlight = false;
 // the timeline paints this many cards at a time, revealing more from what it fetched before it asks for more
 const CHUB_TIMELINE_WINDOW = 96;
-let chubTimelineHidden = 0; // sorted timeline cards not painted yet
-let chubTimelineSorted = null; // the last filter and sort, reused by a reveal while the list stands
+let chubTimelineHidden = 0; // timeline cards not painted yet
+let chubTimelineKept = null; // the last filter's result, reused by a reveal while the list stands
 let chubTimelineLoadGen = 0; // bumped by every fresh load and every reset; a load from an older one discards what it fetched
 let chubTimelineNextPageOut = false; // the load in flight is a next page: a fresh load may take over from it
 let chubCardLookup = new Map();
@@ -165,8 +162,9 @@ function buildChubLookup(targetMap, characters) {
     }
 }
 
-// Dynamic tags - populated from ChubAI API
-let chubPopularTags = [];
+// ChubAI's tag index, the tags on the most cards first, read once a session; and its names for a lookup
+let chubTagIndex = [];
+let chubTagNames = new Set();
 let chubTagsLoading = false;
 let chubTagsLoaded = false;
 
@@ -237,7 +235,7 @@ class ChubBrowseView extends BrowseView {
         }
 
         try {
-            const response = await fetch(`${CHUB_API_BASE}/api/follow/${username}`, {
+            const response = await siteFetch(`${CHUB_API_BASE}/api/follow/${username}`, {
                 method: 'POST',
                 headers: { ...getChubHeaders(true), 'Content-Type': 'application/json' },
             });
@@ -255,7 +253,7 @@ class ChubBrowseView extends BrowseView {
     async unfollowCreator(id) {
         if (!savedChubToken()) return false;
         try {
-            const response = await fetch(`${CHUB_API_BASE}/api/follow/${id}`, {
+            const response = await siteFetch(`${CHUB_API_BASE}/api/follow/${id}`, {
                 method: 'DELETE',
                 headers: getChubHeaders(true),
             });
@@ -296,7 +294,6 @@ class ChubBrowseView extends BrowseView {
             filters: 'chubFiltersBtn',
             nsfw: 'chubNsfwToggle',
             refresh: 'refreshChubBtn',
-            timelineSort: chubTimelineJoined() ? 'chubTimelineSortHeader' : undefined,
             modeBrowseSelector: '.browse-view-btn[data-chub-view="browse"]',
             modeFollowSelector: '.browse-view-btn[data-chub-view="timeline"]',
             modeBtnClass: 'browse-view-btn',
@@ -321,16 +318,7 @@ class ChubBrowseView extends BrowseView {
                 { value: 'random', label: 'Random' },
             ],
             // the feed has one order, so its timeline offers no default sort (as janitorai's following feed)
-            followingSortOptions: !chubTimelineJoined() ? [] : [
-                { value: 'newest', label: 'Newest Created' },
-                { value: 'updated', label: 'Recently Updated' },
-                { value: 'oldest', label: 'Oldest First' },
-                { value: 'name_asc', label: 'Name A-Z' },
-                { value: 'name_desc', label: 'Name Z-A' },
-                { value: 'downloads', label: 'Most Downloads' },
-                { value: 'favorites', label: 'Most Favorites' },
-                { value: 'rating', label: 'Top Rated' },
-            ],
+            followingSortOptions: [],
             viewModes: [
                 { value: 'browse', label: 'Browse' },
                 { value: 'timeline', label: 'Following' },
@@ -376,18 +364,6 @@ class ChubBrowseView extends BrowseView {
                         <option value="random" data-icon="fa-solid fa-shuffle">Random</option>
                     </optgroup>
                 </select>
-
-                <!-- Timeline Sort (Following mode) -->
-                <select id="chubTimelineSortHeader" class="glass-select hidden" title="Sort timeline">
-                    <option value="newest" data-icon="fa-solid fa-calendar-plus">Newest Created</option>
-                    <option value="updated" data-icon="fa-solid fa-clock-rotate-left">Recently Updated</option>
-                    <option value="oldest" data-icon="fa-solid fa-hourglass">Oldest First</option>
-                    <option value="name_asc" data-icon="fa-solid fa-arrow-down-a-z">Name A-Z</option>
-                    <option value="name_desc" data-icon="fa-solid fa-arrow-up-z-a">Name Z-A</option>
-                    <option value="downloads" data-icon="fa-solid fa-download">Most Downloads</option>
-                    <option value="favorites" data-icon="fa-solid fa-heart">Most Favorites</option>
-                    <option value="rating" data-icon="fa-solid fa-star">Top Rated</option>
-                </select>
             </div>
 
             <!-- Tags & Advanced Filters -->
@@ -402,7 +378,7 @@ class ChubBrowseView extends BrowseView {
                             <i class="fa-solid fa-rotate-left"></i>
                         </button>
                     </div>
-                    <div class="browse-tags-list" id="chubTagsList">
+                    <div class="browse-tags-list browse-tags-windowed" id="chubTagsList">
                         <div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>
                     </div>
                     <hr class="browse-filter-divider" id="chubAdvancedDivider">
@@ -762,10 +738,6 @@ class ChubBrowseView extends BrowseView {
                 chubDiscoveryPreset = defaults.sort;
                 const el = document.getElementById('chubDiscoveryPreset');
                 if (el) el.value = defaults.sort;
-            } else {
-                chubTimelineSort = defaults.sort;
-                const el = document.getElementById('chubTimelineSortHeader');
-                if (el) el.value = defaults.sort;
             }
         }
     }
@@ -778,7 +750,7 @@ class ChubBrowseView extends BrowseView {
         chubCharacters = [];
         chubTimelineCharacters = [];
         chubTimelineHidden = 0;
-        chubTimelineSorted = null;
+        chubTimelineKept = null;
         chubCurrentPage = 1;
         chubHasMore = true;
         chubIsLoading = false;
@@ -787,7 +759,6 @@ class ChubBrowseView extends BrowseView {
         chubSelectedChar = null;
         chubTimelinePage = 1;
         chubTimelineHasMore = true;
-        chubTimelineLoadedFrom = null;
         chubTimelineLoadInFlight = false;
         chubTimelineLoadGen++;
     }
@@ -871,8 +842,7 @@ class ChubBrowseView extends BrowseView {
                 timeline: {
                     sectionId: 'chubTimelineSection',
                     gridId: 'chubTimelineGrid',
-                    // a list from the other source (the setting changed since) is no data: the next entry loads afresh
-                    hasData: () => chubTimelineCharacters.length > 0 && chubTimelineLoadedFrom === chubTimelineSource(),
+                    hasData: () => chubTimelineCharacters.length > 0,
                     // any non-append load starts again from page 1; an append reveals fetched cards before it fetches the next page
                     load: (o) => !o?.append ? loadChubTimeline(true) : chubTimelineHidden > 0 ? Promise.resolve(renderChubTimeline(true)) : loadMoreChubTimeline(),
                     render: () => renderChubTimeline(),
@@ -917,15 +887,13 @@ function initChubView() {
 
     // Sync dropdown values with JS state (browser may cache old form values)
     const discoveryPresetEl = document.getElementById('chubDiscoveryPreset');
-    const timelineSortEl = document.getElementById('chubTimelineSortHeader');
     const authorSortEl = document.getElementById('chubAuthorSortSelect');
     const sortDirectionEl = document.getElementById('chubSortDirection');
     
     if (discoveryPresetEl) discoveryPresetEl.value = chubDiscoveryPreset;
-    if (timelineSortEl) timelineSortEl.value = chubTimelineSort;
     if (authorSortEl) authorSortEl.value = chubAuthorSort;
     
-    for (const el of [discoveryPresetEl, timelineSortEl, authorSortEl, sortDirectionEl]) {
+    for (const el of [discoveryPresetEl, authorSortEl, sortDirectionEl]) {
         if (el) CoreAPI.initCustomSelect(el);
     }
     
@@ -1062,13 +1030,6 @@ function initChubView() {
         chubBrowseView.reload({ append: true });
     });
     
-    // Timeline sort dropdown (header only)
-    on('chubTimelineSortHeader', 'change', (e) => {
-        chubTimelineSort = e.target.value;
-        debugLog('[ChubTimeline] Sort changed to:', chubTimelineSort);
-        renderChubTimeline();
-    });
-    
     // Author sort dropdown
     on('chubAuthorSortSelect', 'change', (e) => {
         chubAuthorSort = e.target.value;
@@ -1135,9 +1096,7 @@ function initChubView() {
     
     updateNsfwToggleState();
     
-    if (!chubTagsLoaded && !chubTagsLoading) {
-        fetchChubPopularTags();
-    }
+    loadChubTagIndex();
     
     debugLog('ChubAI view initialized');
 }
@@ -1222,129 +1181,31 @@ export function openChubTokenModal() {
     modal.classList.remove('hidden');
     window.pushOverlayGuard?.();
     
-    if (!chubTagsLoaded && !chubTagsLoading) {
-        fetchChubPopularTags();
-    }
+    loadChubTagIndex();
 }
 
-/**
- * Popular tags, aggregated from top characters across several rankings for variety.
- */
-async function fetchChubPopularTags() {
+/** ChubAI's tag index into the tags dropdown, once a session; a read that failed is asked again when the dropdown next opens. */
+async function loadChubTagIndex() {
     if (chubTagsLoading || chubTagsLoaded) return;
-    
     chubTagsLoading = true;
-    
     try {
-        const headers = getChubHeaders(true);
-        const PAGES_PER_SORT = 2;
-        
-        // Fetch all sort orders in parallel; pages within each are sequential
-        const sortOrders = ['download_count', 'id', 'rating', 'default'];
-        const results = await Promise.all(sortOrders.map(async (sortOrder) => {
-            const chars = [];
-            for (let page = 1; page <= PAGES_PER_SORT; page++) {
-                try {
-                    const params = new URLSearchParams({
-                        search: '',
-                        first: '200',
-                        page: page.toString(),
-                        sort: sortOrder,
-                        nsfw: 'true',
-                        nsfl: 'true',
-                        include_forks: 'false',
-                        min_tokens: '50'
-                    });
-                    
-                    const response = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
-                        method: 'GET',
-                        headers
-                    });
-                    
-                    if (!response.ok) break;
-                    
-                    const data = await response.json();
-                    const characters = extractNodes(data);
-                    if (characters.length === 0) break;
-                    chars.push(...characters);
-                } catch (err) {
-                    console.warn(`[ChubTags] Failed to fetch sort=${sortOrder} page=${page}:`, err);
-                    break;
-                }
-            }
-            return chars;
-        }));
-        
-        const tagCounts = new Map();
-        let totalChars = 0;
-        for (const chars of results) {
-            totalChars += chars.length;
-            for (const char of chars) {
-                for (const tag of (char.topics || [])) {
-                    const normalized = tag.toLowerCase().trim();
-                    if (normalized && normalized.length > 1 && normalized.length < 40) {
-                        tagCounts.set(normalized, (tagCounts.get(normalized) || 0) + 1);
-                    }
-                }
-            }
-        }
-        
-        const sortedTags = [...tagCounts.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 1000)
-            .map(([tag]) => tag);
-        
-        if (sortedTags.length > 0) {
-            chubPopularTags = sortedTags;
+        const tags = await fetchChubTagIndex();
+        if (tags.length > 0) {
+            chubTagIndex = tags;
+            chubTagNames = new Set(tags);
             chubTagsLoaded = true;
         }
-        
-        debugLog(`[ChubTags] Loaded ${chubPopularTags.length} unique tags from ${totalChars} characters`);
-        
+        debugLog(`[ChubTags] ${tags.length} tags from the index`);
     } catch (error) {
-        console.error('[ChubTags] Error fetching popular tags:', error);
+        console.error('[ChubTags] Error fetching the tag index:', error);
     } finally {
         chubTagsLoading = false;
-        
         // If the tags dropdown is already open, refresh it live
         const dropdown = document.getElementById('chubTagsDropdown');
         if (dropdown && !dropdown.classList.contains('hidden')) {
             const searchInput = document.getElementById('chubTagsSearchInput');
             renderChubTagsDropdownList(searchInput?.value || '');
         }
-    }
-}
-
-/**
- * Extract popular tags from ChubAI search results
- * Supplements existing tags if not fully loaded yet
- */
-function extractChubTagsFromResults(characters) {
-    if (chubTagsLoaded && chubPopularTags.length >= 250) return;
-    
-    const tagCounts = new Map();
-    
-    for (const tag of chubPopularTags) {
-        tagCounts.set(tag, 10); // Give existing tags a baseline
-    }
-    
-    for (const char of characters) {
-        const topics = char.topics || [];
-        for (const tag of topics) {
-            const normalizedTag = tag.toLowerCase().trim();
-            if (normalizedTag && normalizedTag.length > 1 && normalizedTag.length < 30) {
-                tagCounts.set(normalizedTag, (tagCounts.get(normalizedTag) || 0) + 1);
-            }
-        }
-    }
-    
-    const sortedTags = [...tagCounts.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 600)
-        .map(([tag]) => tag);
-    
-    if (sortedTags.length > chubPopularTags.length) {
-        chubPopularTags = sortedTags;
     }
 }
 
@@ -1389,9 +1250,6 @@ function addCustomChubTagFilter(tagText) {
     const normalized = tagText.toLowerCase().trim();
     if (!normalized || normalized.length < 2) return;
 
-    if (!chubPopularTags.includes(normalized)) {
-        chubPopularTags.unshift(normalized);
-    }
     chubTagFilters.set(normalized, 'include');
 
     const searchInput = document.getElementById('chubTagsSearchInput');
@@ -1420,6 +1278,7 @@ function initChubTagsDropdown() {
         dropdown.classList.toggle('hidden');
         
         if (wasHidden) {
+            loadChubTagIndex();
             renderChubTagsDropdownList();
             // Skip auto-focus on mobile - it spawns the virtual keyboard
             if (!isMobileMode()) {
@@ -1437,6 +1296,16 @@ function initChubTagsDropdown() {
     searchInput?.addEventListener('input', debounce(() => {
         renderChubTagsDropdownList(searchInput.value);
     }, 150));
+
+    // one handler for the list: its rows are drawn and dropped as it scrolls
+    const tagsList = document.getElementById('chubTagsList');
+    tagsList?.addEventListener('click', (e) => {
+        const row = e.target.closest('.browse-tag-filter-item');
+        if (!row || !tagsList.contains(row)) return;
+        if (row.dataset.customTag) addCustomChubTagFilter(row.dataset.customTag);
+        // a tag's row answers on its button and its name, never on the room around them
+        else if (e.target.closest('.browse-tag-state-btn, .tag-label')) cycleChubTag(row);
+    });
 
     // Enter key adds typed tag directly as a filter
     searchInput?.addEventListener('keydown', (e) => {
@@ -1508,107 +1377,63 @@ function triggerChubReloadDebounced() {
     }, 500);
 }
 
-/**
- * Render the tag list in the dropdown with tri-state buttons
- */
+/** One row of the tags list: a tag by its name, or the typed text's "add as filter" row ({ add }). */
+function buildChubTagRow(item) {
+    const row = document.createElement('div');
+    if (typeof item === 'string') {
+        row.className = 'browse-tag-filter-item';
+        row.dataset.tag = item;
+        row.innerHTML = `${tagStateButtonHtml(chubTagFilters.get(item) || 'neutral')}<span class="tag-label" title="${escapeHtml(item)}">${escapeHtml(item)}</span>`;
+    } else {
+        row.className = 'browse-tag-filter-item browse-tag-custom-add';
+        row.dataset.customTag = item.add;
+        row.innerHTML = `<button class="browse-tag-state-btn state-include" aria-label="Add as filter"><i class="fa-solid fa-plus"></i></button><span class="tag-label">Add <strong>${escapeHtml(item.add)}</strong> as filter</span>`;
+    }
+    return row;
+}
+
+/** A drawn row's tag cycled through included, shut out and neither. */
+function cycleChubTag(row) {
+    const tag = row.dataset.tag;
+    const current = chubTagFilters.get(tag) || 'neutral';
+    const next = current === 'neutral' ? 'include' : current === 'include' ? 'exclude' : 'neutral';
+    if (next === 'neutral') chubTagFilters.delete(tag);
+    else chubTagFilters.set(tag, next);
+    updateTagStateButton(row.querySelector('.browse-tag-state-btn'), next);
+    updateChubTagsButtonState();
+    triggerChubReloadDebounced();
+}
+
+/** Render the tag list with tri-state buttons: every match is listed, and the windowed list draws those in view. */
 function renderChubTagsDropdownList(filter = '') {
     const container = document.getElementById('chubTagsList');
     if (!container) return;
-    
+    const list = container._virtualList || CoreAPI.makeVirtualList(container, buildChubTagRow);
+
     if (chubTagsLoading) {
+        list.set([]);
         container.innerHTML = '<div class="browse-tags-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading tags...</div>';
         return;
     }
-    
-    if (chubPopularTags.length === 0) {
-        if (!chubTagsLoaded) {
-            fetchChubPopularTags().then(() => renderChubTagsDropdownList(filter));
-        } else {
-            container.innerHTML = '<div class="browse-tags-empty">No tags available</div>';
-        }
-        return;
-    }
-    
-    // Filter tags
+
     const filterLower = filter.toLowerCase();
-    const filteredTags = filter
-        ? chubPopularTags.filter(tag => tag.toLowerCase().includes(filterLower))
-        : chubPopularTags;
+    const matches = (name) => !filterLower || name.includes(filterLower);
+    // the tags picked come first, in the index or typed in; then the index's own order, the most cards first
+    const lead = [...chubTagFilters.keys()].filter(matches).sort((a, b) => a.localeCompare(b));
+    // the tag typed in full is drawn whatever its place in the index: a short name sits under hundreds that hold it
+    if (chubTagNames.has(filterLower) && !chubTagFilters.has(filterLower)) lead.push(filterLower);
+    const led = new Set(lead);
+    const rows = lead.concat(chubTagIndex.filter(tag => !led.has(tag) && matches(tag)));
 
-    const hasExactMatch = filter && filteredTags.some(t => t.toLowerCase() === filterLower);
-    const showCustomAdd = filter && filterLower.length >= 2 && !hasExactMatch;
-    
-    if (filteredTags.length === 0 && !showCustomAdd) {
-        container.innerHTML = '<div class="browse-tags-empty">No matching tags</div>';
-        return;
-    }
-    
-    // Sort: active filters first, then alphabetically
-    const sortedTags = [...filteredTags].sort((a, b) => {
-        const aState = chubTagFilters.get(a);
-        const bState = chubTagFilters.get(b);
-        if (aState && !bState) return -1;
-        if (!aState && bState) return 1;
-        return a.localeCompare(b);
-    });
-    
     // "Add as filter" row when typed text isn't in the list
-    const customAddHtml = showCustomAdd ? `
-        <div class="browse-tag-filter-item browse-tag-custom-add" data-custom-tag="${escapeHtml(filterLower)}">
-            <button class="browse-tag-state-btn state-include" aria-label="Add as filter"><i class="fa-solid fa-plus"></i></button>
-            <span class="tag-label">Add <strong>${escapeHtml(filterLower)}</strong> as filter</span>
-        </div>
-    ` : '';
+    const hasExactMatch = chubTagNames.has(filterLower) || chubTagFilters.has(filterLower);
+    if (filterLower.length >= 2 && !hasExactMatch) rows.unshift({ add: filterLower });
 
-    container.innerHTML = customAddHtml + sortedTags.map(tag => {
-        const state = chubTagFilters.get(tag) || 'neutral';
-        
-        return `
-            <div class="browse-tag-filter-item" data-tag="${escapeHtml(tag)}">
-                ${tagStateButtonHtml(state)}
-                <span class="tag-label">${escapeHtml(tag)}</span>
-            </div>
-        `;
-    }).join('');
-    
-    // Custom-add row click handler
-    container.querySelector('.browse-tag-custom-add')?.addEventListener('click', () => {
-        addCustomChubTagFilter(filterLower);
-    });
-
-    container.querySelectorAll('.browse-tag-filter-item').forEach(item => {
-        const tag = item.dataset.tag;
-        const stateBtn = item.querySelector('.browse-tag-state-btn');
-        const label = item.querySelector('.tag-label');
-        
-        const cycleState = () => {
-            const current = chubTagFilters.get(tag) || 'neutral';
-            let newState;
-            
-            // Cycle: neutral -> include -> exclude -> neutral
-            if (current === 'neutral') {
-                newState = 'include';
-                chubTagFilters.set(tag, 'include');
-            } else if (current === 'include') {
-                newState = 'exclude';
-                chubTagFilters.set(tag, 'exclude');
-            } else {
-                newState = 'neutral';
-                chubTagFilters.delete(tag);
-            }
-            
-            updateTagStateButton(stateBtn, newState);
-            updateChubTagsButtonState();
-            triggerChubReloadDebounced();
-        };
-        
-        stateBtn?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            cycleState();
-        });
-        
-        label?.addEventListener('click', cycleState);
-    });
+    // a new list starts at its top; with nothing to list, the list says why
+    if (!list.set(rows)) {
+        const why = chubTagsLoaded ? 'No matching tags' : 'Tags could not be loaded';
+        container.innerHTML = `<div class="browse-tags-empty">${why}</div>`;
+    }
 }
 
 /**
@@ -1641,18 +1466,14 @@ const CHUB_TIMELINE_STANDIN = Object.freeze({ label: 'Latest Updates', icon: 'fa
 function setChubModeChrome(mode) {
     const browse = mode === 'browse';
     const discoveryPreset = document.getElementById('chubDiscoveryPreset');
-    const timelineSortHeader = document.getElementById('chubTimelineSortHeader');
     const dpTarget = discoveryPreset?._customSelect?.container || discoveryPreset;
-    const tsTarget = timelineSortHeader?._customSelect?.container || timelineSortHeader;
     // the username query never reads the preset, so the scope hides it too
     const scoped = browse && !!chubAuthorFilter;
     if (dpTarget) dpTarget.classList.toggle('hidden', !browse || scoped);
-    // the feed has one order, so its timeline takes no sort; the joined timeline sorts what it holds
-    const joined = chubTimelineJoined();
-    if (tsTarget) tsTarget.classList.toggle('hidden', browse || !joined);
-    syncSortStandIn(discoveryPreset, scoped ? CREATOR_SORT_STANDIN : !browse && !joined ? CHUB_TIMELINE_STANDIN : null, [CHUB_TIMELINE_STANDIN, CREATOR_SORT_STANDIN]);
+    // the feed has one order, so the timeline takes no sort: the preset's place says so
+    syncSortStandIn(discoveryPreset, scoped ? CREATOR_SORT_STANDIN : !browse ? CHUB_TIMELINE_STANDIN : null, [CHUB_TIMELINE_STANDIN, CREATOR_SORT_STANDIN]);
     const subtitle = document.getElementById('chubTimelineSubtitle');
-    if (subtitle) subtitle.textContent = joined ? 'Newest characters from every creator you follow' : 'Latest updates from creators and tags you follow';
+    if (subtitle) subtitle.textContent = 'Latest updates from creators and tags you follow';
     // the timeline takes no direction, token range or score: those rows grey there, saying why, and keep their own title for browse
     for (const row of document.querySelectorAll('#chubAdvancedOptions .browse-advanced-option')) {
         row.classList.toggle('browse-option-disabled', !browse);
@@ -1676,11 +1497,8 @@ function switchChubViewMode(mode) {
 }
 
 // ============================================================================
-// CHUBAI TIMELINE (Chub's own feed; every followed creator merged when chubTimelineJoined is on)
+// CHUBAI TIMELINE (Chub's own feed)
 // ============================================================================
-
-const chubTimelineJoined = () => getSetting('chubTimelineJoined') === true;
-const chubTimelineSource = () => (chubTimelineJoined() ? 'creators' : 'feed');
 
 // the feed carries every kind a followed creator posts: a character is user/slug, the rest sit under their kind (lorebooks/, presets/ etc)
 function isChubTimelineCharacter(node) {
@@ -1695,48 +1513,13 @@ function isChubTimelineCharacter(node) {
  */
 async function fetchChubFeedPage(page) {
     const params = new URLSearchParams({ page: String(page), count: 'false', nsfw: String(chubNsfwEnabled), nsfl: String(chubNsfwEnabled) });
-    const response = await fetch(`${CHUB_API_BASE}/api/timeline/v1?${params}`, { headers: getChubHeaders(true) });
+    const response = await siteFetch(`${CHUB_API_BASE}/api/timeline/v1?${params}`, { headers: getChubHeaders(true) });
     if (response.status === 401) return null;
     const data = await readJsonClassified(response);
     return (data.data || data).nodes || [];
 }
 
-/**
- * One page of each followed creator's newest characters, 24 a creator; there is more while any creator filled its page.
- * @param {number} page
- * @returns {Promise<{ nodes: object[], more: boolean }|null>} null when ChubAI does not recognize the token
- */
-async function fetchJoinedTimelinePage(page) {
-    const followedAuthors = await fetchMyFollowsList();
-    if (!followedAuthors || followedAuthors.size === 0) return chubFollowsSignedIn === false ? null : { nodes: [], more: false };
-    const PAGE_SIZE = 24;
-    const authors = [...followedAuthors];
-    const nodes = [];
-    let more = false;
-    for (let i = 0; i < authors.length; i += 5) {
-        const results = await Promise.all(authors.slice(i, i + 5).map(async (author) => {
-            try {
-                const params = new URLSearchParams({ username: author, first: String(PAGE_SIZE), page: String(page), sort: 'id', nsfw: String(chubNsfwEnabled), nsfl: String(chubNsfwEnabled), include_forks: 'true' });
-                const response = await fetch(`${CHUB_API_BASE}/search?${params}`, { headers: getChubHeaders(true) });
-                if (!response.ok) {
-                    debugLog(`[ChubTimeline] Error from ${author}: ${response.status}`);
-                    return [];
-                }
-                const data = await response.json();
-                const found = data.nodes || data.data?.nodes || [];
-                if (found.length >= PAGE_SIZE) more = true;
-                return found;
-            } catch (e) {
-                debugLog(`[ChubTimeline] Error fetching from ${author}:`, e.message);
-                return [];
-            }
-        }));
-        for (const found of results) nodes.push(...found);
-    }
-    return { nodes, more };
-}
-
-// a fresh load starts the source the setting names; an append fetches the next page of the source the list came from
+// a fresh load starts the feed at its first page; an append fetches its next
 async function loadChubTimeline(forceRefresh = false, append = false) {
     if (!savedChubToken()) {
         renderTimelineEmpty('login');
@@ -1755,7 +1538,6 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
         chubTimelineHidden = 0;
         chubTimelinePage = 1;
         chubTimelineHasMore = true;
-        chubTimelineLoadedFrom = chubTimelineSource();
     }
     // a load a newer one superseded (or a leave dropped) lands on nothing: its page and its cards are the newer load's to fetch
     const gen = chubTimelineLoadGen;
@@ -1770,25 +1552,13 @@ async function loadChubTimeline(forceRefresh = false, append = false) {
             // the page is claimed before the request, so two appends never ask for the same one
             const page = chubTimelinePage++;
             asking = page;
-            let nodes;
-            if (chubTimelineLoadedFrom === 'creators') {
-                const got = await fetchJoinedTimelinePage(page);
-                if (gen !== chubTimelineLoadGen) return;
-                if (got === null) {
-                    renderTimelineEmpty('login');
-                    return;
-                }
-                nodes = got.nodes;
-                chubTimelineHasMore = got.more;
-            } else {
-                nodes = await fetchChubFeedPage(page);
-                if (gen !== chubTimelineLoadGen) return;
-                if (nodes === null) {
-                    renderTimelineEmpty('login');
-                    return;
-                }
-                chubTimelineHasMore = nodes.length > 0;
+            const nodes = await fetchChubFeedPage(page);
+            if (gen !== chubTimelineLoadGen) return;
+            if (nodes === null) {
+                renderTimelineEmpty('login');
+                return;
             }
+            chubTimelineHasMore = nodes.length > 0;
             await chubBrowseView.probeHits(nodes);
             if (gen !== chubTimelineLoadGen) return;
 
@@ -1893,74 +1663,6 @@ function renderTimelineEmpty(reason) {
     reportChubTimelinePage();
 }
 
-/**
- * Sort timeline characters based on the current sort option (client-side)
- */
-function sortTimelineCharacters(characters) {
-    switch (chubTimelineSort) {
-        case 'newest':
-            return characters.sort((a, b) => {
-                const dateA = a.createdAt || a.created_at || a.id || 0;
-                const dateB = b.createdAt || b.created_at || b.id || 0;
-                if (typeof dateA === 'string' && typeof dateB === 'string') {
-                    return new Date(dateB) - new Date(dateA);
-                }
-                return dateB - dateA;
-            });
-        case 'updated':
-            return characters.sort((a, b) => {
-                const dateA = a.lastActivityAt || a.last_activity_at || a.updatedAt || a.updated_at || a.createdAt || a.created_at || 0;
-                const dateB = b.lastActivityAt || b.last_activity_at || b.updatedAt || b.updated_at || b.createdAt || b.created_at || 0;
-                if (typeof dateA === 'string' && typeof dateB === 'string') {
-                    return new Date(dateB) - new Date(dateA);
-                }
-                return dateB - dateA;
-            });
-        case 'oldest':
-            return characters.sort((a, b) => {
-                const dateA = a.createdAt || a.created_at || a.id || 0;
-                const dateB = b.createdAt || b.created_at || b.id || 0;
-                if (typeof dateA === 'string' && typeof dateB === 'string') {
-                    return new Date(dateA) - new Date(dateB);
-                }
-                return dateA - dateB;
-            });
-        case 'name_asc':
-            return characters.sort((a, b) => {
-                const nameA = (a.name || '').toLowerCase();
-                const nameB = (b.name || '').toLowerCase();
-                return nameA.localeCompare(nameB);
-            });
-        case 'name_desc':
-            return characters.sort((a, b) => {
-                const nameA = (a.name || '').toLowerCase();
-                const nameB = (b.name || '').toLowerCase();
-                return nameB.localeCompare(nameA);
-            });
-        case 'downloads':
-            // ChubAI's weird naming: starCount is actually downloads
-            return characters.sort((a, b) => {
-                const dlA = a.starCount || 0;
-                const dlB = b.starCount || 0;
-                return dlB - dlA;
-            });
-        case 'rating':
-            return characters.sort((a, b) => {
-                const ratingA = a.rating || 0;
-                const ratingB = b.rating || 0;
-                return ratingB - ratingA;
-            });
-        case 'favorites':
-            return characters.sort((a, b) => {
-                const favA = a.n_favorites || a.nFavorites || 0;
-                const favB = b.n_favorites || b.nFavorites || 0;
-                return favB - favA;
-            });
-        default:
-            return characters;
-    }
-}
-
 function _handleTimelineCardClick(e) {
     if (e.target.closest('.browse-add-token-btn')) { openChubTokenModal(); return; }
     const authorLink = e.target.closest('.browse-card-creator-link');
@@ -1995,11 +1697,11 @@ function renderChubTimeline(appendOnly = false) {
         return false;
     }
 
-    let sortedCharacters;
-    const sorted = chubTimelineSorted;
-    // a reveal reuses the last sort while the list stands; new cards or a full render sort again
-    if (appendOnly && sorted?.from === chubTimelineCharacters && sorted.len === chubTimelineCharacters.length) {
-        sortedCharacters = sorted.list;
+    let timelineCards;
+    const kept = chubTimelineKept;
+    // a reveal reuses the last filter's result while the list stands; new cards or a full render filter again
+    if (appendOnly && kept?.from === chubTimelineCharacters && kept.len === chubTimelineCharacters.length) {
+        timelineCards = kept.list;
     } else {
         const includeTags = [];
         const excludeTags = [];
@@ -2033,15 +1735,15 @@ function renderChubTimeline(appendOnly = false) {
                 return true;
             });
         } else {
-            filteredCharacters = chubTimelineCharacters.slice();
+            filteredCharacters = chubTimelineCharacters;
         }
 
-        sortedCharacters = chubTimelineLoadedFrom === 'creators' ? sortTimelineCharacters(filteredCharacters) : filteredCharacters;
-        chubTimelineSorted = { from: chubTimelineCharacters, len: chubTimelineCharacters.length, list: sortedCharacters };
-        buildChubLookup(chubTimelineLookup, sortedCharacters);
+        timelineCards = filteredCharacters;
+        chubTimelineKept = { from: chubTimelineCharacters, len: chubTimelineCharacters.length, list: timelineCards };
+        buildChubLookup(chubTimelineLookup, timelineCards);
     }
 
-    if (sortedCharacters.length === 0 && chubTimelineCharacters.length > 0) {
+    if (timelineCards.length === 0 && chubTimelineCharacters.length > 0) {
         chubTimelineHidden = 0;
         chubTimelineLookup.clear();
         grid.innerHTML = `
@@ -2057,10 +1759,10 @@ function renderChubTimeline(appendOnly = false) {
 
     const painted = appendOnly ? new Set(Array.from(grid.querySelectorAll('.browse-card[data-full-path]'), c => c.dataset.fullPath)) : null;
     if (painted?.size) {
-        // the next window in sort order: cards a fetch sorted above the fold join at the end, never mid-grid
+        // the next window in the feed's order: cards a fetch brought join at the end, never mid-grid
         const next = [];
         let unpainted = 0;
-        for (const c of sortedCharacters) {
+        for (const c of timelineCards) {
             if (painted.has(getChubFullPath(c))) continue;
             if (next.length < CHUB_TIMELINE_WINDOW) next.push(c);
             unpainted++;
@@ -2072,10 +1774,10 @@ function renderChubTimeline(appendOnly = false) {
         chubTimelineHidden = unpainted - next.length;
     } else {
         chubBrowseView.disconnectImageObserver();
-        const first = sortedCharacters.slice(0, CHUB_TIMELINE_WINDOW);
+        const first = timelineCards.slice(0, CHUB_TIMELINE_WINDOW);
         grid.innerHTML = first.map(char => createChubCard(char)).join('');
         chubBrowseView.observeImages(grid);
-        chubTimelineHidden = sortedCharacters.length - first.length;
+        chubTimelineHidden = timelineCards.length - first.length;
     }
     reportChubTimelinePage();
     return true;
@@ -2129,7 +1831,6 @@ function filterByAuthor(authorName) {
 // Track if we're following the current author
 let chubIsFollowingCurrentAuthor = false;
 let chubMyFollowsList = null; // Cache of who we follow
-let chubFollowsSignedIn = null; // the follows read's verdict on the token: true, false, or null when it could not tell
 let chubMyFollowsToken = null; // the token the cached follows were read with
 let chubFollowsNodeMap = new Map(); // username → node data from follows API
 
@@ -2143,20 +1844,18 @@ async function fetchMyFollowsList(forceRefresh = false) {
     if (!savedChubToken()) return [];
     
     try {
-        const accountResp = await fetch(`${CHUB_API_BASE}/api/account`, {
+        const accountResp = await siteFetch(`${CHUB_API_BASE}/api/account`, {
             headers: getChubHeaders(true)
         });
         
         if (!accountResp.ok) {
             debugLog('[ChubFollow] Could not get account info');
-            chubFollowsSignedIn = accountResp.status === 401 ? false : null;
             return [];
         }
         
         const accountData = await accountResp.json();
         // an unrecognized token answers an anonymous account, its id zero or below
-        chubFollowsSignedIn = Number(accountData.id ?? accountData.data?.id) > 0;
-        if (!chubFollowsSignedIn) return [];
+        if (!(Number(accountData.id ?? accountData.data?.id) > 0)) return [];
         
         // API returns user_name (with underscore), not username
         const myUsername = accountData.user_name || accountData.name || accountData.username || 
@@ -2167,7 +1866,7 @@ async function fetchMyFollowsList(forceRefresh = false) {
             return [];
         }
         
-        const followsResp = await fetch(`${CHUB_API_BASE}/api/follows/${myUsername}?page=1`, {
+        const followsResp = await siteFetch(`${CHUB_API_BASE}/api/follows/${myUsername}?page=1`, {
             headers: getChubHeaders(true)
         });
         
@@ -2195,7 +1894,7 @@ async function fetchMyFollowsList(forceRefresh = false) {
         const totalCount = followsData.count || 0;
         let page = 2;
         while (followedUsernames.size < totalCount && page <= 20) {
-            const moreResp = await fetch(`${CHUB_API_BASE}/api/follows/${myUsername}?page=${page}`, {
+            const moreResp = await siteFetch(`${CHUB_API_BASE}/api/follows/${myUsername}?page=${page}`, {
                 headers: getChubHeaders(true)
             });
             
@@ -2282,7 +1981,7 @@ async function toggleFollowAuthor() {
         const headers = getChubHeaders(true);
         headers['Content-Type'] = 'application/json';
         
-        const response = await fetch(`${CHUB_API_BASE}/api/follow/${chubAuthorFilter}`, {
+        const response = await siteFetch(`${CHUB_API_BASE}/api/follow/${chubAuthorFilter}`, {
             method: method,
             headers
         });
@@ -2353,13 +2052,16 @@ function performChubSearch() {
     chubBrowseView.reload();
 }
 
+// a typed search or a picked tag narrows the list by itself: the preset's day limit and special mode would only empty it
+const chubNarrowed = () => !!chubCurrentSearch || [...chubTagFilters.values()].includes('include');
+
 // unscored cards (about two weeks old) fall out of min_ai_rating, so all-fresh sorts return nothing; author views keep it
 function chubAiRatingSupported() {
     if (chubAuthorFilter) return true;
     const preset = CHUB_DISCOVERY_PRESETS[chubDiscoveryPreset] || CHUB_DISCOVERY_PRESETS['popular_week'];
     if (preset.sort === 'trending' || preset.sort === 'trending_downloads') return false;
-    // Search mode drops special_mode and max_days_ago from the query, so those only block general browsing
-    if (chubCurrentSearch) return true;
+    // a narrowed query drops special_mode and max_days_ago, so those only block general browsing
+    if (chubNarrowed()) return true;
     return !preset.special_mode && !(preset.days > 0 && preset.days <= 14);
 }
 
@@ -2420,10 +2122,8 @@ async function loadChubCharacters(forceRefresh = false) {
             params.set('sort', chubAuthorSort);
             // Don't apply time period filter when viewing an author's profile
             // We want to see all their characters, not just recent ones
-        } else if (chubCurrentSearch) {
-            // When searching, drop time period and special_mode so older
-            // characters aren't excluded. Keep the preset sort unless it's
-            // 'default' (which triggers server-side relevance).
+        } else if (chubNarrowed()) {
+            // a search or a picked tag drops the day limit and special_mode; the preset's sort stays unless it is 'default' (relevance)
             if (preset.sort !== 'default') {
                 params.set('sort', preset.sort);
             }
@@ -2489,7 +2189,7 @@ async function loadChubCharacters(forceRefresh = false) {
         
         const headers = getChubHeaders(true);
         
-        const response = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
+        const response = await siteFetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
             method: 'GET',
             headers
         });
@@ -2515,7 +2215,6 @@ async function loadChubCharacters(forceRefresh = false) {
         if (thisToken !== chubLoadToken || !chubDelegatesInitialized) return;
         if (chubCurrentPage === 1) {
             chubCharacters = nodes;
-            extractChubTagsFromResults(nodes);
         } else {
             const existingPaths = new Set(chubCharacters.map(c => getChubFullPath(c)).filter(Boolean));
             for (const node of nodes) {
@@ -2544,7 +2243,7 @@ async function loadChubCharacters(forceRefresh = false) {
                 params.set('page', chubCurrentPage.toString());
                 
                 // an answer that is no page (refused, dropped, unreadable) is a failed top-up
-                const moreData = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
+                const moreData = await siteFetch(`${CHUB_API_BASE}/search?${params.toString()}`, {
                     method: 'GET',
                     headers
                 }).then(r => (r.ok ? r.json() : null)).catch(() => null);
@@ -2622,7 +2321,7 @@ async function fetchChubUserFavoriteIds({ maxAgeMs = 0 } = {}) {
 
     try {
         const url = `${CHUB_GATEWAY_BASE}/api/favorites?first=500`;
-        const response = await fetch(url, {
+        const response = await siteFetch(url, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json',
@@ -2667,7 +2366,7 @@ async function loadChubFavorites(forceRefresh = false, loadToken = 0) {
         const url = `${CHUB_GATEWAY_BASE}/api/favorites?${params.toString()}`;
         debugLog('[ChubAI] Loading favorites from:', url);
         
-        const response = await fetch(url, {
+        const response = await siteFetch(url, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json',
@@ -3186,10 +2885,10 @@ async function openChubCharPreview(char) {
             }
             const charProjectId = char.id || char.project_id;
             const fetchGallery = async (url) => {
-                try { return await fetch(url, { headers: galleryHeaders, signal: fetchSignal }); }
+                try { return await siteFetch(url, { headers: galleryHeaders, signal: fetchSignal }); }
                 catch (e) {
                     if (e.name === 'AbortError') throw e;
-                    return await fetch(proxiedUrl(url), { headers: galleryHeaders, signal: fetchSignal });
+                    return await siteFetch(proxiedUrl(url), { headers: galleryHeaders, signal: fetchSignal });
                 }
             };
             // search hasGallery lies (false where the detail says true), so always probe by project id
@@ -3209,7 +2908,7 @@ async function openChubCharPreview(char) {
                 : Promise.resolve([]);
 
             const [response, galleryImages] = await Promise.all([
-                fetch(detailUrl, { signal: fetchSignal }),
+                siteFetch(detailUrl, { signal: fetchSignal }),
                 galleryPromise,
             ]);
 
@@ -3365,7 +3064,7 @@ async function toggleChubCharFavorite() {
         const url = `${CHUB_GATEWAY_BASE}/api/favorites/${charId}`;
         debugLog('[ChubAI] Toggle favorite:', isCurrentlyFavorited ? 'DELETE' : 'POST', url);
         
-        const response = await fetch(url, {
+        const response = await siteFetch(url, {
             method: isCurrentlyFavorited ? 'DELETE' : 'POST',
             headers: {
                 'Accept': 'application/json',
@@ -3526,7 +3225,7 @@ registerCdAdapter('chub', {
             params.set('include_forks', 'true');
             params.set('venus', 'false');
             params.set('min_tokens', '50');
-            const resp = await fetch(`${CHUB_API_BASE}/search?${params.toString()}`, { headers: getChubHeaders(true) });
+            const resp = await siteFetch(`${CHUB_API_BASE}/search?${params.toString()}`, { headers: getChubHeaders(true) });
             if (!resp.ok) throw new Error(`ChubAI API error ${resp.status}`);
             const data = await resp.json();
             const nodes = extractNodes(data);

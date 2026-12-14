@@ -1632,9 +1632,11 @@ html.cl-mobile .cl-modal-footer {
     border-top: 1px solid var(--cl-border);
     z-index: 2;
 }
-/* a footer of two buttons spans its row: the last, the one that acts, takes what the first leaves */
-html.cl-mobile .cl-modal-footer:has(> .cl-btn:first-child + .cl-btn:last-child) > .cl-btn { min-height: var(--touch-target-min); white-space: nowrap; }
-html.cl-mobile .cl-modal-footer:has(> .cl-btn:first-child + .cl-btn:last-child) > .cl-btn:last-child { flex: 1; }
+/* a footer of two shown buttons spans its row: the last, the one that acts, takes what the first leaves */
+html.cl-mobile .cl-modal-footer:has(> .cl-btn:first-child + .cl-btn:last-child) > .cl-btn,
+html.cl-mobile .cl-modal-footer:has(> .cl-btn[hidden]:first-child + .cl-btn + .cl-btn:last-child) > .cl-btn { min-height: var(--touch-target-min); white-space: nowrap; }
+html.cl-mobile .cl-modal-footer:has(> .cl-btn:first-child + .cl-btn:last-child) > .cl-btn:last-child,
+html.cl-mobile .cl-modal-footer:has(> .cl-btn[hidden]:first-child + .cl-btn + .cl-btn:last-child) > .cl-btn:last-child { flex: 1; }
 html.cl-mobile .cl-input { font-size: var(--mobile-input-size); }
 
 /* ---------------------------------------------------

@@ -15,7 +15,7 @@ export const CT_CARDS_CDN = 'https://ct-cards.storage.character-tavern.com';
 // NETWORK (shared)
 // ========================================
 
-import { fetchWithProxy, readJsonClassified, parseProviderUrl } from '../provider-utils.js';
+import { fetchWithProxy, readJsonClassified, parseProviderUrl, httpFailureError, noteRelayed } from '../provider-utils.js';
 
 // ========================================
 // AUTH - service cookie session
@@ -146,7 +146,7 @@ export async function fetchCtSessionInfo(apiRequest) {
  */
 function ctPageData(sitePath, apiRequest) {
     if (!apiRequest) throw new Error('CharacterTavern is read through the server');
-    return apiRequest(`${CL_HELPER_CT_BASE}/ct-proxy${sitePath}`);
+    return apiRequest(`${CL_HELPER_CT_BASE}/ct-proxy${sitePath}`).then(answer => noteRelayed(answer, 'chartavern'));
 }
 
 // ========================================
@@ -211,6 +211,8 @@ export async function searchCards(opts = {}, apiRequest) {
  */
 export async function fetchCharacterDetail(author, slug, apiRequest) {
     const resp = await ctPageData(`/character/${encodeURIComponent(author)}/${encodeURIComponent(slug)}/__data.json`, apiRequest);
+    // a refusal carries when the site can be asked again, where this app's server answered for it
+    if (resp.status === 429) throw httpFailureError(429, await resp.text().catch(() => ''));
     // the status rides the error so a 404 reads as a definitive miss upstream
     if (!resp.ok) throw Object.assign(new Error(`CT detail returned HTTP ${resp.status}`), { status: resp.status });
     const data = await resp.json();

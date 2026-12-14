@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { resolvePersona, PRONOUN_COLUMNS } from './personas-store.js';
 import { setHeadWorldFor } from './world-links-store.js';
-import { buildChatRuleClauses, textMatch, ftsWordsQuery } from './rule-filters.js';
+import { buildChatRuleClauses, rulesGiven, textMatch, ftsWordsQuery } from './rule-filters.js';
 import { emitChange } from './changes.js';
 import { runHook } from './hook-seat.js';
 import { assertMatchQuery } from './characters-store.js';
@@ -10,6 +10,7 @@ import { messageAttachmentIds, setMessageAttachments, attachmentsOfMessages, att
 import { httpError } from '../lib/http-error.js';
 import { parseStDate } from '../lib/st-date.js';
 import { readerContext } from '../lib/reader-context.js';
+import { systemLine } from '../lib/regex/engine.js';
 
 export { parseStDate };
 
@@ -106,8 +107,9 @@ export function upsertChat(db, { charId, name, header = {}, messages = [], impor
                 preset_id = COALESCE(excluded.preset_id, chats.preset_id)
         `).run(
             id, charId, name,
-            header.user_name ?? null,
-            header.character_name ?? null,
+            // a file's header may hold anything: a name that is no text is no name
+            typeof header.user_name === 'string' ? header.user_name : null,
+            typeof header.character_name === 'string' ? header.character_name : null,
             JSON.stringify(rawMeta),
             // never NULL (the cursor bounds on it): the header's date, else now; a replace keeps the stored one unless the header names one
             createdAt, now,
@@ -252,7 +254,7 @@ export { encodeCursor as encodeChatCursor, decodeCursor as decodeChatCursor };
  * The page query behind listChats, exported so its plan can be read.
  * @returns {{ sql: string, params: any[], keys: object[], where: string, whereParams: any[] }}
  */
-export function chatListQuery(db, { charId, world, q, rules, sort, order, limit, offset, after, grouped = false } = {}) {
+export function chatListQuery(db, { charId, world, q, rules, notIds, sort, order, limit, offset, after, grouped = false } = {}) {
     const conds = [];
     const params = [];
     if (charId) { conds.push('ch.char_id = ?'); params.push(charId); }
@@ -267,11 +269,13 @@ export function chatListQuery(db, { charId, world, q, rules, sort, order, limit,
         conds.push(`(${own.sql} OR EXISTS (SELECT 1 FROM characters INDEXED BY idx_characters_id_name WHERE id = ch.char_id AND ${its.sql}))`);
         params.push(...own.params, ...its.params);
     }
-    if (Array.isArray(rules) && rules.length) {
+    if (rulesGiven(rules)) {
         const built = buildChatRuleClauses(db, rules);
         conds.push(...built.clauses);
         params.push(...built.params);
     }
+    // the chats a reader left out of a set
+    if (notIds?.length) { conds.push('ch.id NOT IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(notIds)); }
     const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
 
     const sortName = CHAT_SORTS[sort] ? sort : 'recent';
@@ -502,8 +506,8 @@ export function syncActiveSwipe(msg, mesIsAuthoritative) {
     if (msg.swipe_info.length > msg.swipes.length) msg.swipe_info.length = msg.swipes.length;
 }
 
-// a generation's record (thinking, usage, cut short, hand edited, its direction) is its swipe's: swipe_info[i].extra keeps it, the bag holds the active one's
-const GENERATION_KEYS = ['reasoning', 'usage', 'interrupted', 'edited', 'guidance'];
+// a generation's record (thinking, usage, its call, cut short, hand edited, its direction) is its swipe's: swipe_info[i].extra keeps it, the bag holds the active one's
+const GENERATION_KEYS = ['reasoning', 'usage', 'gen', 'interrupted', 'edited', 'guidance'];
 const bagOf = (o) => (o?.extra && typeof o.extra === 'object' && !Array.isArray(o.extra) ? o.extra : null);
 const activeAt = (msg) => (Array.isArray(msg.swipes) && msg.swipes.length
     ? Math.min(Math.max(Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0, 0), msg.swipes.length - 1) : null);
@@ -651,6 +655,14 @@ export function chatNameTaken(db, charId, name) {
     return chatIdNamed(db, charId, name) !== null;
 }
 
+/** A name no chat of this character holds: the one asked for, or it numbered by the first free slot ("Name (2)"). */
+export function freeChatName(db, charId, name) {
+    for (let n = 1; ; n++) {
+        const candidate = n === 1 ? name : `${name} (${n})`;
+        if (!chatNameTaken(db, charId, candidate)) return candidate;
+    }
+}
+
 /** The id of a character's chat by its name, or null: the chat upsertChat replaces under that name. */
 export function chatIdNamed(db, charId, name) {
     return db.prepare('SELECT id FROM chats WHERE char_id = ? AND name = ?').get(charId, name)?.id ?? null;
@@ -712,7 +724,7 @@ function patchChatMessageNow(db, chatId, seq, patch, { finish = null, messageId 
  * @param {number} [opts.messageId] the id of the message shown at that seq; another one there refuses (409)
  * @param {Function} [opts.finish] as patchChatMessage's
  */
-export function appendSwipe(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, guidance = '', count = null, messageId = null, finish = null } = {}) {
+export function appendSwipe(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, gen = null, guidance = '', count = null, messageId = null, finish = null } = {}) {
     return db.transaction(() => {
         const row = storedAt(db, chatId, seq);
         if (!row) return null;
@@ -740,6 +752,7 @@ export function appendSwipe(db, chatId, seq, text, { interrupted = null, reasoni
         markInterrupted(msg, interrupted);
         setReasoning(msg, reasoning);
         setUsage(msg, usage);
+        setGen(msg, gen);
         setGuidance(msg, guidance);
         stashGeneration(msg, msg.swipe_id);
         return commitMessage(db, chatId, seq, row.id, msg, finish);
@@ -778,7 +791,7 @@ export function removeSwipe(db, chatId, seq, { index, text, count, messageId = n
 }
 
 /** Overwrite the active swipe's text in place (the reroll write); nothing is written until there is text to write. */
-export function replaceMessageText(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, guidance = '' } = {}) {
+export function replaceMessageText(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, gen = null, guidance = '' } = {}) {
     const row = storedAt(db, chatId, seq);
     if (!row) return null;
     const msg = row.msg;
@@ -790,6 +803,7 @@ export function replaceMessageText(db, chatId, seq, text, { interrupted = null, 
     markInterrupted(msg, interrupted);
     setReasoning(msg, reasoning);
     setUsage(msg, usage);
+    setGen(msg, gen);
     setGuidance(msg, guidance);
     stashGeneration(msg, activeAt(msg));
     writeMessageRow(db, chatId, seq, msg, row.id);
@@ -797,7 +811,7 @@ export function replaceMessageText(db, chatId, seq, text, { interrupted = null, 
 }
 
 /** Append text to a message in place (the continue write); a null interrupted clears the marker, retiring the promoted Continue. */
-export function appendToMessage(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, base = null } = {}) {
+export function appendToMessage(db, chatId, seq, text, { interrupted = null, reasoning = '', usage = null, gen = null, base = null } = {}) {
     const row = storedAt(db, chatId, seq);
     if (!row) return null;
     const msg = row.msg;
@@ -809,6 +823,7 @@ export function appendToMessage(db, chatId, seq, text, { interrupted = null, rea
     markInterrupted(msg, interrupted);
     setReasoning(msg, reasoning);
     setUsage(msg, usage);
+    setGen(msg, gen);
     stashGeneration(msg, activeAt(msg));
     writeMessageRow(db, chatId, seq, msg, row.id);
     return { id: row.id, seq, message: msg, swipeId: Number.isInteger(msg.swipe_id) ? msg.swipe_id : null };
@@ -844,6 +859,13 @@ function setUsage(msg, usage) {
     msg.extra.usage = usage;
 }
 
+// how THIS reply's call went (who answered, what was sent, its times), so its details read true after a swipe or a reroll
+function setGen(msg, gen) {
+    if (!gen || typeof gen !== 'object') return;
+    if (!msg.extra || typeof msg.extra !== 'object' || Array.isArray(msg.extra)) msg.extra = {};
+    msg.extra.gen = gen;
+}
+
 /**
  * Delete one message and close the gap so seqs stay 0..n-1.
  * @param {number} [opts.messageId] the id of the message the caller was shown at that seq: another
@@ -865,6 +887,60 @@ export function deleteChatMessage(db, chatId, seq, { messageId = null } = {}) {
         emitChange(db, { entity: 'message', op: 'deleted', chatId, ids: [seq], messageIds: gone ? [gone.id] : [] });
     })();
     return db.prepare('SELECT seq FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(chatId).map(r => r.seq);
+}
+
+/**
+ * Delete several messages of one chat, named by id, in one write: what deleting them one at a time leaves.
+ * @param {number[]} messageIds distinct message ids
+ * @returns {{deleted: number, missing: number[]}|null} null when the chat is gone; missing: the ids this chat holds no message for
+ */
+export function deleteChatMessages(db, chatId, messageIds) {
+    if (!chatExists(db, chatId)) return null;
+    return db.transaction(() => {
+        const rows = db.prepare('SELECT id, seq FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(chatId);
+        const picked = new Set(messageIds);
+        const gone = rows.filter(r => picked.has(r.id));
+        const held = new Set(gone.map(r => r.id));
+        const missing = messageIds.filter(id => !held.has(id));
+        if (!gone.length) return { deleted: 0, missing };
+        const drop = db.prepare('DELETE FROM chat_messages WHERE chat_id = ? AND seq = ?');
+        for (const r of gone) drop.run(chatId, r.seq);
+        // each later row moves once, ascending, by its own update: the target is free by then, and rows keyed on the place follow
+        const shift = db.prepare('UPDATE chat_messages SET seq = ? WHERE chat_id = ? AND seq = ?');
+        let below = 0;
+        for (const r of rows) {
+            if (held.has(r.id)) below++;
+            else if (below) shift.run(r.seq - below, chatId, r.seq);
+        }
+        syncLastMesAt(db, chatId);
+        // the places as they stood, newest first: read in order as single deletes, they give the new numbering
+        const newestFirst = gone.reverse();
+        emitChange(db, { entity: 'message', op: 'deleted', chatId, ids: newestFirst.map(r => r.seq), messageIds: newestFirst.map(r => r.id) });
+        return { deleted: newestFirst.length, missing };
+    })();
+}
+
+/**
+ * Hide or show several messages of one chat, named by id, in one write; a message already as asked is not written.
+ * @param {number[]} messageIds distinct message ids
+ * @param {Function} [opts.finishFirst] the first message's finish, as patchChatMessage's
+ * @returns {{updated: number, missing: number[]}|null} null when the chat is gone; missing: the ids this chat holds no message for
+ */
+export function setChatMessagesHidden(db, chatId, messageIds, hidden, { finishFirst = null } = {}) {
+    if (!chatExists(db, chatId)) return null;
+    return db.transaction(() => {
+        const picked = new Set(messageIds);
+        const rows = db.prepare('SELECT id, seq FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(chatId).filter(r => picked.has(r.id));
+        const held = new Set(rows.map(r => r.id));
+        let updated = 0;
+        for (const r of rows) {
+            if (!!readMessageRow(db, chatId, r.seq)?.extra?.hidden === hidden) continue;
+            // the one leaf, deleted on show: the bag's other leaves are the generation's record
+            patchChatMessage(db, chatId, r.seq, { extra: { hidden: hidden ? true : null } }, { messageId: r.id, finish: r.seq === 0 ? finishFirst : null });
+            updated++;
+        }
+        return { updated, missing: messageIds.filter(id => !held.has(id)) };
+    })();
 }
 
 /**
@@ -951,15 +1027,72 @@ export function patchChat(db, id, { name, chatMetadata, personaId, profileId, pr
 
 /** Delete a chat, its rows cascading; its gallery's files go once the rows are gone for good. */
 export function deleteChat(db, paths, id) {
+    return deleteChats(db, paths, [id]).deleted.length > 0;
+}
+
+// one transaction holds the database for every chat it deletes, so a set goes in chunks with other work between them
+export const CHAT_DELETE_MAX = 100;
+// what a delete costs is its messages, so one transaction takes chats until about this many go with them
+export const CHAT_DELETE_MESSAGES = 2000;
+
+/** How many of these chats, from the first, one delete transaction takes: until their messages pass the budget, one chat at least. */
+export function chatDeleteStep(db, ids) {
+    const held = new Map(db.prepare('SELECT id, message_count FROM chats WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids)).map(r => [r.id, r.message_count]));
+    let messages = 0, taken = 0;
+    for (const id of ids) {
+        messages += held.get(id) || 0;
+        if (taken && messages > CHAT_DELETE_MESSAGES) break;
+        taken++;
+    }
+    return taken;
+}
+
+/**
+ * Delete several chats in ONE transaction, reported as one deleted record a character; their galleries' files go once the rows are gone.
+ * @returns {{deleted: string[], missing: string[]}}
+ */
+export function deleteChats(db, paths, ids) {
     const out = db.transaction(() => {
-        const charId = db.prepare('SELECT char_id FROM chats WHERE id = ?').get(id)?.char_id ?? null;
-        const held = attachmentsHeldBy(db, { chatIds: [id] });
-        const gone = db.prepare('DELETE FROM chats WHERE id = ?').run(id).changes > 0;
-        if (gone) emitChange(db, { entity: 'chat', op: 'deleted', ids: [id], charId });
-        return { gone, held };
+        const rows = db.prepare('SELECT id, char_id FROM chats WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids));
+        const found = rows.map(r => r.id);
+        const held = attachmentsHeldBy(db, { chatIds: found });
+        if (found.length) db.prepare('DELETE FROM chats WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(found));
+        const byChar = new Map();
+        for (const r of rows) {
+            if (!byChar.has(r.char_id)) byChar.set(r.char_id, []);
+            byChar.get(r.char_id).push(r.id);
+        }
+        for (const [charId, list] of byChar) emitChange(db, { entity: 'chat', op: 'deleted', ids: list, charId });
+        return { found, held };
     })();
-    if (out.gone) removeAttachmentFiles(paths, out.held);
-    return out.gone;
+    removeAttachmentFiles(paths, out.held);
+    const gone = new Set(out.found);
+    return { deleted: out.found, missing: ids.filter(id => !gone.has(id)) };
+}
+
+/**
+ * The chats a set names, as a query of their ids: an id list, or the list's own filter (charId, world, q, rules, notIds).
+ * @returns {{ sql: string, params: any[] }}
+ */
+export function chatSetQuery(db, { ids, notIds, charId, world, q, rules } = {}) {
+    if (ids) return { sql: 'SELECT id FROM chats WHERE id IN (SELECT value FROM json_each(?))', params: [JSON.stringify(ids)] };
+    const { where, whereParams } = chatListQuery(db, { charId, world, q, rules, notIds });
+    return { sql: `SELECT ch.id AS id${FROM_CHATS}${where}`, params: whereParams };
+}
+
+/** How many chats a set holds. */
+export function tallyChats(db, set) {
+    return { total: db.prepare(`SELECT COUNT(*) n FROM (${set.sql})`).get(...set.params).n };
+}
+
+/** A set's chat ids, a character's together and oldest first, read once: an archive walks them a chat a turn and holds no query open. */
+export function chatSetIds(db, set) {
+    return db.prepare(`SELECT ch.id FROM chats ch JOIN characters c ON c.id = ch.char_id WHERE ch.id IN (${set.sql}) ORDER BY c.rowid, ch.rowid`).pluck().all(...set.params);
+}
+
+/** What an archive names a chat by: its name, and its character's id and name; null when the chat is gone. */
+export function chatArchiveHead(db, id) {
+    return db.prepare('SELECT ch.name, ch.char_id AS charId, c.name AS charName FROM chats ch JOIN characters c ON c.id = ch.char_id WHERE ch.id = ?').get(id) || null;
 }
 
 // bm25 runs once per ranked message, so a common word ranks this many of the newest, not every message
@@ -1013,7 +1146,28 @@ export function searchChatMessages(db, { match, q, charId, limit = SEARCH_PAGE_D
     return { items, total, limit: lim, offset: off, capped };
 }
 
-/** The ST JSONL for interchange, the stored rows verbatim; create_date goes out as ST's humanized stamp so a reimport round-trips. */
+// ST hides a message with its system flag; stored, a hidden message carries extra.hidden and the flag is left to ST's own lines
+
+/** A flagged line that is ST's own and no hidden message: its system speaker's, a comment or a notice, a tool call's record. */
+function stOwnLine(msg) {
+    const extra = bagOf(msg) || {};
+    return systemLine(msg) || (extra.type != null && extra.type !== 'narrator') || Array.isArray(extra.tool_invocations);
+}
+
+/** A message as ST wrote it, read for storing: one ST hid becomes a hidden message, its system flag off. A copy when it changes. */
+export function hiddenFromSt(msg) {
+    if (!msg || typeof msg !== 'object' || !msg.is_system || stOwnLine(msg)) return msg;
+    return { ...msg, is_system: false, extra: { ...bagOf(msg), hidden: true } };
+}
+
+/** A stored message as ST reads it: a hidden one carries ST's system flag and no mark of ours. A copy when it changes. */
+export function hiddenToSt(msg) {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.extra?.hidden !== true) return msg;
+    const { hidden, ...extra } = msg.extra;
+    return { ...msg, is_system: true, extra };
+}
+
+/** The ST JSONL for interchange: the stored rows, a hidden one under ST's flag; create_date goes out as ST's humanized stamp so a reimport round-trips. */
 export function composeChatJsonl(db, id) {
     const row = db.prepare(`${LIST_SELECT} WHERE ch.id = ?`).get(id);
     if (!row) return null;
@@ -1026,18 +1180,20 @@ export function composeChatJsonl(db, id) {
     };
     const messages = listMessageRows(db, id).map(r => r.msg);
     const entries = runHook('chat.export', [header, ...messages], { db, chatId: id, charId: chat.charId });
-    return entries.map(l => JSON.stringify(l)).join('\n') + '\n';
+    // after the filters, which see the rows as stored: the file is ST's, and ST reads its own flag
+    return entries.map(l => JSON.stringify(hiddenToSt(l))).join('\n') + '\n';
 }
 
 /**
  * Read an ST chat JSONL: blanks skipped, torn or non-object lines dropped and counted, line 0 the header when it has chat_metadata and no mes.
  * @param {string} text
- * @returns {{ header: object, messages: object[], dropped: number } | null}
+ * @returns {{ header: object, messages: object[], dropped: number } | null} each message through hiddenFromSt
  */
 export function parseStChatJsonl(text) {
     const lines = [];
     let dropped = 0;
-    for (const line of String(text).split('\n')) {
+    // a byte-order mark an editor left would fail line 0, and the header with it
+    for (const line of String(text).replace(/^\uFEFF/, '').split('\n')) {
         if (!line.trim()) continue;
         let row;
         try { row = JSON.parse(line); } catch { dropped++; continue; }
@@ -1047,5 +1203,5 @@ export function parseStChatJsonl(text) {
     }
     if (!lines.length) return null;
     const hasHeader = lines[0].chat_metadata !== undefined && lines[0].mes === undefined;
-    return { header: hasHeader ? lines[0] : {}, messages: hasHeader ? lines.slice(1) : lines, dropped };
+    return { header: hasHeader ? lines[0] : {}, messages: (hasHeader ? lines.slice(1) : lines).map(hiddenFromSt), dropped };
 }

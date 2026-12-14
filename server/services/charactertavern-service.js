@@ -1,5 +1,6 @@
 // charactertavern provider service, mounted by provider-services.js init() under /api/provider-services
 import { sessionSlot, guardProxyTarget, debugLog, BROWSER_UA, fetchUpstream, relayUpstream, validAnswer, invalidAnswer } from './shared.js';
+import { askSite } from './site-gate.js';
 import { readTextCapped } from '../lib/net-guard.js';
 import { decodeSvelteKitData } from '../lib/sveltekit-data.js';
 
@@ -77,13 +78,13 @@ export function registerCharacterTavernRoutes(router) {
         }
 
         try {
-            const response = await fetch('https://character-tavern.com/search/cards/__data.json?query=sara+lane&x-sveltekit-invalidated=001', {
+            const response = await askSite('https://character-tavern.com/search/cards/__data.json?query=sara+lane&x-sveltekit-invalidated=001', {
                 headers: {
                     'User-Agent': BROWSER_UA,
                     'Accept': '*/*',
                     'Cookie': ctSessionCookies,
                 },
-            });
+            }, { req });
 
             if (response.ok) {
                 const data = await readCtPageData(response);
@@ -154,7 +155,7 @@ export function registerCharacterTavernRoutes(router) {
 
         try {
             // the cookie pins the host: an off-host redirect is refused, never left to undici's stripping
-            const response = await fetchUpstream(targetUrl, { method: 'GET', headers });
+            const response = await fetchUpstream(req, targetUrl, { method: 'GET', headers });
             captureCtExpiry(req, response.headers.get('set-cookie')); // browse calls slide the window too
             if (!response.ok) return relayUpstream(res, response);
             const data = await readCtPageData(response);

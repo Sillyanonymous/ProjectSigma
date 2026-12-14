@@ -13,13 +13,14 @@ import { OP_STATE_EXTENSIONS, IDENTITY_EXTENSIONS, CARD_FORMAT_EXTENSIONS } from
 import { readZipIndex, readZipEntryAsync, quoteName } from './zip.js';
 import { assertSlugId } from './ext-contract.js';
 import { httpError } from './http-error.js';
+import { isDeviceName } from './stored-file.js';
 import { nextTurn } from './steps.js';
 import { GIT_TIMEOUT_MS, runGit, gitOut, gitWords, withRepo } from './git.js';
 
 // 2 to 60 characters: the id rides the store document key `ext-<id>`, whose grammar stops at 64
 export const EXT_ID_RE = /^[a-z0-9][a-z0-9-]{1,59}$/;
 // the extension api both halves speak, '<major>.<minor>': the minor moves once per public release with the doors added since, the major on a break
-export const SERVER_EXT_API_VERSION = '2.13';
+export const SERVER_EXT_API_VERSION = '2.14';
 
 /**
  * An api version as [major, minor]: a whole number from 1 is that major's .0, a 'major.minor' string
@@ -39,7 +40,7 @@ function apiProblem(m) {
     return `needs extension api ${m.requires.api}, this server speaks ${SERVER_EXT_API_VERSION}`;
 }
 // what a manifest may declare under "contributes"; the client host carries the same list
-const CONTRIBUTIONS = new Set(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block']);
+const CONTRIBUTIONS = new Set(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block', 'chat.bulk.action']);
 
 export function extensionsRoot() {
     return config.extensionsDir;
@@ -200,7 +201,7 @@ function readManifest(dir) {
 // a lazy extension's declared entry points, held to the page registrars' grammar so a bad one is a broken row
 const LAZY_ICON_RE = /^fa-[a-z0-9-]+$/;
 // a browse result button is eager: a declaration cannot carry the pressed() its state is drawn from
-const LAZY_ACTION_ROWS = { chat: 'chat.action', message: 'message.action', character: 'character.action', app: 'app.action', bulk: 'character.bulk.action', lore: 'lore.entry.action', chatCard: 'chat.card.action', composer: 'composer.action' };
+const LAZY_ACTION_ROWS = { chat: 'chat.action', message: 'message.action', character: 'character.action', app: 'app.action', bulk: 'character.bulk.action', lore: 'lore.entry.action', chatCard: 'chat.card.action', composer: 'composer.action', chatBulk: 'chat.bulk.action' };
 const LAZY_KINDS = {
     actions: { keys: ['slot', 'id', 'label', 'icon'], label: 40, row: (e) => LAZY_ACTION_ROWS[e.slot] },
     windows: { keys: ['id', 'label', 'icon', 'size', 'min'], label: 40, row: () => 'chat.window' },
@@ -459,10 +460,8 @@ export async function installFromGit(url) {
 // what an archive may hold: its upload, its entries, one entry's bytes and all of them together
 export const ZIP_INSTALL_LIMITS = Object.freeze({ upload: 100 * 1024 * 1024, entries: 10000, entry: 50 * 1024 * 1024, total: 200 * 1024 * 1024 });
 
-// a name Windows reads as a device, whatever follows its dot
-const DEVICE_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 // one path step this server can hold on any disk, so a bad name is refused before a write fails
-export const segmentOk = (s) => s !== '' && s !== '.' && s !== '..' && !/[<>:"|?*\x00-\x1f]/.test(s) && !/[. ]$/.test(s) && !DEVICE_RE.test(s);
+export const segmentOk = (s) => s !== '' && s !== '.' && s !== '..' && !/[<>:"|?*\x00-\x1f]/.test(s) && !/[. ]$/.test(s) && !isDeviceName(s);
 
 // every entry an archive would write, under its root or its one wrapping folder; .git and __MACOSX are left out
 function archivePlan(index) {

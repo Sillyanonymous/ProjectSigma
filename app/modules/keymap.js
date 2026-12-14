@@ -31,6 +31,7 @@ const CORE = [
     { id: 'conversation.continue', scope: 'conversation', label: 'Continue', key: 'C' },
     { id: 'conversation.impersonate', scope: 'conversation', label: 'Impersonate', key: 'I' },
     { id: 'conversation.editLast', scope: 'conversation', label: 'Edit the last message', key: 'E' },
+    { id: 'conversation.selectionMode', scope: 'conversation', label: 'Selection mode', key: 'Space' },
     { id: 'conversation.stop', scope: 'conversation', label: 'Stop generating', key: 'Shift+Escape' },
     { id: 'conversation.previousSwipe', scope: 'conversation', label: 'Previous swipe', key: 'ArrowLeft', bare: STEP_KEYS },
     { id: 'conversation.nextSwipe', scope: 'conversation', label: 'Next swipe', key: 'ArrowRight', bare: STEP_KEYS },
@@ -165,6 +166,9 @@ export function capsOf(combo) {
 // a key that may fire in a field: one held with Mod, Ctrl or Alt, Escape, or a function key
 const fieldSafe = (combo) => /^(?:Mod|Ctrl|Alt)\+/.test(combo) || /(?:^|\+)(?:Escape|F\d{1,2})$/.test(combo);
 const inField = (e) => !!e.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+// Space activates a focused control, which keeps it: a shortcut on a bare Space never fires on one
+const SPACE_OWNERS = 'input, textarea, select, button, a[href], summary, [contenteditable], [role="button"], [role="menuitem"], [role="option"]';
+const spaceKept = (e, combo) => combo === 'Space' && !!e.target?.closest?.(SPACE_OWNERS);
 const PLACE = Object.freeze(Object.fromEntries(SCOPES.map(s => [s.id, s])));
 const fieldPlace = (action) => !!PLACE[action?.scope]?.field;
 
@@ -205,7 +209,7 @@ export function is(e, id) {
     const placed = positionComboOf(e);
     if (placed && placed === binding) return fieldSafe(placed) || !inField(e);
     const combo = comboOf(e);
-    if (!combo) return false;
+    if (!combo || spaceKept(e, combo)) return false;
     const hit = combo === binding || (isDefault(id) && actions.get(id).aliases.some(a => normalize(a) === combo));
     return hit && (fieldSafe(combo) || ownKeyInField(id, combo) || !inField(e));
 }

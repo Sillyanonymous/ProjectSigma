@@ -126,7 +126,7 @@ async function getSearchToken() {
 // NETWORK & TEXT UTILITIES (shared)
 // ========================================
 
-import { fetchWithProxy, readJsonClassified, slugify } from '../provider-utils.js';
+import { fetchWithProxy, readJsonClassified, slugify, siteFetch } from '../provider-utils.js';
 export { fetchWithProxy };
 export { slugify, stripHtml } from '../provider-utils.js';
 
@@ -173,7 +173,7 @@ export async function meiliMultiSearch({ search = '', page = 1, limit = 80, filt
     const body = JSON.stringify({ queries: [query] });
     let response;
     try {
-        response = await fetch(JANNY_SEARCH_URL, { method: 'POST', headers, body });
+        response = await siteFetch(JANNY_SEARCH_URL, { method: 'POST', headers, body });
     } catch (_) {
         response = await fetchWithProxy(JANNY_SEARCH_URL, { method: 'POST', headers, body });
     }

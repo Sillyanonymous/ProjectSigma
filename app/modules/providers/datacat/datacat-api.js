@@ -3,7 +3,7 @@
 // Sections: Network, Metadata, Browse/Search, Tags, V2 Card Builder, Extraction, MeiliSearch
 
 import CoreAPI from '../../core-api.js';
-import { PROVIDER_SERVICES_BASE, stripHtml, decodeHtmlEntities, readJsonClassified, httpFailureError } from '../provider-utils.js';
+import { PROVIDER_SERVICES_BASE, stripHtml, decodeHtmlEntities, readJsonClassified, httpFailureError, siteFetch, noteRelayed } from '../provider-utils.js';
 import { meiliMultiSearch, TAG_MAP as JANNY_TAG_MAP } from '../janny/janny-api.js';
 // a DataCat row carries JanitorAI's scripts, so its lorebook reads the way JanitorAI's does
 import { hasUnfetchedLorebook, extractCharacterBookFromScripts, HAMPTER_SCRIPT_PATH_RE } from '../janitorai/janitorai-api.js';
@@ -99,10 +99,10 @@ async function tryBootstrapSession() {
  */
 async function dcFetch(apiPath) {
     if (!_apiRequest) throw new Error('DataCat: apiRequest not bound');
-    let resp = await _apiRequest(`${DC_PROXY_BASE}${apiPath}`);
+    let resp = await noteRelayed(await _apiRequest(`${DC_PROXY_BASE}${apiPath}`), 'datacat');
     if (resp.status === 401 || resp.status === 403) {
         if (await tryBootstrapSession()) {
-            resp = await _apiRequest(`${DC_PROXY_BASE}${apiPath}`);
+            resp = await noteRelayed(await _apiRequest(`${DC_PROXY_BASE}${apiPath}`), 'datacat');
         }
     }
     if (!resp.ok) {
@@ -253,7 +253,7 @@ export async function janitoraiRefreshGrant(refreshToken) {
     if (!refreshToken) return { access_token: '', refresh_token: '', dead: true };
     let resp;
     try {
-        resp = await fetch(`${JANITORAI_TOKEN_URL}?grant_type=refresh_token`, {
+        resp = await siteFetch(`${JANITORAI_TOKEN_URL}?grant_type=refresh_token`, {
             method: 'POST', headers: janitoraiAuthHeaders(), body: JSON.stringify({ refresh_token: refreshToken }),
         });
     } catch (e) {
@@ -275,7 +275,7 @@ export async function janitoraiVerifyToken(accessToken) {
     if (!accessToken) return { valid: false };
     let resp;
     try {
-        resp = await fetch(`${JANITORAI_AUTH_BASE}/user`, {
+        resp = await siteFetch(`${JANITORAI_AUTH_BASE}/user`, {
             headers: { 'apikey': JANITORAI_ANON_KEY, 'Authorization': `Bearer ${accessToken}` },
         });
     } catch {
@@ -497,7 +497,7 @@ export async function hydrateDatacatScripts(character, { signal } = {}) {
         if (s.is_code_public === false) continue;
         if (typeof s.api_path !== 'string' || !HAMPTER_SCRIPT_PATH_RE.test(s.api_path)) continue;
         try {
-            const resp = await fetch(`https://janitorai.com${s.api_path}`, {
+            const resp = await siteFetch(`https://janitorai.com${s.api_path}`, {
                 signal,
                 headers: { 'Accept': 'application/json' },
             });
@@ -761,7 +761,7 @@ export async function fetchHampterCharacters(opts = {}) {
         if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
         let response = null;
         try {
-            response = await fetch(url, { headers });
+            response = await siteFetch(url, { headers });
         } catch { response = null; }
         if (!response || !response.ok) {
             const status = response?.status ?? 0;

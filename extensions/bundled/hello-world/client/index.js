@@ -397,6 +397,14 @@ export default {
                 CoreAPI.showToast(skipped ? `${done}; ${skipped} no longer in the library` : done, skipped ? 'warning' : 'success');
             },
         });
+        // the chats view's selection: each chat arrives as its own menu's verb is handed one
+        ctx.ui.contribute('chat.bulk.action', {
+            id: 'count', label: 'Count Their Messages', icon: 'fa-calculator',
+            run: ({ chats }) => {
+                const messages = chats.reduce((sum, c) => sum + c.chat.messageCount, 0);
+                CoreAPI.showToast(`${plural(chats.length, 'chat', 'chats')}, ${plural(messages, 'message', 'messages')}`, 'info');
+            },
+        });
 
         // ---- a dialog in the app's own shell and overlay stack: the host builds the chrome and closes it
         const ask = ctx.ui.dialog({ id: 'ask', label: 'Ask your model', icon: 'fa-comment-dots', className: 'hw-content' });

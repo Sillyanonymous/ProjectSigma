@@ -24,7 +24,7 @@ export interface ClientExtension {
 /** What init is handed: api 2, the part promised not to break casually. */
 export interface ExtensionContext {
     /** The host's extension api, '<major>.<minor>': the minor counts the batches of doors added within the major. */
-    readonly apiVersion: '2.13';
+    readonly apiVersion: '2.14';
     /** Your row in the server's inventory: its reading of your manifest.json. */
     readonly manifest: ManifestRow;
     /** The facade the app's own modules use, every function it exports; not typed here. What you register through onViewEnter, onViewExit, onCharactersDeleted, storeWatch or onJob answers its removal and is undone when you are switched off; a notifications section from registerNotificationSection answers its node and is taken out then too, or sooner by removeNotificationSection(id); its id is yours alone, held under your extension's name, so it never replaces the app's section or another extension's. */
@@ -203,7 +203,7 @@ export interface ExtensionUi {
     /** contribute('<slot>', spec) by the menu's word: a verb in one of the app's menus. */
     addAction<W extends keyof ActionSlots>(slot: W, spec: Slots[ActionSlots[W]]['spec']): void;
     /** Ask a slot's buttons again (when(), pressed()), or your showing browse.list; key narrows browse.result.action to one result. Throws for another slot. */
-    refresh(slotId: 'composer.action' | 'character.bulk.action' | 'browse.result.action' | 'browse.list', key?: string): void;
+    refresh(slotId: 'composer.action' | 'character.bulk.action' | 'chat.bulk.action' | 'browse.result.action' | 'browse.list', key?: string): void;
 }
 
 export interface ExtensionProviders {
@@ -321,6 +321,7 @@ export interface ActionSlots {
     chatCard: 'chat.card.action';
     composer: 'composer.action';
     browseResult: 'browse.result.action';
+    chatBulk: 'chat.bulk.action';
 }
 
 export interface ActionSpec<C> {
@@ -541,10 +542,11 @@ export interface CardFlags {
     loreDismissed?: boolean;
 }
 
-/** A stored chat message: the SillyTavern row, as the JSONL export writes it. */
+/** A stored chat message: the SillyTavern row. The JSONL export writes it as stored, a hidden one under SillyTavern's is_system flag. */
 export interface Message {
     name?: string;
     is_user?: boolean;
+    /** A system line (a notice, a comment): shown with no verbs, never sent. A hidden message is extra.hidden, not this. */
     is_system?: boolean;
     mes: string;
     swipes?: string[];
@@ -1093,6 +1095,8 @@ export interface LlmReply {
     reasoning?: string;
     finishReason?: string | null;
     usage?: LlmUsage | null;
+    /** The model the host says answered, when it names one. */
+    model?: string;
 }
 
 export interface LlmUsage {
@@ -1106,7 +1110,8 @@ export interface LlmUsage {
 export interface LlmStreamEvent {
     text?: string;
     reasoning?: string;
-    done?: { finishReason?: string | null; usage?: LlmUsage | null };
+    /** model: the one the host says answered, when it names one. sent: the model asked for and the params your adapter was handed, which the app adds to what a caller reads. */
+    done?: { finishReason?: string | null; usage?: LlmUsage | null; model?: string; sent?: { model: string; params: LlmParams } };
 }
 
 /** The app's neutral params. */
@@ -1122,6 +1127,8 @@ export interface LlmParams {
     /** The host's own word, sent as-is: none, minimal, low, medium, high, xhigh and max are the common ones; any word of 1 to 32 lowercase letters, digits, _ or - is taken. */
     reasoning?: { effort: string };
     json?: boolean;
+    /** Asks a host that reports a streamed reply's usage only on request to report it; a strict host may refuse the field. */
+    streamUsage?: boolean;
 }
 
 /** Each neutral param to your wire name, or to a function writing it onto the body. */

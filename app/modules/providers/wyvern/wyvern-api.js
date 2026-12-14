@@ -1,7 +1,7 @@
 // Shared Wyvern API utilities: headers, metadata fetch, the V2 card builder and the metadata cache
 
 import CoreAPI from '../../core-api.js';
-import { parseProviderUrl } from '../provider-utils.js';
+import { parseProviderUrl, siteFetch } from '../provider-utils.js';
 
 // ========================================
 // CONSTANTS
@@ -45,7 +45,7 @@ export function getWyvernHeaders(includeAuth = true) {
  * @returns {Promise<{idToken: string, refreshToken: string, expiresIn: string}>}
  */
 export async function firebaseSignIn(email, password) {
-    const response = await fetch(FIREBASE_SIGN_IN_URL, {
+    const response = await siteFetch(FIREBASE_SIGN_IN_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, returnSecureToken: true })
@@ -64,7 +64,7 @@ export async function firebaseSignIn(email, password) {
  * @returns {Promise<{id_token: string, refresh_token: string, expires_in: string}>}
  */
 export async function firebaseRefreshToken(refreshToken) {
-    const response = await fetch(FIREBASE_REFRESH_URL, {
+    const response = await siteFetch(FIREBASE_REFRESH_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`

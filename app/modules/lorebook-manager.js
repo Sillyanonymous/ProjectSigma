@@ -3798,8 +3798,11 @@ function aiRenderSrcTray() {
 // Build one source block per selected character + chat (chats fetched + scoped here).
 async function aiBuildSrcContextBlocks(signal) {
     const blocks = [];
-    // a scoped resolve of exactly the picks (heals cache-evicted ones), looked up by uuid like srcSelChars
-    const picked = await CoreAPI.fetchCharactersByIds([...srcSelChars.keys()]);
+    // exactly the picks, by uuid (heals cache-evicted ones); strict, so an unread pick stops the run
+    const picked = await CoreAPI.fetchCharactersByIds([...srcSelChars.keys()], { strict: true }).catch((err) => {
+        console.error('[Lorebook] the picked characters could not be read:', err);
+        throw new Error('Could not read the selected characters. Try again.');
+    });
     const charLookup = new Map(picked.map(c => [c.id, c]));
     const total = srcSelChars.size + srcSelChats.size;
     let done = 0;

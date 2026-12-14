@@ -4,7 +4,7 @@ import CoreAPI from '../../core-api.js';
 import { ProviderBase } from '../provider-interface.js';
 import { LorebookView } from '../lorebook-view.js';
 import { chubLorebooks } from './chub-lorebooks.js';
-import { importFromPng, proxiedUrl, nullOnMiss, httpFailureError, parseProviderUrl } from '../provider-utils.js';
+import { importFromPng, proxiedUrl, nullOnMiss, httpFailureError, parseProviderUrl, siteFetch } from '../provider-utils.js';
 import chubBrowseView, { openChubTokenModal } from './chub-browse.js';
 import {
     CHUB_API_BASE,
@@ -233,9 +233,9 @@ class ChubProvider extends ProviderBase {
             // Last resort: PNG extraction
             const pngUrl = `${CHUB_AVATAR_BASE}${fullPath}/chara_card_v2.png`;
             let response;
-            try { response = await fetch(pngUrl); }
-            catch { response = await fetch(proxiedUrl(pngUrl)); }
-            if (!response.ok) throw httpFailureError(response.status, await response.text().catch(() => ''));
+            try { response = await siteFetch(pngUrl); }
+            catch { response = await siteFetch(proxiedUrl(pngUrl)); }
+            if (!response.ok) throw httpFailureError(response.status, await response.text().catch(() => ''), null, response.url);
             const buffer = await response.arrayBuffer();
             const cardData = await CoreAPI.extractCharacterDataFromPng(buffer);
             return cardData || null;
@@ -446,7 +446,7 @@ class ChubProvider extends ProviderBase {
                     username: creatorLower
                 });
                 try {
-                    const authorResp = await fetch(`${CHUB_API_BASE}/search?${authorParams}`, { method: 'GET', headers });
+                    const authorResp = await siteFetch(`${CHUB_API_BASE}/search?${authorParams}`, { method: 'GET', headers });
                     if (authorResp.ok) {
                         const authorData = await authorResp.json();
                         const authorNodes = this._extractNodes(authorData);
@@ -477,7 +477,7 @@ class ChubProvider extends ProviderBase {
                 search: searchTerm, first: '10', sort: 'download_count',
                 nsfw: 'true', nsfl: 'true', include_forks: 'true', min_tokens: '50'
             });
-            const resp = await fetch(`${CHUB_API_BASE}/search?${params}`, { method: 'GET', headers });
+            const resp = await siteFetch(`${CHUB_API_BASE}/search?${params}`, { method: 'GET', headers });
             if (resp.ok) {
                 const data = await resp.json();
                 for (const node of this._extractNodes(data)) {
@@ -493,7 +493,7 @@ class ChubProvider extends ProviderBase {
                     search: name, first: '15', sort: 'download_count',
                     nsfw: 'true', nsfl: 'true', include_forks: 'true', min_tokens: '50'
                 });
-                const nameResp = await fetch(`${CHUB_API_BASE}/search?${nameParams}`, { method: 'GET', headers });
+                const nameResp = await siteFetch(`${CHUB_API_BASE}/search?${nameParams}`, { method: 'GET', headers });
                 if (nameResp.ok) {
                     const nameData = await nameResp.json();
                     allResults = this._extractNodes(nameData).map(n => this._normalizeSearchResult(n, CHUB_AVATAR_BASE));

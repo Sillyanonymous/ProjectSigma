@@ -13,13 +13,14 @@ import { characterQueryOpts, characterSetFrom } from '../lib/character-query.js'
 import { scanDuplicates, matchCharacterSteps, matchNamesForHintSteps, matchLinkHitsSteps, matchProbeLinkHitsSteps } from '../db/duplicates-store.js';
 import { requireArchiveType, skipIfGone } from '../lib/request-guard.js';
 import { runSteps, runRequestSteps } from '../lib/steps.js';
-import { boolOf, pageOf, PAGE_DEFAULT, PAGE_MAX, PROBE_MAX_KEYS, HINT_TEXT_MAX, IDS_MAX, FIELDS_APPLY_MAX } from '../lib/query-params.js';
+import { boolOf, pageOf, cleanIds, bodyQuery, PAGE_DEFAULT, PAGE_MAX, PROBE_MAX_KEYS, HINT_TEXT_MAX, IDS_MAX, FIELDS_APPLY_MAX } from '../lib/query-params.js';
 import { safeFileName } from '../lib/stored-file.js';
 import { listMedia, galleryDirFor } from '../db/media-store.js';
 import { charxExportAssets, writeCharx } from '../lib/charx.js';
 import { liftForCharx } from '../lib/card-normalize.js';
 import { packPath, dropPack, sendPack } from '../lib/zip.js';
 import { startDeleteJob, startFavoriteJob, startFlagsJob } from '../lib/character-jobs.js';
+import { deleteSetAnswer } from '../lib/set-jobs.js';
 import { clientIdOf } from '../lib/feed.js';
 
 export const charactersRouter = Router();
@@ -29,18 +30,23 @@ export const charactersRouter = Router();
 // id asked, up to the maximum.
 const IDS_ONLY_MAX_LIMIT = 10000;
 
-charactersRouter.get('/', skipIfGone, (req, res) => {
-    const opts = characterQueryOpts(req.db, req.query);
+// the list by its query, wherever the query rides: one reading, so the address and the body answer alike
+const listCharacters = (queryOf) => (req, res) => {
+    const query = queryOf(req);
+    const opts = characterQueryOpts(req.db, query);
     const max = opts.idsOnly ? IDS_ONLY_MAX_LIMIT : PAGE_MAX;
     if (opts.ids.length > max) return res.status(400).json({ error: `ids names at most ${max} characters a request` });
-    opts.limit = pageOf(req.query, { def: opts.ids.length || PAGE_DEFAULT, max, what: opts.idsOnly ? ' with idsOnly' : '' }).limit;
+    opts.limit = pageOf(query, { def: opts.ids.length || PAGE_DEFAULT, max, what: opts.idsOnly ? ' with idsOnly' : '' }).limit;
     try {
         res.json(queryCharacters(req.db, opts));
     } catch (err) {
         if (err?.statusCode === 400) return res.status(400).json({ error: err.message });
         throw err;
     }
-});
+};
+charactersRouter.get('/', skipIfGone, listCharacters(req => req.query));
+// the same list for a query an address has no room for (a list of ids): a read, whatever its method
+charactersRouter.post('/query', skipIfGone, listCharacters(req => bodyQuery(req.body)));
 
 // the browse hint: each remote card's namesakes and how likely it is here, by the rule the import warning uses
 charactersRouter.post('/match', async (req, res) => {
@@ -276,10 +282,6 @@ charactersRouter.delete('/:id', (req, res) => {
     res.json({ ok: true });
 });
 
-// uuids only: a filename is not an identity, and tolerating one would hide an unmigrated client
-const cleanIds = ids => [...new Set((Array.isArray(ids) ? ids : [])
-    .map(v => String(v)).filter(Boolean))];
-
 // a selection's count and favourites in one read; a POST so the filter rides the body
 charactersRouter.post('/tally', (req, res) => {
     res.json(tallyCharacters(req.db, characterSetFrom(req.db, req.body || {})));
@@ -302,25 +304,14 @@ charactersRouter.post('/fav', (req, res) => {
 });
 
 // bulk delete: at most DELETE_MAX ids in one transaction, or by filter as a job; expect refuses a moved set (409)
-charactersRouter.post('/delete', (req, res) => {
+charactersRouter.post('/delete', async (req, res) => {
     const { charIds, filter, expect } = req.body || {};
-    if (filter !== undefined) {
-        if (charIds !== undefined) return res.status(400).json({ error: 'charIds or filter, not both' });
-        if (expect !== undefined && (!Number.isInteger(expect) || expect < 0)) return res.status(400).json({ error: 'expect must be the count of characters the reader confirmed' });
-        let job;
-        try {
-            job = startDeleteJob(req.db, req.paths, characterSetFrom(req.db, { filter }), { expect });
-        } catch (err) {
-            if (err?.statusCode === 409) return res.status(409).json({ error: err.message, total: err.total });
-            throw err;
-        }
-        return res.status(202).json({ ok: true, job });
-    }
-    const ids = cleanIds(charIds);
-    if (!ids.length) return res.status(400).json({ error: 'charIds array required' });
-    if (ids.length > DELETE_MAX) return res.status(400).json({ error: `a delete names at most ${DELETE_MAX} characters a request; send the selection in chunks` });
-    const { deleted, missing } = deleteCharacters(req.db, req.paths, ids);
-    res.json({ ok: true, touched: deleted.length, deleted, missing });
+    const out = await deleteSetAnswer({
+        ids: charIds, filter, expect, idsName: 'charIds', noun: 'character', max: DELETE_MAX,
+        remove: (ids) => deleteCharacters(req.db, req.paths, ids),
+        startJob: (named, count) => startDeleteJob(req.db, req.paths, characterSetFrom(req.db, { filter: named }), { expect: count }),
+    });
+    res.status(out.status).json(out.body);
 });
 
 // bulk op-state flags, the /fav shape (ids in one transaction, all: true a job); only rows whose value changes, and no flag moves updated_at

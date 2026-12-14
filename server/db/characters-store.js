@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROVIDER_NAMESPACES, buildLinkRow, NS_SEGMENT } from '../lib/provider-namespaces.js';
-import { buildRuleClauses, textMatch, ftsWordsQuery } from './rule-filters.js';
+import { buildRuleClauses, rulesGiven, textMatch, ftsWordsQuery } from './rule-filters.js';
 import { CARD_TEXT_Q_FIELDS, cardTextSearch } from './card-text-search.js';
 import { cardContentHash } from '../lib/card-hash.js';
 import { headWorldFor, setHeadWorldFor } from './world-links-store.js';
@@ -454,7 +454,7 @@ export function characterListQuery(db, opts = {}) {
 
     // structured rules: the advanced-filter model compiled to SQL (rule-filters.js).
     // Opaque here, so a rule always makes the query a mixed one.
-    if (opts.rules?.length) {
+    if (rulesGiven(opts.rules)) {
         const built = buildRuleClauses(db, opts.rules);
         others.push(...built.clauses);
         params.push(...built.params);

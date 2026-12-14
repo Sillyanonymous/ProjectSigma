@@ -4,7 +4,7 @@
  */
 
 import { registerExtractor } from './extractor-registry.js';
-import { proxiedUrl } from '../providers/provider-utils.js';
+import { proxiedUrl, siteFetch } from '../providers/provider-utils.js';
 
 const MEGA_PATTERNS = [
     /mega\.nz\/folder\/[A-Za-z0-9_-]+#[A-Za-z0-9_-]+/,
@@ -325,11 +325,11 @@ async function megaApi(folderId, commands, signal) {
     const url = `${MEGA_API}?id=${apiSeq++}&n=${folderId}`;
     let resp;
     try {
-        resp = await fetch(url, { method: 'POST', body: JSON.stringify(commands), signal });
+        resp = await siteFetch(url, { method: 'POST', body: JSON.stringify(commands), signal });
     } catch (err) {
         if (err.name === 'AbortError' || err.name === 'TimeoutError') throw err;
         const proxy = proxiedUrl(url);
-        resp = await fetch(proxy, { method: 'POST', body: JSON.stringify(commands), signal });
+        resp = await siteFetch(proxy, { method: 'POST', body: JSON.stringify(commands), signal });
     }
     if (!resp.ok) throw new Error(`MEGA API HTTP ${resp.status}`);
     return resp.json();
@@ -429,10 +429,10 @@ async function extractImages(url, opts = {}) {
 
                     let resp;
                     try {
-                        resp = await fetch(dlUrl, { signal: dlSignal });
+                        resp = await siteFetch(dlUrl, { signal: dlSignal });
                     } catch (err) {
                         if (err.name === 'AbortError' || err.name === 'TimeoutError') throw err;
-                        resp = await fetch(proxiedUrl(dlUrl), { signal: dlSignal });
+                        resp = await siteFetch(proxiedUrl(dlUrl), { signal: dlSignal });
                     }
                     if (!resp.ok) return { success: false, error: `HTTP ${resp.status}` };
 

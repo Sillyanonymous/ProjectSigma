@@ -837,6 +837,7 @@
                             <h4><i class="fa-solid fa-message"></i> Chat History</h4>
                             <div class="chats-actions">
                                 <button id="newChatBtn" class="cl-btn cl-btn-secondary cl-btn-sm"><i class="fa-solid fa-plus"></i> New Chat</button>
+                                <button id="importChatBtn" class="cl-btn cl-btn-secondary cl-btn-sm" title="Import chats from JSONL files (SillyTavern's chat format)"><i class="fa-solid fa-file-import"></i> Import</button>
                                 <button id="refreshChatsBtn" class="cl-btn cl-btn-secondary cl-btn-sm" title="Refresh chats" aria-label="Refresh chats"><i class="fa-solid fa-refresh"></i></button>
                             </div>
                         </div>
@@ -1239,6 +1240,7 @@ https://jannyai.com/characters/uuid_slug
                 </div>
             </div>
             <div class="cl-modal-footer">
+                <button id="bulkAutoLinkTryBtn" class="cl-btn cl-btn-secondary" title="Ask the paused site now. If it answers, the scan goes on." hidden><i class="fa-solid fa-redo"></i> Try Now</button>
                 <button id="bulkAutoLinkCancelBtn" class="cl-btn cl-btn-danger-hover"><i class="fa-solid fa-xmark"></i> Cancel</button>
                 <button id="bulkAutoLinkApplyBtn" class="cl-btn cl-btn-primary hidden"><i class="fa-solid fa-link"></i> <span>Link Selected (<span id="bulkAutoLinkSelectedCount">0</span>)</span></button>
             </div>
@@ -2009,15 +2011,6 @@ https://jannyai.com/characters/uuid_slug
                                     </div>
                                     <div class="settings-row">
                                         <span class="settings-hint">Token location: on chub.ai, DevTools → Application → Local Storage → https://chub.ai → "URQL_TOKEN"</span>
-                                    </div>
-                                </div>
-                                <div class="settings-group">
-                                    <div class="settings-group-title"><i class="fa-solid fa-clock"></i> Timeline</div>
-                                    <div class="settings-row">
-                                        <label>
-                                            <input type="checkbox" class="cl-switch-input" id="settingsChubTimelineJoined"><span class="cl-switch" aria-hidden="true"></span> Build the timeline from every followed creator
-                                        </label>
-                                        <span class="settings-hint">Off: ChubAI's own timeline, the latest updates from creators and tags you follow, newest first, loading as you scroll. On: each followed creator's newest characters in one list you can sort; one request per creator, so it loads slower the more creators you follow. Applies the next time the timeline opens or refreshes.</span>
                                     </div>
                                 </div>
                                 <div class="settings-group">

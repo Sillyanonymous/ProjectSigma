@@ -177,7 +177,7 @@ async function extractCardData(char, opts = {}) {
 // INITIALIZATION
 // ========================================
 
-export function init(deps) {
+export function init() {
     if (isInitialized) return;
     isInitialized = true;
     defineCommand('character.snapshot', snapshotCharacterFrom, { title: 'Snapshot a character' });

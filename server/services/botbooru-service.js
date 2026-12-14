@@ -41,7 +41,7 @@ async function handleBotbooruProxy(req, res) {
 
     try {
         // a bearer on the request pins the host: an off-host redirect must never see it
-        const response = await fetchUpstream(targetUrl, {
+        const response = await fetchUpstream(req, targetUrl, {
             method: req.method,
             headers,
             body: hasBody ? JSON.stringify(req.body) : undefined,

@@ -2,6 +2,7 @@
 import { settingValue } from '../db/settings-store.js';
 import { followRedirects, readBodyCapped, readTextCapped, PROVIDER_RELAY_MAX_BYTES } from '../lib/net-guard.js';
 import { httpError } from '../lib/http-error.js';
+import { askSite } from './site-gate.js';
 
 // express 5 wildcard params arrive as arrays; every proxy route reads them through this
 export const wildcardPath = (req) => Array.isArray(req.params?.splat) ? req.params.splat.join('/') : (req.params?.splat ?? req.params?.[0] ?? '');
@@ -110,18 +111,22 @@ export async function relayUpstream(res, response, { keepHeaders = [], maxBytes 
     if (response.status !== 204 && !body) return res.status(502).json({ error: 'response too large' });
     res.status(response.status);
     const contentType = setRelayedType(res, response);
-    for (const h of keepHeaders) { const v = response.headers.get(h); if (v) res.set(h, v); }
+    // the gate's own refusal, or a site's Retry-After, reaches the page with the status it explains
+    for (const h of [...keepHeaders, ...(response.status === 429 ? SITE_REFUSAL_HEADERS : [])]) { const v = response.headers.get(h); if (v) res.set(h, v); }
     if (response.status === 204) return res.end();
     // decoded as Response.text() decodes: UTF-8, a leading BOM dropped
     if (contentType.includes('application/json') || contentType.startsWith('text/')) return res.send(new TextDecoder().decode(body));
     return res.send(body);
 }
 
+const SITE_REFUSAL_HEADERS = ['retry-after', 'x-cl-site-closed', 'x-cl-site-host'];
+
 /**
- * The one upstream call for a relay: sameHostFetch when a credential rides, plain fetch following redirects otherwise.
+ * A relay's upstream call, through the site gate: sameHostFetch when a credential rides, plain fetch following redirects otherwise.
+ * @param {object} req the request being served: whose account asks
  */
-export function fetchUpstream(targetUrl, init = {}, { pinHost = true } = {}) {
-    return pinHost ? sameHostFetch(targetUrl, init) : fetch(String(targetUrl), { ...init, redirect: 'follow' });
+export function fetchUpstream(req, targetUrl, init = {}, { pinHost = true } = {}) {
+    return askSite(targetUrl, init, { req, send: (url, i) => (pinHost ? sameHostFetch(url, i) : fetch(String(url), { ...i, redirect: 'follow' })) });
 }
 
 /**
@@ -135,11 +140,11 @@ export function formLoginRelay(router, routePath, { url, headers = {}, label }) 
             return res.status(400).json({ error: 'Invalid credentials format' });
         }
         try {
-            const response = await fetch(url, {
+            const response = await askSite(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': BROWSER_UA, ...headers },
                 body: new URLSearchParams({ username, password }).toString(),
-            });
+            }, { req });
             const text = await readTextCapped(response);
             res.status(response.status);
             setRelayedType(res, response, 'application/json');

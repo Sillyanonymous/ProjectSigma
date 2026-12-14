@@ -348,9 +348,10 @@ async function rebuildReferences() {
     try {
         if (!uid || !fields.size) { _references = ''; _poolStatus = ''; return; }
         let chars = [];
-        try { await CoreAPI.playlistsLoadPlaylists(); chars = (await CoreAPI.playlistsGetCharacters(uid)) || []; } catch { /* empty */ }
+        let unread = false;
+        try { await CoreAPI.playlistsLoadPlaylists(); chars = (await CoreAPI.playlistsGetCharacters(uid)) || []; } catch { unread = true; }
         if (signal.aborted) return;
-        if (!chars.length) { _references = ''; _poolStatus = 'The playlist is empty.'; return; }
+        if (!chars.length) { _references = ''; _poolStatus = unread ? 'The playlist could not be read.' : 'The playlist is empty.'; return; }
         const heavy = [...fields].some(k => POOL_HEAVY.has(k));
         const max = poolMaxTokens();
         const blocks = [];

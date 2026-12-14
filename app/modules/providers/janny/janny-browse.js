@@ -32,7 +32,6 @@ const {
     cleanupCreatorNotesContainer,
     debounce,
     setSetting,
-    renderLoadingState,
     renderSkeletonGrid,
 } = CoreAPI;
 

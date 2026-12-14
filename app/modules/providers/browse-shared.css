@@ -1882,6 +1882,27 @@ body.collapse-all-browse-sections
     padding-right: var(--space-xs);
 }
 
+/* a windowed list draws only the rows in view; scroll anchoring would latch onto the rows it replaces */
+.browse-tags-list.browse-tags-windowed {
+    gap: 0;
+    overflow-anchor: none;
+}
+
+/* the gap between rows is each row's own border, so one measured row gives the rows' pitch */
+.browse-tags-windowed .browse-tag-filter-item {
+    border-bottom: var(--space-2xs) solid transparent;
+    background-clip: padding-box;
+}
+
+/* every row one height: a long name ends on an ellipsis, and a script with tall glyphs keeps to the line */
+.browse-tags-windowed .browse-tag-filter-item .tag-label {
+    line-height: 1.4;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .browse-tags-list::-webkit-scrollbar {
     width: 6px;
 }
@@ -2068,12 +2089,6 @@ body.collapse-all-browse-sections
 
 .browse-more-filters > .glass-btn.has-filters i {
     color: var(--cl-error-bright);
-}
-
-/* Favorite filter - only visible when logged in */
-.online-filters .glass-btn.logged-in {
-    background: rgba(var(--cl-success-bright-rgb), 0.15);
-    border-color: rgba(var(--cl-success-bright-rgb), 0.3);
 }
 
 

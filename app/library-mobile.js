@@ -2833,10 +2833,14 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         overlay.appendChild(sheet);
 
         function close() {
+            // closed before its open's frame ran: that frame goes too, or it would show the sheet again
+            cancelAnimationFrame(overlay._openFrame);
             sheet.classList.remove('open');
             // Ephemeral sheets leave the DOM: per-tap builders make a fresh one each open, and hidden
             // leftovers pile up listeners.
             setTimeout(() => {
+                // opened again while it closed (a second menu in the first's place): it stays
+                if (sheet.classList.contains('open')) return;
                 overlay.classList.add('hidden');
                 if (ephemeral) overlay.remove();
             }, 300);
@@ -2875,7 +2879,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         overlay.style.zIndex = topZ >= 1200 ? String(topZ + 1) : '';
         // Force reflow then animate
         sheet.offsetHeight; // eslint-disable-line no-unused-expressions
-        requestAnimationFrame(() => sheet.classList.add('open'));
+        overlay._openFrame = requestAnimationFrame(() => sheet.classList.add('open'));
         // Every mobile bottom-sheet flows through here; push a back-guard so
         // Android back closes the sheet instead of falling through to nav.
         window.pushOverlayGuard?.();
@@ -3725,7 +3729,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 document.querySelector('.custom-select-menu:not(.hidden)') ||
                 document.querySelector('#galleryViewerModal.visible') ||
                 document.querySelector('body > .dropdown-menu[data-mobile-relocated]:not(.hidden)') ||
-                window.MultiSelect?.enabled
+                document.body.classList.contains('multi-select-mode')
             );
         }
 
@@ -3889,80 +3893,37 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
        MULTI-SELECT CONFIRM SHEETS
        ======================================== */
     function setupMultiSelectConfirm() {
-        const btnConfigs = {
-            multiSelectFavToggleBtn: {
-                // the selection bar's own star: a Select All's from the server's count, a picked one off its rows
-                getTitle: () => (window.MultiSelect?.allFavorited?.() ? 'Remove from Favorites' : 'Add to Favorites'),
-                getDesc: () => {
-                    const count = window.MultiSelect?.getCount?.() || 0;
-                    return `${count.toLocaleString()} character${count !== 1 ? 's' : ''} will be updated`;
-                },
-                icon: 'fa-solid fa-star',
-                confirmLabel: 'Confirm'
-            },
-            multiSelectExportBtn: {
-                getTitle: () => 'Export Characters',
-                getDesc: () => {
-                    const count = window.MultiSelect?.getCount?.() || 0;
-                    return `Export ${count.toLocaleString()} character${count !== 1 ? 's' : ''}: a bundle, card files or provider links`;
-                },
-                icon: 'fa-solid fa-download',
-                confirmLabel: 'Export'
-            },
-            multiSelectCheckUpdatesBtn: {
-                getTitle: () => 'Check for Updates',
-                getDesc: () => {
-                    const count = window.MultiSelect?.getCount?.() || 0;
-                    return `Check ${count.toLocaleString()} character${count !== 1 ? 's' : ''} for provider updates`;
-                },
-                icon: 'fa-solid fa-arrows-rotate',
-                confirmLabel: 'Check'
-            },
-            multiSelectAllBtn: {
-                getTitle: () => 'Select All',
-                getDesc: () => {
-                    const total = (window.getCurrentCharacters?.() || []).length;
-                    return `Select all ${total.toLocaleString()} filtered character${total !== 1 ? 's' : ''}`;
-                },
-                icon: 'fa-solid fa-check-double',
-                confirmLabel: 'Select All'
-            },
-            multiSelectBatchTagBtn: {
-                getTitle: () => 'Batch Tagging',
-                getDesc: () => {
-                    const count = window.MultiSelect?.getCount?.() || 0;
-                    return `Edit tags on ${count.toLocaleString()} selected character${count !== 1 ? 's' : ''}`;
-                },
-                icon: 'fa-solid fa-tags',
-                confirmLabel: 'Open'
-            }
-        };
-
         let confirmed = false;
 
+        // a tap on a bar button that has a sheet opens it; the words are the bar's own, read as the tap lands
         document.addEventListener('click', (e) => {
-            const btn = e.target.closest('#multiSelectFavToggleBtn, #multiSelectExportBtn, #multiSelectCheckUpdatesBtn, #multiSelectAllBtn, #multiSelectBatchTagBtn');
+            const btn = e.target.closest('#multiSelectToolbar .ms-btn');
             if (!btn) return;
-            const cfg = btnConfigs[btn.id];
-            if (!cfg) return;
+            // the confirmed tap passes once, whatever the bar says of the button by then
             if (confirmed) { confirmed = false; return; }
+            const cfg = window.selectionConfirmOf?.(btn);
+            if (!cfg) return;
             e.stopImmediatePropagation();
             e.preventDefault();
             showConfirmSheet(cfg, btn);
         }, true);
 
         function showConfirmSheet(cfg, originalBtn) {
-            const { overlay, sheet, close } = createBottomSheet();
+            // built per tap, so it leaves the page however it is closed
+            const { overlay, sheet, close } = createBottomSheet({ ephemeral: true });
 
             addSheetHandle(sheet);
 
             const body = document.createElement('div');
             body.className = 'mobile-confirm-body';
             body.innerHTML = `
-                <div class="mobile-confirm-icon"><i class="${cfg.icon}"></i></div>
-                <div class="mobile-confirm-title">${cfg.getTitle()}</div>
-                <div class="mobile-confirm-desc">${cfg.getDesc()}</div>
+                <div class="mobile-confirm-icon"><i></i></div>
+                <div class="mobile-confirm-title"></div>
+                <div class="mobile-confirm-desc"></div>
             `;
+            body.querySelector('i').className = cfg.icon;
+            body.querySelector('.mobile-confirm-title').textContent = cfg.title;
+            body.querySelector('.mobile-confirm-desc').textContent = cfg.desc;
             sheet.appendChild(body);
 
             const actions = document.createElement('div');
@@ -3971,20 +3932,19 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             const cancelBtn = document.createElement('button');
             cancelBtn.className = 'mobile-confirm-cancel';
             cancelBtn.textContent = 'Cancel';
-            cancelBtn.addEventListener('click', () => {
-                close();
-                setTimeout(() => overlay.remove(), 350);
-            });
+            cancelBtn.addEventListener('click', () => close());
 
             const confirmBtn = document.createElement('button');
             confirmBtn.className = 'mobile-confirm-ok';
-            confirmBtn.textContent = cfg.confirmLabel;
+            confirmBtn.textContent = cfg.label;
             confirmBtn.addEventListener('click', () => {
                 close();
                 setTimeout(() => {
-                    overlay.remove();
+                    // the bar's verbs are drawn again as the view changes: the tap goes to the button the bar holds now
+                    const now = document.getElementById(originalBtn.id);
+                    if (!now || now.disabled || !cfg.still()) return;
                     confirmed = true;
-                    originalBtn.click();
+                    now.click();
                 }, 350);
             });
 
@@ -3996,7 +3956,6 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             openSheet(overlay, sheet);
         }
     }
-
     /* ========================================
        BROWSE PREVIEW MODAL: KEBAB / QUICK-IMPORT
        ======================================== */
@@ -4274,17 +4233,19 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
 
         // iOS never fires contextmenu on a press: a still half-second hold synthesizes one and
         // swallows the release's click
-        const ROW_SELECTOR = '.chat-card, .chat-hero, .chat-group-item, #spritesGrid .sprite-item, #spritesGrid .audio-item';
-        let pressTimer = 0, pressRow = null, pressX = 0, pressY = 0, swallowClickUntil = 0;
+        const ROW_SELECTOR = '.chat-card, .chat-hero, .chat-group-item, #spritesGrid .sprite-item, #spritesGrid .audio-item, #chatPromptPanel .cpm-row, #chatPromptPanel .cpm-head';
+        let pressTimer = 0, pressRow = null, pressX = 0, pressY = 0, swallowClickUntil = 0, answered = false;
         const cancelPress = () => { clearTimeout(pressTimer); pressTimer = 0; pressRow = null; };
+        const endPress = () => { cancelPress(); answered = false; };
         document.addEventListener('touchstart', (e) => {
             const row = e.target.closest(ROW_SELECTOR);
             if (!row || e.touches.length !== 1 || e.target.closest('button, a')) return;
             pressRow = row; pressX = e.touches[0].clientX; pressY = e.touches[0].clientY;
+            answered = false;
             clearTimeout(pressTimer);
             pressTimer = setTimeout(() => {
                 if (!pressRow) return;
-                swallowClickUntil = Date.now() + 700;
+                answered = true;
                 window.hapticFeedback?.(12);
                 pressRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: pressX, clientY: pressY }));
                 pressRow = null;
@@ -4295,8 +4256,16 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             const t = e.touches[0];
             if (Math.abs(t.clientX - pressX) > 10 || Math.abs(t.clientY - pressY) > 10) cancelPress();
         }, { passive: true });
-        document.addEventListener('touchend', cancelPress, { passive: true });
-        document.addEventListener('touchcancel', cancelPress, { passive: true });
+        // the click to take is the lifted finger's, however long it stayed down once the menu was up
+        document.addEventListener('touchend', () => { if (answered) swallowClickUntil = Date.now() + 700; endPress(); }, { passive: true });
+        document.addEventListener('touchcancel', endPress, { passive: true });
+        // one menu for a press: where the browser sends its own contextmenu the hold stands down, and one sent after the hold's is dropped
+        document.addEventListener('contextmenu', (e) => {
+            if (!e.isTrusted) return;
+            if (pressRow) cancelPress();
+            // such a browser sends no click when the finger lifts, so the next one is a tap of the reader's own
+            else if (answered) { answered = false; e.stopPropagation(); e.preventDefault(); }
+        }, true);
         // the release's click lands wherever the finger was, and once the sheet is up that is its backdrop, not the row
         document.addEventListener('click', (e) => {
             if (Date.now() < swallowClickUntil) { swallowClickUntil = 0; e.stopPropagation(); e.preventDefault(); }

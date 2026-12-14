@@ -95,7 +95,8 @@ function extractPassword(character) {
         }
     }
     for (const text of texts) {
-        const stripped = text.replace(/<[^>]*>/g, ' ');
+        // no tag reaches past the next "<", so a field of unclosed tags is read once
+        const stripped = text.replace(/<[^<>]*>/g, ' ');
         const match = PASSWORD_REGEX.exec(stripped);
         if (match) return match[1];
     }

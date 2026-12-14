@@ -15,7 +15,7 @@ import { browserFetch } from './providers/provider-utils.js';
 export { guardExtensionCall };
 
 // '<major>.<minor>', the server's SERVER_EXT_API_VERSION: the minor moves once per public release, with the doors added since the last
-export const EXT_API_VERSION = '2.13';
+export const EXT_API_VERSION = '2.14';
 
 // id -> { manifest, state: 'loaded'|'failed', error?, module?, styleLink? }
 const _status = new Map();
@@ -55,11 +55,11 @@ const _overlays = new Map();
 const OVERLAY_TIER = 0.25;
 const ICON_RE = /^fa-[a-z0-9-]+$/;
 // slot -> Map<key, spec> via ctx.ui.addAction; desktop and phone both build from it at open time
-export const ACTION_SLOTS = Object.freeze(['chat', 'message', 'character', 'app', 'bulk', 'lore', 'chatCard', 'composer', 'browseResult']);
+export const ACTION_SLOTS = Object.freeze(['chat', 'message', 'character', 'app', 'bulk', 'lore', 'chatCard', 'composer', 'browseResult', 'chatBulk']);
 const _actions = new Map(ACTION_SLOTS.map(s => [s, new Map()]));
 export const EXT_ACTION_EVENT = 'cl-ext-actions-changed';
 // the slots whose buttons stay drawn, asked again on a refresh or a setting write; a browse result button may be a toggle
-const DRAWN_SLOTS = Object.freeze({ 'composer.action': 'composer', 'character.bulk.action': 'bulk', 'browse.result.action': 'browseResult' });
+const DRAWN_SLOTS = Object.freeze({ 'composer.action': 'composer', 'character.bulk.action': 'bulk', 'browse.result.action': 'browseResult', 'chat.bulk.action': 'chatBulk' });
 const PRESSED_SLOTS = new Set(['browseResult']);
 // "<extId>/<id>" -> { render(row) } contributed to character.card.badge, in registration order
 const _badges = new Map();
@@ -83,7 +83,7 @@ export const EXT_BLOCK_EVENT = 'cl-ext-blocks-changed';
 const _views = new Map();
 const EXT_VIEW_EVENT = 'cl-ext-views-changed';
 // what a manifest may declare under "contributes"; the server validates the same list
-export const CONTRIBUTIONS = Object.freeze(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block']);
+export const CONTRIBUTIONS = Object.freeze(['chat.window', 'chat.action', 'message.action', 'character.action', 'app.action', 'character.card.badge', 'character.details.tab', 'character.bulk.action', 'shell.view', 'lore.entry.action', 'chat.card.action', 'composer.action', 'browse.result.action', 'browse.list', 'assistant.block', 'chat.bulk.action']);
 
 let _inventory = null;    // the server's list, as this account sees it
 // true during the boot load: a landing badge's rows already carry its projection
@@ -109,6 +109,7 @@ defineSlot({ id: 'character.details.tab', kind: 'tab', phone: 'same', title: "A 
 defineSlot({ id: 'shell.view', kind: 'view', phone: 'mirror', title: 'A top-level view beside Characters, Chats and Online' });
 defineSlot({ id: 'lore.entry.action', kind: 'action', phone: 'same', title: "An open lorebook entry, in the manager and the chat's lore window" });
 defineSlot({ id: 'chat.card.action', kind: 'action', phone: 'mirror', title: "A chat's menu in the chats view" });
+defineSlot({ id: 'chat.bulk.action', kind: 'action', phone: 'same', title: 'The selection bar of the chats view and the context menu of its selection' });
 defineSlot({ id: 'composer.action', kind: 'action', phone: 'same', title: "A strip of buttons above the conversation's composer" });
 defineSlot({ id: 'browse.result.action', kind: 'action', phone: 'same', title: "A button on an Online site's result cards and in its preview" });
 defineSlot({ id: 'browse.list', kind: 'list', phone: 'same', title: "A list of the extension's own, picked in an Online site's Features menu and drawn in its grid" });
@@ -199,14 +200,14 @@ function extUrl(id, rel) {
 }
 
 // the action registrar's slot for each action slot row, and the row each slot is declared as
-const ACTION_SLOT_OF = Object.freeze({ 'chat.action': 'chat', 'message.action': 'message', 'character.action': 'character', 'app.action': 'app', 'character.bulk.action': 'bulk', 'lore.entry.action': 'lore', 'chat.card.action': 'chatCard', 'composer.action': 'composer', 'browse.result.action': 'browseResult' });
+const ACTION_SLOT_OF = Object.freeze({ 'chat.action': 'chat', 'message.action': 'message', 'character.action': 'character', 'app.action': 'app', 'character.bulk.action': 'bulk', 'lore.entry.action': 'lore', 'chat.card.action': 'chatCard', 'composer.action': 'composer', 'browse.result.action': 'browseResult', 'chat.bulk.action': 'chatBulk' });
 const ACTION_ROW_OF = Object.freeze(Object.fromEntries(Object.entries(ACTION_SLOT_OF).map(([row, slot]) => [slot, row])));
 
 // how contribute() fills each slot kind: through api 1's registrar, or one private to the ctx
 const FILL = {
     badge: (ui, slot, spec, own) => own.addBadge(spec),
     list: (ui, slot, spec, own) => own.addList(spec),
-    block: (ui, slot, spec, own) => own.addBlock(spec),
+    block: (ui, slot, spec, own) => own.addAssistantBlock(spec),
     tab: (ui, slot, spec, own) => own.addDetailTab(spec),
     view: (ui, slot, spec, own) => own.addView(spec),
     action: (ui, slot, spec) => ui.addAction(ACTION_SLOT_OF[slot.id], spec),
@@ -628,7 +629,7 @@ function buildCtx(manifest) {
             registerSpec('list', id, manifest, spec, { build: () => ({ providerId }) });
         },
         // a fenced block the panels lift out of a reply: its language is <extId>-<id>, render(el, context) draws it once closed
-        addBlock(spec) {
+        addAssistantBlock(spec) {
             const language = `${id}-${String(spec?.id ?? '')}`;
             // the app's own fences (its proposals) are cl-*
             if (language.startsWith('cl-')) throw new Error(`contribute: assistant.block language "${language}" starts with cl-, which the app's own fences use`);
@@ -901,7 +902,7 @@ function listEventsPublic() {
 }
 
 // CoreAPI's members that register something and answer its removal
-const CORE_API_REGISTRARS = Object.freeze(['onViewEnter', 'onViewExit', 'onCharactersDeleted', 'storeWatch', 'onJob']);
+const CORE_API_REGISTRARS = Object.freeze(['onViewEnter', 'onViewExit', 'onCharactersDeleted', 'storeWatch', 'onJob', 'defineSelection']);
 // CoreAPI's members that register a spec by its id and answer what they made, each with the member that removes an id
 const CORE_API_ID_REGISTRARS = Object.freeze({ registerNotificationSection: 'removeNotificationSection' });
 

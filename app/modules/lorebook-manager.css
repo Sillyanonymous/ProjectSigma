@@ -408,25 +408,6 @@ html:not(.cl-mobile) .lb-action-mobile { display: none; }
     pointer-events: none;
 }
 
-.lb-link-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-xs);
-    padding: var(--btn-pad-v-md) var(--space-md);
-    border-radius: var(--radius-lg);
-    border: 1px solid rgba(var(--accent-rgb), 0.5);
-    background: rgba(var(--accent-rgb), 0.14);
-    color: var(--text-primary);
-    font-size: var(--font-xs);
-    font-weight: 600;
-    cursor: pointer;
-    transition: background var(--dur-fast) ease;
-}
-
-.lb-link-btn:hover {
-    background: rgba(var(--accent-rgb), 0.26);
-}
-
 .lb-icon-btn {
     display: inline-flex;
     align-items: center;
@@ -1440,7 +1421,6 @@ html:not(.cl-mobile) .lb-entries-toolbar {
     gap: var(--space-sm);
 }
 
-.lb-link-btn.lb-saving,
 .lb-link-footer .cl-btn.lb-saving {
     opacity: 0.6;
     pointer-events: none;

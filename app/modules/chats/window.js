@@ -125,6 +125,8 @@ export function registerChatWindow(id, { close, follow } = {}) {
         tier: 0.5,
         close: () => close(),
         visible: (el) => el.classList.contains('is-open') && document.documentElement.classList.contains('cl-chat-open'),
+        // beside the transcript a window waits while a message is edited: Escape cancels the edit first; on a phone it covers the chat
+        escape: () => document.documentElement.classList.contains('cl-mobile') || !document.querySelector('#chatConvMessages .chat-conv-edit'),
     });
     const onChange = typeof follow === 'function' ? (e) => follow(e.detail || {}) : null;
     if (onChange) document.addEventListener('cl-character-changed', onChange);

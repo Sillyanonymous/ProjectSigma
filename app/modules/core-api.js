@@ -131,7 +131,7 @@ export function onViewEnter(view, callback) {
 
 /**
  * @param {string} view - View name ('characters', 'chats', 'online')
- * @param {function} callback - Function to call when view is exited
+ * @param {function(string): void} callback - Called when the view is exited, with the view the reader goes to (its own when its tab is pressed again)
  * @returns {Function} the removal
  */
 export function onViewExit(view, callback) {
@@ -323,9 +323,9 @@ export function showConfirm(opts) {
 }
 
 /**
- * The command palette opened on one of its pickers, for a screen that needs one of the library's own picked.
- * @param {{kind: 'character'|'lorebook'|'tag', title: string, mark?: (value: object|string) => string}} spec mark: a word for a listed row, given what picking it would answer
- * @returns {Promise<object|string|null>} the row or the name picked; null when the reader left it
+ * The command palette opened on one of its pickers, for a screen that needs one of the library's own, or of its own rows, picked.
+ * @param {{kind: 'character'|'lorebook'|'tag'|'choice', title: string, mark?: (value: object|string) => string, items?: object[], placeholder?: string, free?: boolean, freeTitle?: (text: string) => string, freeIcon?: string, tones?: string[]}} spec mark: a word for a listed row, given what picking it would answer; items: the caller's own rows, for 'choice'
+ * @returns {Promise<object|string|null>} the row, the name, the caller's item picked or the text typed for a new one; null when the reader left it
  */
 export function pickFromPalette(spec) {
     return window.pickFromPalette?.(spec) ?? Promise.resolve(null);
@@ -512,7 +512,7 @@ export function enableMultiSelect() {
 }
 
 /**
- * The selected characters (page rows, else { id, fav }); throws under a Select All, read getSelection then.
+ * The selected characters (the page's row where it holds one, the picked row otherwise); throws under a Select All, read getSelection then.
  * @returns {Array} Selected character objects
  */
 export function getSelectedCharacters() {
@@ -547,10 +547,9 @@ export function isCharacterSelected(charId) {
 /**
  * Toggle selection of a character
  * @param {Object} char - Character object
- * @param {HTMLElement} cardElement - Card DOM element
  */
-export function toggleCharacterSelection(char, cardElement) {
-    window.MultiSelect?.toggle(char, cardElement);
+export function toggleCharacterSelection(char) {
+    window.MultiSelect?.toggle(char?.id);
 }
 
 /**
@@ -558,6 +557,25 @@ export function toggleCharacterSelection(char, cardElement) {
  */
 export function clearSelection() {
     window.MultiSelect?.clearSelection();
+}
+
+/**
+ * Give a view the batch selection (its rows, its set, its verbs, its words); one given before the selection loads is taken when it does.
+ * @param {string} view the view's id
+ * @param {object} spec noun, rows, idOf, rowEl, rowOf, fetchRows?, set?, verbs, slot?, contextKey?, contextRow?, command, canBegin?
+ * @returns {Function|undefined} the removal; none for a view that asked before the selection loaded
+ */
+export function defineSelection(view, spec) {
+    return window.defineSelection?.(view, spec);
+}
+
+/**
+ * A view's selection (its picks, its mode), or null when the view has none or the selection has not loaded.
+ * @param {string} view
+ * @returns {object|null}
+ */
+export function selectionOf(view) {
+    return window.selectionOf?.(view) ?? null;
 }
 
 // ========================================
@@ -869,6 +887,11 @@ export function fitRow(row, spec) {
 /** Refit a bar after its entries changed. */
 export function refitRow(row) {
     window.refitRow?.(row);
+}
+
+/** A windowed list on a scrolling container: buildRow(item, i) makes a row, set(items) fills it, and only the rows in view are drawn. */
+export function makeVirtualList(...args) {
+    return window.makeVirtualList(...args);
 }
 
 /**
@@ -1193,12 +1216,23 @@ export function fetchCharacterSetWhere(...args) {
 /**
  * A whole list walked by its cursor; a failed page, a cursorless full page or a missing impl throws (never a short set).
  * @param {string} path a list endpoint, without /api
- * @param {Object|URLSearchParams} [params] its query, kept on every page
+ * @param {Object|URLSearchParams|string} [params] its query, kept on every page; a selection's filter is its string
  * @param {{pageSize?: number, key?: string}} [opts] the rows a page asks for, and the answer's list key
  * @returns {Promise<Array>}
  */
 export function fetchAllPages(...args) {
     return window.fetchAllPages ? window.fetchAllPages(...args) : Promise.reject(new Error('fetchAllPages unavailable'));
+}
+
+/**
+ * One page of a list by its query; a query naming ids or notIds rides the body of the list's query door.
+ * @param {string} path a list endpoint, without /api
+ * @param {URLSearchParams|string} search its query; a selection's filter is its string
+ * @param {Object} [options] apiRequest's own (a signal)
+ * @returns {Promise<Object>} the page; a refusal throws in the server's words
+ */
+export function readListPage(...args) {
+    return window.readListPage ? window.readListPage(...args) : Promise.reject(new Error('readListPage unavailable'));
 }
 
 export function fetchCharactersWhere(...args) {
@@ -1858,6 +1892,12 @@ export function forgetPlaylistOnRows(uid) { return window.forgetPlaylistOnRows?.
 export function onJob(fn) { return window.onJob?.(fn) || (() => {}); }
 /** Follow a set job the server answered to its end; resolves with the job as it ended. */
 export function followJob(...args) { return window.followJob?.(...args); }
+/** Delete ids a chunk at a time (ids, send(chunk), forget(gone)); a refusal says how many went before it and those are forgotten. */
+export function deleteIdsInChunks(...args) { return window.deleteIdsInChunks(...args); }
+/** Delete a filter's set as a job this page follows (send starts it); a set that moved rejects with its total. */
+export function deleteFilterAsJob(...args) { return window.deleteFilterAsJob(...args); }
+/** The confirm before a set is deleted ({ title, everything?, names, count, consequence }); resolves true on Delete All. */
+export function confirmSetDelete(...args) { return window.confirmSetDelete(...args); }
 /** Stop a set job between chunks; resolves with the job, or null. */
 export function stopJob(...args) { return window.stopJob?.(...args); }
 export function closeAllTopbarDropdowns(...args) { return window.closeAllTopbarDropdowns?.(...args); }
@@ -1931,6 +1971,8 @@ export default {
     // Multi-select
     isMultiSelectEnabled,
     enableMultiSelect,
+    defineSelection,
+    selectionOf,
     getSelectedCharacters,
     getSelection,
     getSelectionCount,
@@ -1981,6 +2023,7 @@ export default {
     lockMinWidth,
     fitRow,
     refitRow,
+    makeVirtualList,
     fitListToViewport,
 
     // Rendering
@@ -2032,6 +2075,7 @@ export default {
     fetchCharacterIdsWhere,
     fetchCharacterSetWhere,
     fetchAllPages,
+    readListPage,
     ensureCharacterById,
     getLibraryTotal,
     whenLibraryTotal,
@@ -2131,6 +2175,9 @@ export default {
     forgetPlaylistOnRows,
     onJob,
     followJob,
+    deleteIdsInChunks,
+    deleteFilterAsJob,
+    confirmSetDelete,
     stopJob,
     closeAllTopbarDropdowns,
 

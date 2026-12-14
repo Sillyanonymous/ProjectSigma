@@ -2,8 +2,8 @@
 import { CHANGE_VOCABULARY } from './db/changes.js';
 import { ERROR_KINDS } from './llm/errors.js';
 import { GENERATE_MODES } from './llm/vocabulary.js';
-import { BOOL_TRUE, BOOL_FALSE, PROBE_MAX_KEYS, HINT_TEXT_MAX, PAGE_DEFAULT, PAGE_MAX, IDS_MAX, FIELDS_APPLY_MAX } from './lib/query-params.js';
-import { SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX } from './db/chats-store.js';
+import { BOOL_TRUE, BOOL_FALSE, PROBE_MAX_KEYS, HINT_TEXT_MAX, PAGE_DEFAULT, PAGE_MAX, IDS_MAX, FIELDS_APPLY_MAX, QUERY_DOORS } from './lib/query-params.js';
+import { SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX, CHAT_DELETE_MAX, CHAT_DELETE_MESSAGES } from './db/chats-store.js';
 import { CARRIERS_DEFAULT, CARRIERS_MAX, ENTRY_SEARCH_DEFAULT, ENTRY_SEARCH_MAX, ENTRY_SEARCH_RANKED } from './db/worlds-store.js';
 import { DELETE_MAX } from './db/characters-store.js';
 
@@ -29,6 +29,22 @@ const INT = { type: 'integer' };
 const STR = { type: 'string' };
 const CSV = { type: 'string', description: 'single value, comma-separated list, or repeated parameter' };
 
+// a query parameter as a JSON body carries it: the address's own string, or its JSON form
+const asBodyValue = (name, schema) => (
+    name === 'rules' ? { anyOf: [STR, { type: 'array', items: { type: 'object' } }] }
+    : schema === CSV ? { anyOf: [STR, { type: 'array', items: STR }] }
+    : schema === BOOL ? { anyOf: [{ type: 'boolean' }, BOOL] }
+    : schema === INT ? { anyOf: [INT, STR] }
+    : schema);
+// a list's query door: the GET's own parameters as the properties of a body, so the two cannot drift
+const queryDoorOf = (listPath, get) => ({
+    tags: get.tags,
+    summary: `The list GET ${listPath} answers, asked with its query in a JSON body, for a query an address has no room for (a long list of ids): the same parameters, and the answer and the refusals the address form of the same query gets. A value is the string the address takes or its JSON form: a number, true or false, rules as the array itself, a list as an array. An array reads as the address reads a parameter sent that many times: one value alone is that value (a comma in it separates a list, as in the address) and none is an empty value. A JSON number is read by its plain decimal text. The parameters ride the body alone: the door's own address carries none. It only reads, and is answered while the app updates as a GET is`,
+    'x-collection': get['x-collection'],
+    requestBody: body({ type: 'object', properties: Object.fromEntries(get.parameters.map(q => [q.name, { ...asBodyValue(q.name, q.schema), description: q.description }])) }),
+    responses: { ...get.responses, 400: err(`${get.responses[400].description}; a body that is no JSON object, or a value that is no string, number, boolean or list of them`) },
+});
+
 // the admin router's own gate, ahead of every account route
 const MULTI_USER_OFF = 'multi-user is disabled on this server';
 // the net guard's refusal, which a server-side download answers as it is
@@ -37,6 +53,8 @@ const NET_GUARD_REFUSAL = 'the net guard refuses the url: an empty host, or one 
 const PROXY_REFUSALS = {
     400: err('a target that is not a url, or not http(s)'),
     403: err(NET_GUARD_REFUSAL),
+    429: { ...err('a site\'s own 429, relayed. For a request that carries X-CL-Site-Gate: 1 the server also keeps to it: the site is closed until the time it named (its Retry-After or the retry_after of its body, else a minute; never past seven days), a later request to it is answered here with this status and nothing is sent, and X-CL-Try-Now: 1 beside the gate header asks the site once all the same, and any answer that is no 429 opens it again. The site closed is the host that answered, which a redirect makes another than the one asked'),
+        headers: { 'X-CL-Site-Closed': { description: 'on a gated request: when the site reopens, in milliseconds since the epoch', schema: { type: 'integer' } }, 'X-CL-Site-Host': { description: 'on a gated request: the host that is closed', schema: { type: 'string' } }, 'Retry-After': { description: 'the site\'s own value when it sent one; on an answer given in its place, the seconds left', schema: { type: 'string' } } } },
     502: err('the upstream failed, timed out, or answered past the size cap'),
 };
 // sessionLookup's second answer, on every route that reads a session's transcript
@@ -242,7 +260,7 @@ export function buildOpenApiSpec(version) {
                     responses: { 200: json(APP_UPDATE), 403: err('admin required') },
                 },
                 post: {
-                    tags: ['infra'], summary: "Update a git clone to the newest commit of its branch (admin). Refused with the reason when an update is already starting or running, or waits for a restart, or the install has local edits, a history that cannot move forward, nothing newer, or work a restart would cut (a backup, a job over many characters, an extension job, a write still running). Otherwise it answers 202 at once and goes on: every library is backed up (unless backup is false), the branch moves forward, and a server started by the launcher restarts on the new version; one started another way waits for a restart (restartNeeded). Each phase is announced as appUpdate records",
+                    tags: ['infra'], summary: "Update a git clone to the newest commit of its branch (admin). Refused with the reason when an update is already starting or running, or waits for a restart, or the install has local edits, a history that cannot move forward, nothing newer, or work a restart would cut (a backup, a job over many characters or chats, an extension job, a write still running). Otherwise it answers 202 at once and goes on: every library is backed up (unless backup is false), the branch moves forward, and a server started by the launcher restarts on the new version; one started another way waits for a restart (restartNeeded). Each phase is announced as appUpdate records",
                     requestBody: body({ type: 'object', properties: { backup: { type: 'boolean', description: 'back up every library first; true when absent' } } }),
                     responses: { 202: json(APP_UPDATE, 'the state, updating'), 400: err('a docker or zip install, which updates by hand, or a backup that is not true or false'), 403: err('admin required'), 409: err('refused: the reason names what blocks it'), 502: err('the repository could not be reached') },
                 },
@@ -439,7 +457,7 @@ export function buildOpenApiSpec(version) {
                         p('offset', INT, 'page start (with limit); cost grows with depth - prefer after for scrolling'),
                         p('after', STR, 'keyset cursor from a prior response nextCursor: O(page) at any depth. Not available with sort=relevance, sort=random or an extension\'s sort key'),
                         p('count', BOOL, 'count=false skips the total (null in the envelope): the count leg dominates broad queries on huge libraries; scroll clients use nextCursor for has-more'),
-                        p('rules', STR, 'URL-encoded JSON array of structured filter rules [{field, op, value}] - the advanced-filter model evaluated server-side. Identity and library: name, nickname, creator, creatorNotes, version, listingName, tags, favorite, providerLink, playlist, playlistName, nameOverride, uid (the id of the character itself: contains or equals), tokens, cardSpec. Card text (unindexed: a rule reads the card of each character it tests, so it costs more the broader the set): description, personality, scenario, firstMessage, exampleDialogue, systemPromptText, postHistoryInstructions, depthPrompt. Presence: embeddedLorebook, systemPrompt, altGreetings, linkedLorebook. Dates: dateAdded, dateCreated, dateModified, lastChat. An extension the account has on adds its declared fields as ext.<id>.<key> (their ops are in its inventory row\'s serverQuery). Unknown field/op fails 400 naming the valid set'),
+                        p('rules', STR, 'URL-encoded JSON array of structured filter rules [{field, op, value}] - the advanced-filter model evaluated server-side. Identity and library: name, nickname, creator, creatorNotes, version, listingName, tags, favorite, providerLink, playlist, playlistName, nameOverride, uid (the id of the character itself: contains or equals), tokens, cardSpec. Card text (unindexed: a rule reads the card of each character it tests, so it costs more the broader the set): description, personality, scenario, firstMessage, exampleDialogue, systemPromptText, postHistoryInstructions, depthPrompt. Presence: embeddedLorebook, systemPrompt, altGreetings, linkedLorebook. Dates: dateAdded, dateCreated, dateModified, lastChat. An extension the account has on adds its declared fields as ext.<id>.<key> (their ops are in its inventory row\'s serverQuery). Unknown field/op fails 400 naming the valid set. A value that parses and is no array fails 400 too, never read as no rules; an empty array, and null, are no rules'),
                         p('idsOnly', BOOL, 'project only {id, fav} per item (no tags or links) - select-all-matching, whose toolbar star reads fav, and cheap id enumeration; fields= adds more of each character to it'),
                         p('fields', CSV, 'a projection the verb names: with idsOnly, the fields to carry beside id and fav (name, creator, characterVersion, mediaLocalized, links); on a list, creatorNotes to carry the notes whole and creatorNotesExcerpt their plain-text excerpt, neither of which a row carries unless named. An unknown name is 400'),
                     ],
@@ -656,10 +674,22 @@ export function buildOpenApiSpec(version) {
                         properties: {
                             name: { ...STR, description: 'optional; default "{charName} - {timestamp}"' },
                             header: { type: 'object', description: 'optional; merged over the card/settings defaults (user_name, character_name, chat_metadata)' },
-                            messages: { type: 'array', items: { type: 'object' }, description: 'optional; SillyTavern rows, stored verbatim when present (the greeting is NOT seeded). A ChatMessage is not a row: send its raw. seq and raw are refused on a row, since a stored row is exported as JSONL' },
+                            messages: { type: 'array', items: { type: 'object' }, description: 'optional; SillyTavern rows, stored verbatim when present (the greeting is NOT seeded). A ChatMessage is not a row: send its raw. seq and raw are refused on a row, since a stored row is exported as JSONL. A row sent with is_system is stored as a system line, never as a hidden message: only a chat file\'s readers (the SillyTavern folder import, a bundle restore and POST /api/characters/{id}/chats/import) read that flag as hiding a message (so such a row, unless it is one of SillyTavern\'s own notices, comes back from a bundle or an exported file hidden)' },
                         },
                     }),
                     responses: { 200: json(ref('ChatDetail')), 400: err(`messages must be an array of objects, or ${RESERVED_KEYS_REFUSED}`), 404: err('character not found'), 409: err('name clash') },
+                },
+            },
+            '/api/characters/{id}/chats/import': {
+                post: {
+                    tags: ['chats'],
+                    summary: 'Import a chat file (raw body) as a new chat of this character: SillyTavern-shaped JSONL, a header line then one message a line, the file GET /api/chats/{id}/export writes. Never replaces: a chat of this character that holds the name is left as it is, and the new chat takes the first free numbered name ("Name (2)"). A line SillyTavern marked hidden is stored as a hidden message, the first message\'s macros are expanded as a new chat\'s greeting is, a lorebook the header names is bound to the chat, and the chat takes no persona of its own. The file carries no pictures',
+                    parameters: [pathId(), p('name', STR, 'the chat\'s name, usually the file\'s name without its extension; absent or blank, "{charName} - {timestamp}"')],
+                    requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } }, 'application/jsonl': { schema: { type: 'string' } }, 'application/x-ndjson': { schema: { type: 'string' } } } },
+                    responses: {
+                        200: json({ type: 'object', properties: { id: STR, name: STR, renamed: { type: 'boolean' }, messages: INT, dropped: INT } }, 'the chat made: its id, the name it took, renamed true when the name asked for was taken, how many messages it holds, and how many lines of the file were no JSON object and were left out'),
+                        400: err('empty body, a body of another content type, or a line whose extra.attachments names pictures (a file carries none, and another chat\'s are not this chat\'s to show)'), 404: err('character not found'), 413: err('a file over 100 MB'), 422: err('no chat in the file: no header line and no line that is a message with text'),
+                    },
                 },
             },
             '/api/media/{mediaId}': {
@@ -778,7 +808,8 @@ export function buildOpenApiSpec(version) {
                         p('charId', STR, 'filter to one character'),
                         p('world', STR, "bound-world filter: exact name, or 'any' for bound-to-anything"),
                         p('q', STR, 'substring match on the chat name or its character name'),
-                        p('rules', STR, 'URL-encoded JSON array of structured filter rules [{field, op, value}], the chats view\'s advanced-filter model evaluated server-side. Chat fields: chatName, charName, messageCount, messageText (contains / not_contains: a message\'s shown text holds every word of the value of two letters or more, each word a prefix; a value of no such words matches no message), lastMessage, chatLorebook. Character-scoped, read off the chat\'s character as the character list\'s rules read them: charFavorite, charTags, charProviderLink, charPlaylist. Unknown field/op fails 400 naming the valid set'),
+                        p('rules', STR, 'URL-encoded JSON array of structured filter rules [{field, op, value}], the chats view\'s advanced-filter model evaluated server-side. Chat fields: chatName, charName, messageCount, messageText (contains / not_contains: a message\'s shown text holds every word of the value of two letters or more, each word a prefix; a value of no such words matches no message), lastMessage, chatLorebook. Character-scoped, read off the chat\'s character as the character list\'s rules read them: charFavorite, charTags, charProviderLink, charPlaylist. Unknown field/op fails 400 naming the valid set. A value that parses and is no array fails 400 too, never read as no rules; an empty array, and null, are no rules'),
+                        p('notIds', CSV, 'chat ids left out of the answer: the chats a reader deselected from a selection of the whole list'),
                         p('sort', STR, 'recent | oldest | name | messages | created | character | chats (default recent). recent is the newest message, else the creation. character and chats order the characters (by name, by chat count; ties by their newest chat) and list each character\'s chats newest first'),
                         p('order', { type: 'string', enum: ['asc', 'desc'] }, 'flips the sort\'s own key (oldest is recent with order=asc); default is the sort\'s natural direction'),
                         p('grouped', BOOL, 'rows contiguous per character, ordered by a per-character key for the sort (its name for character, its chat count for chats, its newest chat for every other sort, flipped with recent/oldest), then the sort within the character; every row carries charChatCount'),
@@ -924,11 +955,40 @@ export function buildOpenApiSpec(version) {
                     requestBody: body({ type: 'object', properties: { mes: { ...STR, description: 'the text; empty is allowed when attachments name pictures' }, attachments: { type: 'array', items: INT, description: 'pictures from the chat\'s own gallery this turn shows, in order' }, firstShown: { ...INT, description: 'the first message the reader\'s screen shows, which {{firstDisplayedMessageId}} answers' } } }),
                     responses: { 200: json({ type: 'object', properties: { id: { ...INT, description: 'the stored message\'s id' }, seq: INT, message: ref('ChatMessage') } }), 400: err('neither mes nor attachments, an attachment that is not this chat\'s picture, or firstShown is not a message seq'), 404: err('not found') },
                 },
+                patch: {
+                    tags: ['chats'],
+                    summary: 'Hide or show SEVERAL messages of one chat, named by their ids, in one write. Each is left as a PATCH of that one message leaves it, with { extra: { hidden: true } } to hide and { extra: { hidden: null } } to show; a message already as asked is not written. All of it lands or none does, and the change feed carries it as one batch of message updated records. An id this chat holds no message for (deleted since it was read, or another chat\'s) is answered in missing, and the rest are written',
+                    parameters: [pathId('id', 'chat uuid')],
+                    requestBody: body({ type: 'object', required: ['ids', 'hidden'], properties: {
+                        ids: { type: 'array', items: INT, description: 'message ids (a ChatMessage\'s id): at least one, none named twice' },
+                        hidden: { type: 'boolean', description: 'true keeps them out of the prompt, false sends them again' },
+                    } }),
+                    responses: {
+                        200: json({ type: 'object', properties: { ok: { type: 'boolean' }, updated: { ...INT, description: 'the messages written' }, missing: { type: 'array', items: INT, description: 'the ids this chat holds no message for' } } }),
+                        400: err('ids is not a list of distinct message ids holding at least one, or hidden is not a boolean'),
+                        404: err('chat not found'),
+                    },
+                },
+            },
+            '/api/chats/{id}/messages/delete': {
+                post: {
+                    tags: ['chats'],
+                    summary: 'Delete SEVERAL messages of one chat, named by their ids, in one write, each whole (every swipe of it). The chat is left as deleting them one at a time leaves it: seqs stay 0..n-1, every later message moves down past each gap with its id kept, and what is kept about a message goes with it or follows it. All of it lands or none does. The change feed carries ONE message deleted record: its ids are the places the messages held before the delete, newest first, and its messageIds their ids, one beside each place. An id this chat holds no message for (deleted since it was read, or another chat\'s) is answered in missing, and the rest are deleted; an id never comes to name another message, so nothing is refused as stale',
+                    parameters: [pathId('id', 'chat uuid')],
+                    requestBody: body({ type: 'object', required: ['ids'], properties: {
+                        ids: { type: 'array', items: INT, description: 'message ids (a ChatMessage\'s id): at least one, none named twice' },
+                    } }),
+                    responses: {
+                        200: json({ type: 'object', properties: { ok: { type: 'boolean' }, deleted: { ...INT, description: 'the messages deleted' }, missing: { type: 'array', items: INT, description: 'the ids this chat holds no message for' } } }),
+                        400: err('ids is not a list of distinct message ids holding at least one, or an extension\'s store guard refused the delete: nothing was deleted, the error is the guard\'s words'),
+                        404: err('chat not found'),
+                    },
+                },
             },
             '/api/chats/{id}/messages/{seq}': {
                 patch: {
                     tags: ['chats'],
-                    summary: 'Patch ONE message by row seq (shallow merge; null value deletes a key). extra MERGES key by key, a null leaf deleting it, because the bag is shared with the server\'s own generation record (reasoning, usage, interrupted, edited, guidance) and a whole-object write would put back whatever the caller\'s copy predates; extra.hidden is boolean or null, extra: null drops the bag, and a dotted key is refused (message fields are not dot-paths). mes always tracks the active swipe: a supplied mes is written into swipes[swipe_id], otherwise mes is re-read from it. A supplied mes that differs from the stored text first passes the chat\'s regex scripts that rewrite a message as it is written and run on edit (alterSaved with runOnEdit), and the active swipe is stamped extra.edited (ms epoch): from then on a regex script changing the text itself (neither markdownOnly nor promptOnly) and not set to runOnEdit leaves that message as written, on screen and in the prompt. So does the generation record of each swipe (extra.reasoning, usage, interrupted, edited and guidance): when another swipe becomes the active one (a swipe_id picked, one added, the active one dropped), the one left keeps its record in the extra of its swipe_info entry and the record of the chosen one comes into extra, none when it has none; an edit of the active text moves nothing. The body is SillyTavern row fields: a seq or raw key is refused (the native shape\'s keys; a stored row is exported verbatim as JSONL). shown is not a field: it names the active swipe the reader was shown, and a message holding another refuses the patch with 409, so an edit from a screen that is behind the server never rewrites a swipe it did not show. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded (SillyTavern expands a chat\'s first message as it shows), whatever the patch changed',
+                    summary: 'Patch ONE message by row seq (shallow merge; null value deletes a key). extra MERGES key by key, a null leaf deleting it, because the bag is shared with the server\'s own generation record (reasoning, usage, gen, interrupted, edited, guidance) and a whole-object write would put back whatever the caller\'s copy predates; extra.hidden is boolean or null, extra: null drops the bag, and a dotted key is refused (message fields are not dot-paths). mes always tracks the active swipe: a supplied mes is written into swipes[swipe_id], otherwise mes is re-read from it. A supplied mes that differs from the stored text first passes the chat\'s regex scripts that rewrite a message as it is written and run on edit (alterSaved with runOnEdit), and the active swipe is stamped extra.edited (ms epoch): from then on a regex script changing the text itself (neither markdownOnly nor promptOnly) and not set to runOnEdit leaves that message as written, on screen and in the prompt. So does the generation record of each swipe (extra.reasoning, usage, gen, interrupted, edited and guidance): when another swipe becomes the active one (a swipe_id picked, one added, the active one dropped), the one left keeps its record in the extra of its swipe_info entry and the record of the chosen one comes into extra, none when it has none; an edit of the active text moves nothing. The body is SillyTavern row fields: a seq or raw key is refused (the native shape\'s keys; a stored row is exported verbatim as JSONL). shown is not a field: it names the active swipe the reader was shown, and a message holding another refuses the patch with 409, so an edit from a screen that is behind the server never rewrites a swipe it did not show. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded (SillyTavern expands a chat\'s first message as it shows), whatever the patch changed',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq'), MESSAGE_ID],
                     requestBody: body({
                         type: 'object',
@@ -936,10 +996,10 @@ export function buildOpenApiSpec(version) {
                             mes: STR,
                             swipes: { type: 'array', items: STR, description: 'swipes; index swipe_id is the active one' },
                             swipe_id: INT,
-                            swipe_info: { type: 'array', items: { type: 'object' }, description: 'one entry per swipe, as SillyTavern keeps them; the extra of an entry holds the generation record of its swipe (reasoning, usage, interrupted, edited, guidance)' },
+                            swipe_info: { type: 'array', items: { type: 'object' }, description: 'one entry per swipe, as SillyTavern keeps them; the extra of an entry holds the generation record of its swipe (reasoning, usage, gen, interrupted, edited, guidance); gen is how the call went: model as the provider named it, sent {model, params} (the model asked for and the params the adapter was handed, of which it may drop one its provider does not take), firstTokenMs and totalMs, and continued: true when the call wrote a continued part alone' },
                             extra: { type: 'object', nullable: true, description: 'per-message flags, MERGED key by key: { hidden: true } hides the row from the prompt, { hidden: null } deletes that leaf and touches nothing else; hidden must be boolean or null; null for the whole field drops the bag' },
                             name: STR,
-                            is_system: { type: 'boolean' },
+                            is_system: { type: 'boolean', description: 'a system line, such as one of SillyTavern\'s own notices or comments: shown with no verbs and never sent to the model. A message the reader hid carries the hidden mark under extra, above, not this flag' },
                             shown: SHOWN_ACTIVE('this message, never written as a field of it'),
                         },
                     }),
@@ -965,7 +1025,7 @@ export function buildOpenApiSpec(version) {
             '/api/chats/{id}/messages/{seq}/swipes': {
                 post: {
                     tags: ['chats'],
-                    summary: 'Add ONE swipe to a message and make it the active one (mes is its text), as a generation of the swipe type adds one; a message with none first takes its text as its first swipe. The swipe left keeps its generation record (extra.reasoning, usage, interrupted, edited and guidance) in its swipe_info entry, and the new one starts with none. The message\'s time (send_date, a ChatMessage\'s createdAt) becomes the new swipe\'s, the swipe left keeping its own in its swipe_info entry, and the chat\'s lastMesAt follows. count names the swipes the reader was shown: when the message holds another count now (a swipe added or dropped elsewhere since it was read), the write is refused with 409 and nothing is written. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
+                    summary: 'Add ONE swipe to a message and make it the active one (mes is its text), as a generation of the swipe type adds one; a message with none first takes its text as its first swipe. The swipe left keeps its generation record (extra.reasoning, usage, gen, interrupted, edited and guidance) in its swipe_info entry, and the new one starts with none. The message\'s time (send_date, a ChatMessage\'s createdAt) becomes the new swipe\'s, the swipe left keeping its own in its swipe_info entry, and the chat\'s lastMesAt follows. count names the swipes the reader was shown: when the message holds another count now (a swipe added or dropped elsewhere since it was read), the write is refused with 409 and nothing is written. Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq')],
                     requestBody: body({ type: 'object', required: ['text', 'count'], properties: {
                         text: { ...STR, description: 'the swipe added, not blank' },
@@ -983,7 +1043,7 @@ export function buildOpenApiSpec(version) {
             '/api/chats/{id}/messages/{seq}/swipes/delete': {
                 post: {
                     tags: ['chats'],
-                    summary: 'Drop ONE swipe of a message, named by its index AND the text it holds, beside the swipes count the reader was shown: when any of the three differs from the stored message (a swipe added, dropped or rewritten elsewhere since it was read) the write is refused with 409 and nothing is removed, so a reader is never made to drop a swipe it did not see. The selection stays on its swipe; dropping the active one makes the next the active one (the new last when it was last), mes follows it, and its generation record (extra.reasoning, usage, interrupted, edited and guidance) comes into extra while the dropped one\'s goes with it. A message keeps one swipe: the last goes only with the message (DELETE /api/chats/{id}/messages/{seq}). Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
+                    summary: 'Drop ONE swipe of a message, named by its index AND the text it holds, beside the swipes count the reader was shown: when any of the three differs from the stored message (a swipe added, dropped or rewritten elsewhere since it was read) the write is refused with 409 and nothing is removed, so a reader is never made to drop a swipe it did not see. The selection stays on its swipe; dropping the active one makes the next the active one (the new last when it was last), mes follows it, and its generation record (extra.reasoning, usage, gen, interrupted, edited and guidance) comes into extra while the dropped one\'s goes with it. A message keeps one swipe: the last goes only with the message (DELETE /api/chats/{id}/messages/{seq}). Message 0, when it is the character\'s and not hidden, is stored with its macros expanded, as a patch stores it',
                     parameters: [pathId('id', 'chat uuid'), pathId('seq', 'message row seq')],
                     requestBody: body({ type: 'object', required: ['index', 'text', 'count'], properties: {
                         index: { ...INT, description: 'the swipe dropped, 0 to count - 1' },
@@ -1005,7 +1065,7 @@ export function buildOpenApiSpec(version) {
                     summary: 'Generate the next assistant turn: server-side prompt assembly (card + history + persona + lore) streamed as normalized SSE (chunk/done/error). '
                         + 'The reply and its reasoning pass the chat\'s regex scripts that rewrite a message as it is written (alterSaved) before they are stored; a continue stores the text so far and the new part as the message\'s text scripts write them. '
                         + 'A reply written into a message that exists (a regenerate, a swipe, a continue) stamps the message with the time it was written, so the chat\'s lastMesAt, and its place under the recent sort, follow every stored reply. '
-                        + 'The row is stored server-side before the done event, which carries {message, id, seq, swipeId, budget} on top of the usual finishReason/usage (message a ChatMessage; firstMessage, when the build expanded and stored the greeting, the same). An impersonation stores nothing; its done carries draft, the text with the chat\'s regex scripts for user input applied. '
+                        + 'The row is stored server-side before the done event, which carries {message, id, seq, swipeId, budget} on top of the usual finishReason/usage, model when the provider names one and sent {model, params}, the model asked for and the params the adapter was handed (message a ChatMessage; firstMessage, when the build expanded and stored the greeting, the same). An impersonation stores nothing; its done carries draft, the text with the chat\'s regex scripts for user input applied. '
                         + 'budget is {tokens, trimmed, maxContext, reserve, firstSeq, windowed}; firstSeq is the seq of the oldest message that still fit, which is the only value a client can draw a context marker from. '
                         + 'A timed-out or mid-stream-failed generation stores what streamed, marked extra.interrupted with the error kind (timeout | upstream | network | rate_limit | auth | context | quota | bad_request | error). '
                         + 'A client hang-up (the stop button, or a dropped socket: the server cannot tell them apart) DISCARDS the fragment by default, because stopping usually means the reply was going wrong; '
@@ -1035,7 +1095,31 @@ export function buildOpenApiSpec(version) {
                 },
             },
             '/api/chats/{id}/export': {
-                get: { tags: ['chats'], summary: 'ST-shaped JSONL (header line + messages)', parameters: [pathId('id', 'chat uuid')], responses: { 200: { description: 'JSONL attachment' }, 404: err('not found') } },
+                get: { tags: ['chats'], summary: 'ST-shaped JSONL (header line + messages). A hidden message is written as SillyTavern writes one, under its is_system flag with the hidden mark of this API left out, so SillyTavern shows it hidden; importing the file here reads it back as a hidden message', parameters: [pathId('id', 'chat uuid')], responses: { 200: { description: 'JSONL attachment' }, 404: err('not found') } },
+            },
+            '/api/chats/tally': {
+                post: {
+                    tags: ['chats'],
+                    summary: 'How many chats a set holds: the count of a selection of the whole list. The set is a filter, the query string of GET /api/chats: the parameters that pick chats name it, the ones that only order or page the list name no other set, and notIds leaves the chats it names out. A POST so the filter rides the body',
+                    requestBody: body({ type: 'object', properties: { filter: { ...STR, description: 'a GET /api/chats query string: charId, world, q and rules pick the chats, notIds (comma-separated chat ids) leaves some out, and a sort, a grouping or a page is ignored' } }, required: ['filter'] }),
+                    responses: { 200: json({ type: 'object', properties: { total: INT } }), 400: err('no filter, a filter parameter the list does not take (a misspelled one would name every chat), or rules that do not parse or are no array') },
+                },
+            },
+            '/api/chats/delete': {
+                post: {
+                    tags: ['chats'],
+                    summary: `Delete a set of chats: each chat with its messages and its pictures (as DELETE /api/chats/{id}), the characters untouched, the set named by chatIds or by filter, never both. By chatIds: an unknown id is reported in missing and the rest proceed; at most ${CHAT_DELETE_MAX} ids a request, so a longer list is sent as several requests. By filter, the set is fixed first and deleted as a job (202, read at GET /api/jobs/{id}); with expect, a set holding another count of chats by then is refused (409) and nothing is deleted. Either way the chats go in writes of at most ${CHAT_DELETE_MAX}, fewer when they hold many messages: a write takes chats until about ${CHAT_DELETE_MESSAGES} messages go with them, one chat at least, and other requests are answered between two writes. Each write is reported to the change feed as one chat deleted record a character`,
+                    requestBody: body({ type: 'object', properties: { chatIds: { type: 'array', items: STR }, filter: { ...STR, description: 'a GET /api/chats query string: charId, world, q and rules pick the chats, notIds (comma-separated chat ids) leaves some out, and a sort, a grouping or a page is ignored' }, expect: { type: 'integer', description: 'with filter: the count of chats the reader confirmed' } } }),
+                    responses: { 200: json({ type: 'object' }, 'by chatIds {ok, touched, deleted, missing}'), 202: json({ type: 'object', properties: { ok: { type: 'boolean' }, job: ref('SetJob') } }, 'by filter: the job'), 400: err(`no chatIds, more than ${CHAT_DELETE_MAX} of them, chatIds and a filter both, expect not a count, or a filter parameter the list refuses or does not take`), 409: json({ type: 'object', properties: { error: STR, total: INT } }, 'by filter with expect: the set holds another count of chats now (total); nothing was deleted') },
+                },
+            },
+            '/api/chats/export': {
+                post: {
+                    tags: ['chats'],
+                    summary: `A set of chats as one archive (.zip) for a reader: a folder a character, named for the character, and in it each chat as the JSONL GET /api/chats/{id}/export writes, named for the chat. A name already taken (two characters of one name, two chats whose names make one file name) takes a number. The set is chatIds (at most ${IDS_MAX} a request) or filter, never both. A chat deleted while the archive was written is left out: X-Export-Count says how many chats it carries, X-Export-Missing how many of the set it could not`,
+                    requestBody: body({ type: 'object', properties: { chatIds: { type: 'array', items: STR, description: `at most ${IDS_MAX}` }, filter: { ...STR, description: 'a GET /api/chats query string: charId, world, q and rules pick the chats, notIds (comma-separated chat ids) leaves some out, and a sort, a grouping or a page is ignored' } } }),
+                    responses: { 200: { description: 'the archive', content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } }, 400: err(`neither chatIds nor a filter, both, more than ${IDS_MAX} chatIds, a filter parameter the list refuses or does not take, or a set that holds no chat (nothing to export)`) },
+                },
             },
 
             '/api/assistant/defaults': {
@@ -1589,7 +1673,7 @@ export function buildOpenApiSpec(version) {
                 },
             },
             '/api/jobs/{id}': {
-                get: { tags: ['library'], summary: 'A set job of this account (a by-filter write over characters: a tag write or the undo of one, a delete, a favourite, a playlist\'s membership): its status and progress (done of total characters, or links for an undo), and its answer in result once it ends. The account\'s jobs run one at a time on one lane, every kind together, so a job may wait queued behind another. Finished jobs are kept a while in memory, not across a restart, where a running job stops with what landed kept', parameters: [pathId('id', 'job id')], responses: { 200: json(ref('SetJob')), 400: err('numeric id required'), 404: err('no such job for this account') } },
+                get: { tags: ['library'], summary: 'A set job of this account (a by-filter write over characters: a tag write or the undo of one, a delete, a favourite, a playlist\'s membership; or a delete over chats): its status and progress (done of total characters or chats, or links for an undo), and its answer in result once it ends. The account\'s jobs run one at a time on one lane, every kind together, so a job may wait queued behind another. Finished jobs are kept a while in memory, not across a restart, where a running job stops with what landed kept', parameters: [pathId('id', 'job id')], responses: { 200: json(ref('SetJob')), 400: err('numeric id required'), 404: err('no such job for this account') } },
                 delete: { tags: ['library'], summary: 'Stop a set job: a queued one never starts, a running one halts before its next batch; what landed stays (a tag write\'s journaled in its run). Answers the job (a finished one as it ended)', parameters: [pathId('id', 'job id')], responses: { 200: json(ref('SetJob')), 400: err('numeric id required'), 404: err('no such job for this account') } },
             },
             '/api/tags/tally': {
@@ -1934,7 +2018,7 @@ export function buildOpenApiSpec(version) {
             '/api/llm/chat': {
                 post: {
                     tags: ['llm'],
-                    summary: "Server-side LLM call via a profile (keys never reach clients). Neutral params (temperature, topP, topK, maxTokens, stop, presencePenalty, frequencyPenalty, seed, reasoning{effort}, json) are translated per adapter, reasoning.effort being one word of 1 to 32 lowercase letters, digits, _ or - that the host receives as-is (none, minimal, low, medium, high, xhigh and max are the common ones, and a model that does not take a level refuses it); profile defaults merge under request params; flat temperature/maxTokens stay accepted. stream=false: normalized {content, reasoning?, finishReason, usage?, profileId}. stream=true: SSE with events chunk({text}|{reasoning}) / done({finishReason, usage?}) / error({kind, message}) - typed even mid-stream. Retries are bounded and pre-first-token only; streams are reaped on token INACTIVITY, not request age; aborting the request observably disconnects the upstream",
+                    summary: "Server-side LLM call via a profile (keys never reach clients). Neutral params (temperature, topP, topK, maxTokens, stop, presencePenalty, frequencyPenalty, seed, reasoning{effort}, json, streamUsage) are translated per adapter, streamUsage asking an OpenAI-compatible host to report a streamed reply's usage (stream_options.include_usage, sent only when true), reasoning.effort being one word of 1 to 32 lowercase letters, digits, _ or - that the host receives as-is (none, minimal, low, medium, high, xhigh and max are the common ones, and a model that does not take a level refuses it); profile defaults merge under request params; flat temperature/maxTokens stay accepted. stream=false: normalized {content, reasoning?, finishReason, usage?, model?, profileId}. stream=true: SSE with events chunk({text}|{reasoning}) / done({finishReason, usage?, model?, sent}) / error({kind, message}) - typed even mid-stream. Retries are bounded and pre-first-token only; streams are reaped on token INACTIVITY, not request age; aborting the request observably disconnects the upstream",
                     requestBody: body({ type: 'object', properties: { profileId: { ...STR, description: 'omit = first profile' }, messages: { type: 'array', items: { type: 'object', properties: { role: STR, content: STR, images: { type: 'array', description: "pictures the model reads with this message, on the user's messages only and on a kind whose capabilities include vision; each is shrunk to a long edge of at most 1568 px, turned upright and stripped of metadata before it is sent. At most 100 a call", items: { type: 'object', properties: { data: { ...STR, description: 'the picture\'s bytes, base64 or a data URL (at most 20 MB)' }, ref: { type: 'object', description: 'a picture of this account instead: avatar (a character\'s portrait by its id), media (a gallery image by its id), persona (a persona\'s picture by its id) or attachment (a chat\'s or a studio session\'s own picture by its id)', properties: { kind: { type: 'string', enum: ['avatar', 'media', 'persona', 'attachment'] }, id: STR } } } } } } } }, model: STR, params: { type: 'object' }, stream: { type: 'boolean' }, temperature: { type: 'number' }, maxTokens: INT }, required: ['messages'] }),
                     responses: { 200: json({ type: 'object' }, 'normalized result, or text/event-stream when stream=true'), 400: err('no profile / bad body / unknown param / an image the call cannot carry'), 502: err('upstream error with kind'), 504: err('timeout') },
                 },
@@ -2221,7 +2305,7 @@ export function buildOpenApiSpec(version) {
             '/api/provider-services/{route}': {
                 description: 'Provider session + proxy namespace: '
                     + 'per-provider login handshakes, RAM sessions, GET proxies, the JanitorAI managed-browser family. '
-                    + 'Each provider service registers its own routes under this namespace; they are not part of this contract. /health under this namespace reports {ok, basicAuth}.',
+                    + 'Each provider service registers its own routes under this namespace; they are not part of this contract. /health under this namespace reports {ok, basicAuth}; /sites lists the sites that asked for no more requests from the asking account or from this server, with the time each reopens; a page reports its own refused request to /sites/refused and its answered one to /sites/answered. /sites also lists the known sites, each with its API hosts (listed: [{site, hosts}]); /sites/try lets this account ask closed sites once more for a few seconds. A request a provider service would send a closed site is answered with a 429 in the site\'s place (X-CL-Site-Closed, X-CL-Site-Host, Retry-After), and nothing is sent.',
                 get: { tags: ['infra'], summary: 'Provider services namespace (see description)', parameters: [pathId('route', 'service route')], responses: { 200: { description: 'route-specific' } } },
             },
         },
@@ -2346,7 +2430,7 @@ export function buildOpenApiSpec(version) {
                 },
                 ChatMessage: {
                     type: 'object',
-                    description: 'A message as every chat route answers it. The stored message is the interchange shape (the JSONL export writes it verbatim) and rides as raw; the fields beside it are read off it',
+                    description: 'A message as every chat route answers it. The stored message is the interchange shape (the JSONL export writes it, a hidden one under SillyTavern\'s is_system flag) and rides as raw; the fields beside it are read off it',
                     properties: {
                         id: { ...INT, description: 'the message\'s own id: never reused, kept through a renumber. A whole-transcript replace or an import makes new messages with new ids' },
                         seq: { ...INT, description: 'its place in the chat, 0 to n-1; every later message moves down one when an earlier one is deleted' },
@@ -2666,7 +2750,7 @@ export function buildOpenApiSpec(version) {
                         pos: INT,
                     },
                 },
-                SetJob: { description: 'A set job: a write over a set of characters, fixed when the job starts and written in batches, each landing whole', type: 'object', properties: { id: INT, kind: { ...STR, enum: ['apply', 'undo', 'delete', 'favorite', 'flags', 'playlist'] }, label: STR, status: { ...STR, enum: ['queued', 'running', 'done', 'stopped', 'failed'] }, done: INT, total: INT, queuedAt: INT, startedAt: { ...INT, nullable: true }, endedAt: { ...INT, nullable: true }, error: { ...STR, nullable: true, description: 'a failed job\'s words (an extension\'s store guard refusing a batch); the batches before it landed' }, result: { type: 'object', nullable: true, description: 'once the job ends, per kind: an apply {changed, added: [{name, count}], removed: [{name, count}], runId}; an undo {changed, restored, removed, presets, renamed, runId} (presets: the saved filter preset rules put back; renamed: [{from, to}] the tag names it reported moving, to null for a name that went, which the asking client\'s own filters follow); a delete {changed, missing} (characters deleted, and characters of the set gone before their batch); a favorite {changed} (characters whose favourite moved; the rest already were); a flags {changed} (characters whose flags moved); a playlist {changed, playlist} (memberships added or removed, and the playlist with its new count)' } } },
+                SetJob: { description: 'A set job: a write over a set of characters or of chats, fixed when the job starts and written in batches, each landing whole', type: 'object', properties: { id: INT, kind: { ...STR, enum: ['apply', 'undo', 'delete', 'delete-chats', 'favorite', 'flags', 'playlist'] }, label: STR, status: { ...STR, enum: ['queued', 'running', 'done', 'stopped', 'failed'] }, done: INT, total: INT, queuedAt: INT, startedAt: { ...INT, nullable: true }, endedAt: { ...INT, nullable: true }, error: { ...STR, nullable: true, description: 'a failed job\'s words (an extension\'s store guard refusing a batch); the batches before it landed' }, result: { type: 'object', nullable: true, description: 'once the job ends, per kind: an apply {changed, added: [{name, count}], removed: [{name, count}], runId}; an undo {changed, restored, removed, presets, renamed, runId} (presets: the saved filter preset rules put back; renamed: [{from, to}] the tag names it reported moving, to null for a name that went, which the asking client\'s own filters follow); a delete {changed, missing} (characters deleted, and characters of the set gone before their batch); a delete-chats {changed, missing} (the same counts, of chats); a favorite {changed} (characters whose favourite moved; the rest already were); a flags {changed} (characters whose flags moved); a playlist {changed, playlist} (memberships added or removed, and the playlist with its new count)' } } },
                 BackupJob: { description: 'A library backup: queued behind any other account\'s, then running (the copy, then its integrity check), then done, failed or cancelled', type: 'object', properties: { id: INT, status: { ...STR, enum: ['queued', 'running', 'done', 'failed', 'cancelled'] }, phase: { ...STR, nullable: true, enum: ['copy', 'verify', null], description: 'while running: copy, then verify (the integrity check of the copy)' }, done: { ...INT, nullable: true, description: 'while copying: bytes of the copy written so far' }, total: { ...INT, nullable: true, description: 'about what the copy writes: the library\'s pages in use when the copy began' }, stopping: { type: 'boolean', description: 'a cancel was asked and the copy is being stopped' }, scheduled: { type: 'boolean' }, queuedAt: INT, startedAt: { ...INT, nullable: true }, endedAt: { ...INT, nullable: true }, error: { ...STR, nullable: true }, file: { ...STR, nullable: true, description: 'once done: the backup file' }, bytes: { ...INT, nullable: true, description: 'once done: its size' } } },
                 BackupMissed: { description: 'A backup window that opened once a scheduled backup was due and ended without it (the server was not running, or the backup failed or was cancelled), not yet answered', type: 'object', properties: { windowEnd: { type: 'number', description: 'the end of the window it missed' } } },
                 Media: {
@@ -2712,5 +2796,10 @@ export function buildOpenApiSpec(version) {
             },
         },
     };
+    // each list that takes ids answers its query from a body too
+    for (const door of QUERY_DOORS) {
+        const list = `/api${door.slice(0, -'/query'.length)}`;
+        spec.paths[`/api${door}`] = { post: queryDoorOf(list, spec.paths[list].get) };
+    }
     return spec;
 }

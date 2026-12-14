@@ -136,6 +136,11 @@ export class ZipFileWriter {
         this.#write(eocd);
         fs.closeSync(this.fd);
     }
+
+    /** Give up an archive that will not be finished: its file is let go so it can be removed. */
+    abort() {
+        try { fs.closeSync(this.fd); } catch { /* closed already */ }
+    }
 }
 
 // ================================================================ packs: a zip written to a temp file, then sent

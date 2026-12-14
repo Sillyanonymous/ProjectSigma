@@ -171,10 +171,11 @@ export async function followRedirects(url, init, { maxRedirects, checkHop, refus
  * hop, which `redirect: 'follow'` cannot do; a refusal is a 403.
  * @param {URL|string} url
  * @param {object} init fetch init; `redirect` is overridden to 'manual'
- * @param {{maxRedirects?: number}} [opts]
+ * @param {{maxRedirects?: number, beforeHop?: (target: URL) => void}} [opts] beforeHop runs before each hop is asked, once its host passed the guard; its throw ends the walk
  */
-export async function guardedFetch(url, init = {}, { maxRedirects = 5 } = {}) {
-    return followRedirects(url, init, { maxRedirects, checkHop: (target) => assertPublicHost(target.hostname), refuse: (reason) => httpError(403, reason) });
+export async function guardedFetch(url, init = {}, { maxRedirects = 5, beforeHop = null } = {}) {
+    const checkHop = async (target) => { await assertPublicHost(target.hostname); beforeHop?.(target); };
+    return followRedirects(url, init, { maxRedirects, checkHop, refuse: (reason) => httpError(403, reason) });
 }
 
 // the fetch spec's lists: what a cross-origin hop drops, and what a hop that drops the body drops

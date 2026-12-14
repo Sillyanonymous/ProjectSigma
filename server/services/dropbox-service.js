@@ -27,7 +27,7 @@ export function registerDropboxRoutes(router) {
 
         try {
             // no credential rides this relay, so redirects are followed
-            const response = await fetchUpstream(targetUrl, {
+            const response = await fetchUpstream(req, targetUrl, {
                 method: 'GET',
                 headers: {
                     'User-Agent': BROWSER_UA,

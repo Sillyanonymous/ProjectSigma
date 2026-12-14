@@ -542,7 +542,6 @@ function setupSettingsModal() {
     
     // Card Updates
     const chubUseV4ApiCheckbox = document.getElementById('settingsChubUseV4Api');
-    const chubTimelineJoinedCheckbox = document.getElementById('settingsChubTimelineJoined');
 
     // Version History
     const autoSnapshotOnEditCheckbox = document.getElementById('settingsAutoSnapshotOnEdit');
@@ -2119,9 +2118,6 @@ function setupSettingsModal() {
         if (chubUseV4ApiCheckbox) {
             chubUseV4ApiCheckbox.checked = getSetting('chubUseV4Api') || false;
         }
-        if (chubTimelineJoinedCheckbox) {
-            chubTimelineJoinedCheckbox.checked = getSetting('chubTimelineJoined') === true;
-        }
 
         // Version History
         if (autoSnapshotOnEditCheckbox) {
@@ -2471,7 +2467,7 @@ function extUpdateParts(next, id) {
 }
 
 // what a manifest's contributes entries read as in the manager row
-const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action': 'chat actions', 'message.action': 'message actions', 'character.action': 'character actions', 'app.action': 'menu actions', 'character.card.badge': 'grid card badges', 'character.details.tab': 'a character details tab', 'character.bulk.action': 'actions on a selection', 'shell.view': 'a view of its own', 'lore.entry.action': 'lorebook entry actions', 'chat.card.action': 'chat card actions', 'composer.action': 'composer buttons', 'browse.result.action': 'buttons on Online results', 'browse.list': 'lists on Online sites', 'assistant.block': 'blocks in Assistant and Studio replies' };
+const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action': 'chat actions', 'message.action': 'message actions', 'character.action': 'character actions', 'app.action': 'menu actions', 'character.card.badge': 'grid card badges', 'character.details.tab': 'a character details tab', 'character.bulk.action': 'actions on a selection', 'chat.bulk.action': 'actions on a selection of chats', 'shell.view': 'a view of its own', 'lore.entry.action': 'lorebook entry actions', 'chat.card.action': 'chat card actions', 'composer.action': 'composer buttons', 'browse.result.action': 'buttons on Online results', 'browse.list': 'lists on Online sites', 'assistant.block': 'blocks in Assistant and Studio replies' };
 
     // The inspector: what one extension registered and what its calls cost, in this tab and on the
     // server. Open rows stay open across redraws.
@@ -3339,7 +3335,6 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
             hidePlaylistBadges: hidePlaylistBadgesCheckbox ? hidePlaylistBadgesCheckbox.checked : false,
             enableCharDetailNav: enableCharDetailNavCheckbox ? enableCharDetailNavCheckbox.checked : true,
             chubUseV4Api: chubUseV4ApiCheckbox ? chubUseV4ApiCheckbox.checked : false,
-            chubTimelineJoined: chubTimelineJoinedCheckbox ? chubTimelineJoinedCheckbox.checked : false,
             autoSnapshotOnEdit: autoSnapshotOnEditCheckbox ? autoSnapshotOnEditCheckbox.checked : false,
             backupFrequency: backupFrequencySelect ? backupFrequencySelect.value : 'off',
             backupWindowStart: backupWindowStartSelect ? Number(backupWindowStartSelect.value) : getDefaultSetting('backupWindowStart'),

@@ -25,15 +25,37 @@ export function mintPhysicalName(displayName) {
     return `${crypto.randomUUID()}${ext}`;
 }
 
-/** The wanted display name, or the first free 'stem (n).ext' after it; exists(name) probes the caller's rows. */
-export function uniqueDisplayName(wanted, exists) {
-    if (!exists(wanted)) return wanted;
-    const ext = path.extname(wanted);
-    const stem = wanted.slice(0, wanted.length - ext.length);
-    for (let n = 2; ; n++) {
-        const candidate = `${stem} (${n})${ext}`;
+const DEVICE_NAME_RE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+
+/** Whether Windows reads a name as a device, whatever follows its dot. */
+export const isDeviceName = (name) => DEVICE_NAME_RE.test(name);
+
+/** A folder or file stem inside an archive a reader unpacks: never a path step, a trailing dot or space, or a Windows device name. */
+export function safeEntryName(name, fallback) {
+    const clean = safeFileName(name).replace(/[. ]+$/, '');
+    if (!clean) return fallback;
+    return isDeviceName(clean) ? `_${clean}` : clean;
+}
+
+// the first free of 'stem.ext', 'stem (2).ext', and on
+function firstFreeName(stem, ext, exists) {
+    for (let n = 1; ; n++) {
+        const candidate = n === 1 ? `${stem}${ext}` : `${stem} (${n})${ext}`;
         if (!exists(candidate)) return candidate;
     }
+}
+
+/** The wanted display name, or the first free 'stem (n).ext' after it; exists(name) probes the caller's rows. */
+export function uniqueDisplayName(wanted, exists) {
+    const ext = path.extname(wanted);
+    return firstFreeName(wanted.slice(0, wanted.length - ext.length), ext, exists);
+}
+
+/** The first free name in one folder of an archive, which then holds it: taken is the folder's names, compared without case for case-blind disks. */
+export function takeEntryName(taken, stem, ext = '') {
+    const name = firstFreeName(stem, ext, candidate => taken.has(candidate.toLowerCase()));
+    taken.add(name.toLowerCase());
+    return name;
 }
 
 /** sha256 of the bytes: the content key both dedupe ladders compare. */

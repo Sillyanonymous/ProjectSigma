@@ -12,6 +12,7 @@ import { killTree, onServerExit } from '../lib/kill-tree.js';
 import { assertSlugId } from '../lib/ext-contract.js';
 import { httpError } from '../lib/http-error.js';
 import { closeSignal } from '../lib/request-guard.js';
+import { gateHost, serverMayAsk, closedAnswer, serverAnswered } from './site-gate.js';
 
 export const CF_CHALLENGE_RE = /just a moment|checking your browser|attention required|access restricted|verifying you are human/i;
 
@@ -752,9 +753,20 @@ export function registerBrowserRoutes(router) {
         const gone = closeSignal(res);
         let endpoint = null;
         try {
+            const host = gateHost(new URL(consumer.origin).host);
+            const answerFor = (closing) => {
+                const refused = closedAnswer(closing);
+                return res.json({ ok: true, status: 429, body: JSON.stringify(refused.body), retryAfter: refused.headers['Retry-After'] });
+            };
+            // a closed site is answered for before its page is warmed (a cold page is a request to the site), and again once it is
+            const early = serverMayAsk(host, { by: req.userHandle });
+            if (!early.go) return answerFor(early.closing);
             endpoint = await resolveBrowserEndpoint(req);
             const warm = await getWarmPage(endpoint, consumer);
             if (gone.aborted) return;
+            const may = serverMayAsk(host, { by: req.userHandle });
+            if (!may.go) return answerFor(may.closing);
+            const sentAt = Date.now();
             const out = await warm.page.evaluate(`(async () => {
                 const h = ${JSON.stringify({ Accept: 'application/json', ...(headers || {}) })};
                 const init = { credentials: 'include', headers: h, method: ${JSON.stringify(method)} };
@@ -764,6 +776,7 @@ export function registerBrowserRoutes(router) {
                 return body === null ? { status: r.status, tooLarge: true } : { status: r.status, body, retryAfter: r.headers.get('retry-after') || '' };
             })()`);
             // the provider relays' answer past their cap, as relayUpstream gives it
+            if (out?.status) serverAnswered(host, { status: out.status, retryAfter: out.retryAfter, body: out.status === 429 ? out.body : null }, { sentAt, by: req.userHandle, tried: may.tried });
             if (out?.tooLarge) return res.status(502).json({ ok: false, error: 'response too large' });
             res.json({ ok: true, status: out?.status ?? 0, body: out?.body ?? '', retryAfter: out?.retryAfter || '' });
         } catch (err) {

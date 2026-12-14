@@ -66,6 +66,10 @@ body.char-modal-above .modal-overlay {
     flex-shrink: 0;
 }
 
+.card-update-band .settings-band-sub {
+    font-variant-numeric: tabular-nums;
+}
+
 /* ---- header: one title, what is being checked under it ---- */
 .card-update-head {
     flex: 1;
@@ -842,6 +846,16 @@ label.card-update-list-head {
    ======================================== */
 html.cl-mobile .card-update-modal .cl-modal-body {
     gap: var(--space-sm-md);
+}
+
+/* on a phone the band's second line can run to two lines: room for both is always kept, so the list never moves */
+html.cl-mobile .card-update-batch-band {
+    align-items: flex-start;
+}
+
+html.cl-mobile .card-update-batch-band .settings-band-sub {
+    display: block;
+    min-height: 2lh;
 }
 
 /* a short field: the change under its label */

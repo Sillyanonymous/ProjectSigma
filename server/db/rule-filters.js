@@ -283,6 +283,9 @@ const CHAT_RULE_BUILDERS = Object.assign(Object.create(null), {
     charPlaylist: RULE_BUILDERS.playlist,
 });
 
+/** Whether rules go to the builder: none and an empty list are no rules; anything else does, and it refuses what is no list. */
+export const rulesGiven = (rules) => rules != null && !(Array.isArray(rules) && rules.length === 0);
+
 /** Compile a rule list into {clauses, params}; 400 on unknown fields, ops or bad rules. A rule missing its value is skipped. */
 export function buildRuleClauses(db, rules) {
     // an extension's rule field (ext.<id>.<key>) for an account that has it on

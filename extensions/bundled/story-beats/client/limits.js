@@ -39,7 +39,6 @@ export function beatCount(key, value) {
 export const WEIGHTS = Object.freeze(['soft', 'firm', 'hard']);
 export const STATUSES = Object.freeze(['pending', 'active', 'suggested', 'satisfied', 'skipped']);
 export const STRATEGIES = Object.freeze(['adaptive', 'time-gated', 'strict']);
-export const ROLES = Object.freeze(['system', 'user']);
 
 export const TITLE_MAX = 120;
 export const DIRECTIVE_MAX = 1000;

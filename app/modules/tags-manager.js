@@ -66,91 +66,6 @@ function findCaseDupeGroups() {
     return result;
 }
 
-// spacer virtualization so the scrollbar shows the REAL count; onscroll is re-attached in set() since the dupe review nulls it
-function makeVirtualList(container, buildRow, { overscan = 12 } = {}) {
-    const state = { items: [], rowH: 0, start: -1, end: -1, raf: 0, remeasured: false };
-    const top = document.createElement('div');
-    const host = document.createElement('div');
-    const bottom = document.createElement('div');
-    // Spacers must survive a flex-column container, or they shrink to zero and the
-    // scrollbar collapses (the rules list was the live case)
-    top.style.flexShrink = '0';
-    host.style.flexShrink = '0';
-    bottom.style.flexShrink = '0';
-
-    const renderWindow = (force) => {
-        const n = state.items.length;
-        if (n === 0) return;
-        if (!state.rowH) {
-            host.innerHTML = '';
-            host.appendChild(buildRow(state.items[0], 0));
-            state.rowH = host.firstElementChild.getBoundingClientRect().height || 36;
-        }
-        // The modal opens animated, so the first pass can see a near-zero clientHeight;
-        // a minimum window keeps the list populated until the ResizeObserver corrects it
-        const viewH = Math.max(container.clientHeight, 240);
-        const start = Math.max(0, Math.floor(container.scrollTop / state.rowH) - overscan);
-        const end = Math.min(n, Math.ceil((container.scrollTop + viewH) / state.rowH) + overscan);
-        if (!force && start === state.start && end === state.end) return;
-        state.start = start; state.end = end;
-        top.style.height = `${start * state.rowH}px`;
-        bottom.style.height = `${(n - end) * state.rowH}px`;
-        host.innerHTML = '';
-        const frag = document.createDocumentFragment();
-        for (let i = start; i < end; i++) frag.appendChild(buildRow(state.items[i], i));
-        host.appendChild(frag);
-        // The probe can measure mid-animation; verify against a real rendered row once
-        // and re-run, or spacer math drifts and deep-scroll windows land misaligned
-        if (!state.remeasured && host.firstElementChild) {
-            const real = host.firstElementChild.getBoundingClientRect().height;
-            if (real && Math.abs(real - state.rowH) > 0.5) {
-                state.remeasured = true;
-                state.rowH = real;
-                renderWindow(true);
-                return;
-            }
-            if (real) state.remeasured = true;
-        }
-    };
-
-    const ro = new ResizeObserver(() => {
-        if (state.items.length === 0) return;
-        // A focused row input would be destroyed without firing change (removal fires
-        // neither blur nor change); flush it so mid-edit text survives the rebuild
-        const focused = document.activeElement;
-        if (focused && container.contains(focused) && typeof focused.blur === 'function') focused.blur();
-        state.remeasured = false;
-        renderWindow(true);
-    });
-    // One live instance per container: renders recreate the virtualizer, and a stale
-    // instance's ResizeObserver would repaint old items over the new ones
-    container._virtualList?.destroy();
-    ro.observe(container);
-
-    const api = {
-        set(items) {
-            state.items = items || [];
-            state.start = -1; state.end = -1; state.remeasured = false;
-            container.innerHTML = '';
-            container.scrollTop = 0;
-            if (state.items.length === 0) return false;   // caller renders its empty state
-            container.appendChild(top);
-            container.appendChild(host);
-            container.appendChild(bottom);
-            container.onscroll = () => {
-                if (state.raf) return;
-                state.raf = requestAnimationFrame(() => { state.raf = 0; renderWindow(false); });
-            };
-            renderWindow(true);
-            return true;
-        },
-        refresh() { renderWindow(true); },
-        destroy() { ro.disconnect(); },
-    };
-    container._virtualList = api;
-    return api;
-}
-
 // Trimmed-lower sort keys: exact-form entries like " female" would otherwise sort to the
 // top of A-Z, far from "female"; numeric compare keeps tag2 before tag10
 const tagCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -591,7 +506,7 @@ function renderImpactList() {
     const items = _impactTags.filter(t => !filter
         || t.name.toLowerCase().includes(filter)
         || t.becomes.toLowerCase().includes(filter));
-    const virtual = makeVirtualList(list, buildImpactRow);
+    const virtual = CoreAPI.makeVirtualList(list, buildImpactRow);
     if (!virtual.set(items)) {
         list.innerHTML = emptyStateHtml('fa-magnifying-glass', 'No tags match', 'Try a different filter.');
     }
@@ -807,7 +722,7 @@ function renderLibraryTab() {
         return row;
     };
 
-    const virtual = makeVirtualList(content, (tag) => buildRow(tag));
+    const virtual = CoreAPI.makeVirtualList(content, (tag) => buildRow(tag));
 
     const renderList = (filterText = '') => {
         const lowerFilter = filterText.toLowerCase();
@@ -1039,7 +954,7 @@ function renderRulesTab() {
     const reorderable = !filter;
     if (CoreAPI.isMobileMode()) renderRuleCards(list, items, reorderable);
     else {
-        const virtual = makeVirtualList(list, ({ rule, i }) => buildRuleRow(rule, i, reorderable));
+        const virtual = CoreAPI.makeVirtualList(list, ({ rule, i }) => buildRuleRow(rule, i, reorderable));
         if (!virtual.set(items)) {
             list.innerHTML = emptyStateHtml('fa-magnifying-glass', 'No rules match', 'Try a different search.');
         }

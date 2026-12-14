@@ -3,7 +3,7 @@
 import { badRequest } from './errors.js';
 
 const NEUTRAL_PARAMS = ['temperature', 'topP', 'topK', 'maxTokens', 'stop',
-    'presencePenalty', 'frequencyPenalty', 'seed', 'reasoning', 'json'];
+    'presencePenalty', 'frequencyPenalty', 'seed', 'reasoning', 'json', 'streamUsage'];
 
 // an effort is the host's own word, sent as-is: hosts name levels differently (none, minimal, xhigh, max), so only the shape is checked
 const EFFORT_WORD = /^[a-z0-9_-]{1,32}$/;
@@ -29,7 +29,9 @@ export function normalizeParams(body) {
         }
     }
     if (params.stop !== undefined && !(Array.isArray(params.stop) && params.stop.every(s => typeof s === 'string'))) throw badRequest("param 'stop' must be an array of strings");
-    if (params.json !== undefined && typeof params.json !== 'boolean') throw badRequest("param 'json' must be a boolean");
+    for (const flag of ['json', 'streamUsage']) {
+        if (params[flag] !== undefined && typeof params[flag] !== 'boolean') throw badRequest(`param '${flag}' must be a boolean`);
+    }
     if (params.reasoning !== undefined) {
         const effort = params.reasoning?.effort;
         if (typeof effort !== 'string' || !EFFORT_WORD.test(effort)) throw badRequest("param 'reasoning.effort' must be one word of 1 to 32 lowercase letters, digits, _ or -");

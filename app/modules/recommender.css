@@ -594,6 +594,8 @@
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
+    padding: var(--space-2xs);
+    margin: calc(var(--space-2xs) * -1);
     font-size: var(--font-xs);
 }
 

@@ -226,6 +226,19 @@
     color: var(--cl-error-vivid);
 }
 
+/* a picker over a caller's own list: a row inside a heading sits under it, and may wear one of its screen's two colours */
+.cl-palette-item.is-nested {
+    padding-left: calc(var(--space-sm) + var(--space-2xl));
+}
+
+.cl-palette-item.is-tone-a .cl-palette-icon {
+    color: var(--cl-palette-tone-a, var(--text-faint));
+}
+
+.cl-palette-item.is-tone-b .cl-palette-icon {
+    color: var(--cl-palette-tone-b, var(--text-faint));
+}
+
 .cl-palette-text {
     flex: 1;
     min-width: 0;
@@ -424,6 +437,30 @@
     line-height: 1.5;
     overflow-wrap: anywhere;
     white-space: pre-line;
+}
+
+/* what a caller's own row holds, a line each */
+.cl-palette-pv-lines {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--text-secondary);
+    font-size: var(--font-sm);
+}
+
+.cl-palette-pv-lines li {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cl-palette-pv-lines .cl-palette-pv-rest {
+    color: var(--text-muted);
+    font-size: var(--font-xs);
 }
 
 /* ---- the keys ---- */

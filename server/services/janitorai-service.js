@@ -5,7 +5,7 @@ import { withPage, resolveBrowserEndpoint, registerBrowserConsumer, CF_CHALLENGE
 import { runOnLane, laneStatus } from './janitorai-jobs.js';
 import { closeSignal } from '../lib/request-guard.js';
 import {
-    JANITORAI_ORIGIN, JANITORAI_UUID_RE, janitoraiCall, isJanitoraiSessionCookie, readJanitoraiToken, janitoraiNoSessionReason,
+    JANITORAI_ORIGIN, JANITORAI_UUID_RE, janitoraiAsker, isJanitoraiSessionCookie, readJanitoraiToken, janitoraiNoSessionReason,
     injectJanitoraiSession, janitoraiSessionNeedsPush, extractHiddenDefinition,
 } from './janitorai-page.js';
 import {
@@ -167,7 +167,8 @@ export function registerJanitoraiBrowserRoutes(router) {
                     await injectJanitoraiSession(page, token, clientToken ? refreshToken : browser.refreshToken);
                 }
 
-                const detailRes = await page.evaluate(janitoraiCall('GET', `/hampter/characters/${characterId}`, null, token));
+                const ask = janitoraiAsker(page, { by: req.userHandle });
+                const detailRes = await ask('GET', `/hampter/characters/${characterId}`, null, token);
                 if (detailRes.status === 404) throw new Error('That character no longer exists on JanitorAI.');
                 if (detailRes.status >= 400 || !detailRes.data) {
                     throw new Error(`JanitorAI returned HTTP ${detailRes.status} for that character.`);
@@ -177,7 +178,7 @@ export function registerJanitoraiBrowserRoutes(router) {
                 if (detail.personality) return { detail, definition: '', extracted: false };
                 if (!token) throw new Error('This definition is hidden, so it needs a JanitorAI account. Sign in under Settings > Online > JanitorAI.');
 
-                return await extractHiddenDefinition(page, token, detail);
+                return await extractHiddenDefinition(page, ask, token, detail);
             }));
             res.json({ ok: true, ...result });
         } catch (err) {
@@ -229,7 +230,8 @@ export function registerJanitoraiBrowserRoutes(router) {
                 }
                 if (!token) throw new Error('This needs a JanitorAI account. Sign in under Settings > Online > JanitorAI.');
 
-                const detailRes = await page.evaluate(janitoraiCall('GET', `/hampter/characters/${characterId}`, null, token));
+                const ask = janitoraiAsker(page, { by: req.userHandle });
+                const detailRes = await ask('GET', `/hampter/characters/${characterId}`, null, token);
                 if (detailRes.status === 404) throw new Error('That character no longer exists on JanitorAI.');
                 if (detailRes.status >= 400 || !detailRes.data) {
                     throw new Error(`JanitorAI returned HTTP ${detailRes.status} for that character.`);
@@ -238,7 +240,7 @@ export function registerJanitoraiBrowserRoutes(router) {
                 // A readable definition needs none of this; the caller should not have asked.
                 if (detail.personality) return { detail, personality: '', recovered: null };
 
-                return await recoverLockedDefinition(page, token, detail, report, cancelled);
+                return await recoverLockedDefinition(page, ask, token, detail, report, cancelled);
                 });
             });
             setRecoverPhase(jobId, 'done', 0, result?.restoreWarning);

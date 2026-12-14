@@ -122,6 +122,7 @@ export function register(router, ctx) {
                 ...(reasoning ? { reasoning } : {}),
                 finishReason: finishOf(data.stop_reason),
                 ...(u ? { usage: usageOf(u.input_tokens || 0, u.output_tokens || 0) } : {}),
+                ...(typeof data.model === 'string' && data.model ? { model: data.model } : {}),
             };
         },
 
@@ -132,6 +133,8 @@ export function register(router, ctx) {
             let finishReason = null;
             let input = null;
             let output = null;
+            // the model the API says is answering, which a dated alias resolves to
+            let model = null;
             let ended = false;
             let read = false;
             for await (const frame of parseSse(resp.body, signal)) {
@@ -142,6 +145,7 @@ export function register(router, ctx) {
                 if (data?.type === 'message_start') {
                     input = data.message?.usage?.input_tokens ?? input;
                     output = data.message?.usage?.output_tokens ?? output;
+                    if (typeof data.message?.model === 'string' && data.message.model) model = data.message.model;
                 } else if (data?.type === 'content_block_delta') {
                     const d = data.delta;
                     if (d?.type === 'text_delta' && d.text) yield { text: d.text };
@@ -158,7 +162,7 @@ export function register(router, ctx) {
             // no message_stop means a cut-off reply, unless nothing read as a frame (an HTML page)
             if (!ended && !read) throw new LlmError('upstream', 'unrecognized response shape');
             if (!ended) throw new LlmError('network', 'the reply stream ended before the endpoint finished the reply', { retryable: true });
-            yield { done: { finishReason, ...(input !== null ? { usage: usageOf(input, output || 0) } : {}) } };
+            yield { done: { finishReason, ...(input !== null ? { usage: usageOf(input, output || 0) } : {}), ...(model ? { model } : {}) } };
         },
 
         async listModels(profile, signal) {

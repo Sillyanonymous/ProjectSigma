@@ -2015,6 +2015,16 @@ export const MIGRATIONS = [
             }
         }
     },
+    // 99: a message SillyTavern hid (its system flag on a speaker's line) becomes a hidden message; ST's own lines keep the flag
+    `
+    UPDATE chat_messages
+       SET data = json_set(json_set(data, '$.is_system', json('false')), '$.extra',
+                           json_set(CASE WHEN json_type(data, '$.extra') = 'object' THEN json_extract(data, '$.extra') ELSE '{}' END, '$.hidden', json('true')))
+     WHERE is_system = 1
+       AND json_extract(data, '$.name') IS NOT 'SillyTavern System'
+       AND (json_extract(data, '$.extra.type') IS NULL OR json_extract(data, '$.extra.type') = 'narrator')
+       AND json_type(data, '$.extra.tool_invocations') IS NOT 'array';
+    `,
 ];
 
 // the two per-character chat counters, one expression for the triggers, the backfill and the invariant; last_chat_at is the newest sort_at

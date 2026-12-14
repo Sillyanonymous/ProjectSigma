@@ -230,9 +230,10 @@ function renderDoneFooter() {
 // EXPORT: CHOOSER
 // ========================================
 
-function openExportChooser() {
+// the selection is read once, as the chooser opens: one that changes behind it is not what its title counted
+function openExportChooser(selection = CoreAPI.getSelection()) {
     if (!isInitialized) return;
-    const count = CoreAPI.getSelectionCount();
+    const count = selection?.count || 0;
     if (!count) {
         CoreAPI.showToast('No characters selected', 'warning');
         return;
@@ -290,10 +291,10 @@ function openExportChooser() {
             const mode = btn.dataset.mode;
             if (mode === 'bundle') {
                 const includeWorlds = !!document.getElementById('btxIncludeWorlds')?.checked;
-                runBundleExport(CoreAPI.getSelection(), includeWorlds);
+                runBundleExport(selection, includeWorlds);
                 return;
             }
-            runCardsExport(CoreAPI.getSelection(), mode === 'links' || mode === 'charx' ? mode : 'png');
+            runCardsExport(selection, mode === 'links' || mode === 'charx' ? mode : 'png');
         });
     });
 
@@ -454,9 +455,9 @@ async function openImportReview(file) {
         state.manifest = manifest;
         state.importFile = file; // the raw File re-uploads verbatim on Import
         // uuids travel, so "already in library" is id equality (provider-link matches are the server snapshot's)
-        state.existingIds = new Set(
-            (await CoreAPI.fetchCharactersByIds(manifest.characters.map(c => c.uid))).map(c => c.id),
-        );
+        const owned = await CoreAPI.fetchCharactersByIds(manifest.characters.map(c => c.uid), { strict: true })
+            .catch((err) => { throw new Error(`Could not check which of the bundle's characters are already in your library (${err?.message || err}). Close this window and try again.`); });
+        state.existingIds = new Set(owned.map(c => c.id));
         renderImportReview();
     } catch (err) {
         body.innerHTML = `<div class="btx-error"><i class="fa-solid fa-triangle-exclamation"></i> ${CoreAPI.escapeHtml(err.message || String(err))}</div>`;

@@ -127,6 +127,13 @@ function throwAbort(signal) {
     throw e;
 }
 
+// the model an adapter says answered, as every caller reads it: a short name, or no key at all
+function withNamedModel(out) {
+    if (!out || typeof out !== 'object') return out;
+    const { model, ...rest } = out;
+    return typeof model === 'string' && model ? { ...rest, model: model.slice(0, 200) } : rest;
+}
+
 export async function chat(db, body, signal, cfg = DEFAULT_CFG, resolved = null) {
     const built = buildRequest(db, body, resolved);
     const { profile, adapter } = built;
@@ -135,7 +142,7 @@ export async function chat(db, body, signal, cfg = DEFAULT_CFG, resolved = null)
     try {
         for (let attempt = 0; ; attempt++) {
             try {
-                const out = await adapter.chat(profile, req, t.signal);
+                const out = withNamedModel(await adapter.chat(profile, req, t.signal));
                 // same think split as streaming: a leading think block breaks the JSON parse of a fine reply
                 if (typeof out?.content === 'string' && !out.reasoning) {
                     const { text, reasoning } = splitThink(out.content);
@@ -189,7 +196,8 @@ export async function* chatStream(db, body, signal, cfg = DEFAULT_CFG) {
                 }
                 // what the splitter still holds (half a tag) is the reply's tail, so it goes out before the done
                 if (event.done) for (const ev of think.flush()) yield ev;
-                yield event;
+                // the done says what was asked: the model named and the params handed to the adapter, a filter's changes included
+                yield event.done ? { done: { ...withNamedModel(event.done), sent: { model: req.model || profile.model || '', params: req.params } } } : event;
             }
             for (const ev of think.flush()) yield ev;
             return;

@@ -596,6 +596,15 @@ html:not(.cl-mobile) .chat-group-item:focus-within .chat-card-meta-slot > .chat-
 .chat-card:focus-within .chat-card-actions,
 .chat-group-item:hover .chat-card-actions,
 .chat-group-item:focus-within .chat-card-actions { opacity: 1; pointer-events: auto; }
+/* selecting chats: the row is the one target and its verbs step back, nothing moving; the tick is the selection's own */
+body.multi-select-mode :is(.chat-card, .chat-hero, .chat-group-item) { -webkit-user-select: none; user-select: none; }
+body.multi-select-mode :is(.chat-card, .chat-hero, .chat-group-item) > :not(.ms-check) { pointer-events: none; }
+body.multi-select-mode :is(.chat-card-actions, .chat-card-kebab, .chat-hero-play) { visibility: hidden; }
+/* the stamp keeps its place: the verbs it fades for are hidden in the mode */
+html:not(.cl-mobile) body.multi-select-mode :is(.chat-card, .chat-group-item):is(:hover, :focus-within) .chat-card-meta-slot > .chat-card-time { opacity: 1; }
+/* a grouped row has no picture for the tick to sit on, so the tick leads the row as a column of its own */
+.chat-group-item > .ms-check { position: static; flex: none; }
+
 .chat-card-action {
     display: flex;
     align-items: center;
@@ -1434,6 +1443,55 @@ html.cl-overlay-scrollbars:not(.cl-mobile) .chat-conv-messages {
 /* A hidden message stays readable and says why it is dimmer, rather than vanishing. */
 .chat-conv-msg.is-hidden .chat-conv-msg-body { opacity: var(--op-disabled); }
 
+/* picking several messages: the row is the one target, so nothing inside it takes the pointer or a text selection */
+.chat-conv[data-picking] .chat-conv-msg:not(.system) { cursor: pointer; -webkit-user-select: none; user-select: none; }
+.chat-conv[data-picking] .chat-conv-msg > * { pointer-events: none; }
+.chat-conv[data-picking] .chat-conv-msg-actions,
+.chat-conv[data-picking] .chat-conv-swipes { visibility: hidden; }
+
+/* the tick stands where the row's verbs were, drawn here so a row gains no element */
+.chat-conv[data-picking] .chat-conv-msg:not(.system)::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--space-lg) + var(--space-md));
+    right: var(--space-lg);
+    z-index: 3;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 2px solid var(--cl-veil-4);
+    border-radius: var(--radius-md);
+    background: var(--cl-shade-30);
+    color: var(--accent-text);
+    font-family: 'Font Awesome 6 Free';
+    font-weight: 900;
+    font-size: var(--font-2xs);
+    line-height: 1;
+}
+
+.chat-conv[data-picking] .chat-conv-msg:not(.system):hover,
+.chat-conv[data-picking][data-mode="column"] .chat-conv-msg:not(.system):hover .chat-conv-msg-body { border-color: var(--cl-veil-3); }
+
+/* the mark is the plate's own outline, taking the shape a layout or a theme gives it: the card, or the column layout's bubble */
+.chat-conv[data-picking]:not([data-mode="column"]) .chat-conv-msg.is-picked,
+.chat-conv[data-picking][data-mode="column"] .chat-conv-msg.is-picked .chat-conv-msg-body {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+/* a hidden message dims its bubble, mark and all: picked, its words stay dim and the bubble does not */
+.chat-conv[data-picking][data-mode="column"] .chat-conv-msg.is-hidden.is-picked .chat-conv-msg-body { opacity: 1; }
+.chat-conv[data-picking][data-mode="column"] .chat-conv-msg.is-hidden.is-picked .chat-conv-msg-body > * { opacity: var(--op-disabled); }
+
+.chat-conv[data-picking] .chat-conv-msg.is-picked::after {
+    content: '\f00c';
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
 .chat-conv-msg-act {
     font-size: var(--font-pre-base);
     color: var(--cl-chat-body);
@@ -1994,7 +2052,7 @@ html.cl-mobile .chat-conv[data-avatars="true"][data-body-layout="auto"] .chat-co
         "body body";
 }
 
-/* expanded actions, desktop only; the opacity/visibility restores matter, the base state is the hidden popover */
+/* expanded actions, desktop only; the base state is the hidden popover, and inherit hides the verbs with a band that is hidden */
 html:not(.cl-mobile) .chat-conv[data-expand-actions="true"] .chat-conv-msg-more { display: none; }
 html:not(.cl-mobile) .chat-conv[data-expand-actions="true"] .chat-conv-msg-overflow {
     display: flex;
@@ -2004,7 +2062,8 @@ html:not(.cl-mobile) .chat-conv[data-expand-actions="true"] .chat-conv-msg-overf
     box-shadow: none;
     padding: 0;
     opacity: 1;
-    visibility: visible;
+    visibility: inherit;
+    transition: none;
 }
 
 /* ---- Layout B: column ---- */
@@ -2373,6 +2432,48 @@ html.cl-no-ambient .chat-conv-msg.streaming.is-live-format:has(> .chat-conv-swip
 .chat-conv-composer-right .chat-conv-quick { order: 1; }
 .chat-conv-composer-right .chat-conv-send,
 .chat-conv-composer-right .chat-conv-stop { order: 2; }
+
+/* picking several messages: the bar stands in the message box's place, inside the composer's own chrome */
+.chat-conv[data-picking] .chat-conv-composer { opacity: 1; }
+.chat-conv[data-picking] .chat-conv-composer > :not(.chat-conv-select-bar),
+.chat-conv[data-picking] .chat-conv-ext-strip,
+.chat-conv[data-picking] .chat-conv-pending { display: none; }
+
+.chat-conv-select-bar {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    min-width: 0;
+    min-height: var(--cl-chat-bar-h);
+}
+
+.chat-conv-select-count {
+    flex: 1;
+    min-width: 0;
+    padding-inline: var(--space-xs);
+    color: var(--cl-chat-body);
+    font-size: var(--font-md);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chat-conv-select-verbs {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs-sm);
+    flex-shrink: 0;
+}
+
+/* the bar's verbs are the mode's whole surface, so they sit a step above a window footer's */
+.chat-conv-select-bar .cl-cwin-btn-text {
+    flex-shrink: 0;
+    padding: var(--space-xs) var(--space-md);
+    font-size: var(--font-sm);
+    white-space: nowrap;
+}
 
 /* opens UPWARD, so the base's top and right are unset: top beside bottom stretched it across the composer */
 .chat-conv-options-menu {
@@ -2912,6 +3013,9 @@ html.cl-chat-open.cl-mobile .app-container {
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
+    /* room for the paint past the glyph's box, as the dialogs' icon has */
+    padding: var(--space-2xs);
+    margin: calc(var(--space-2xs) * -1);
     flex-shrink: 0;
     font-size: var(--font-xs);
 }
@@ -3831,6 +3935,21 @@ html.cl-mobile .chat-conv-composer-right {
     align-items: center;
 }
 
+/* on a phone the count and Done share a line, and the verbs sit under them at the touch floor */
+html.cl-mobile .chat-conv-select-bar {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    row-gap: var(--space-xs-sm);
+    padding-block: var(--space-xs);
+}
+html.cl-mobile .chat-conv-select-count { font-size: var(--font-base); }
+html.cl-mobile .chat-conv-select-verbs { order: 1; flex: 1 0 100%; }
+html.cl-mobile .chat-conv-select-verbs .cl-cwin-btn-text {
+    flex: 1 1 auto;
+    min-height: var(--touch-target-min);
+    padding-inline: var(--space-sm);
+}
+
 html.cl-mobile .chat-conv-send,
 html.cl-mobile .chat-conv-stop,
 html.cl-mobile .chat-conv-attach,
@@ -3961,8 +4080,12 @@ html.cl-mobile .mobile-chat-hidden {
     display: none !important;
 }
 
-/* Chats tab (inside character modal) */
-html.cl-mobile .chats-header { display: none !important; }
+/* Chats tab (inside character modal): its actions as one row with no title, the shape of the Gallery tab's */
+html.cl-mobile .chats-header { flex-wrap: nowrap; gap: var(--space-xs-sm); padding-bottom: var(--space-sm-md); margin-bottom: var(--space-md); }
+html.cl-mobile .chats-header h4 { display: none !important; }
+html.cl-mobile .chats-actions { flex-wrap: nowrap; gap: var(--space-xs-sm); width: 100%; }
+html.cl-mobile .chats-actions .cl-btn { flex: 1 1 0; justify-content: center; min-height: var(--touch-target-slim); }
+html.cl-mobile .chats-actions .cl-btn:last-child { flex: 0 0 auto; } /* Refresh, an icon alone */
 html.cl-mobile .chats-list { max-height: none; gap: var(--space-xs-sm); }
 html.cl-mobile .chat-item { padding: var(--space-sm-md); gap: var(--space-sm-md); flex-wrap: wrap; }
 html.cl-mobile .chat-item-icon { width: 32px; height: 32px; font-size: var(--font-sm); border-radius: var(--radius-lg); margin-right: 0; }

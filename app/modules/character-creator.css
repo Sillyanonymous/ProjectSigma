@@ -23,6 +23,8 @@
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
+    padding: var(--space-2xs);
+    margin: calc(var(--space-2xs) * -1);
 }
 
 #creatorFieldsToggle.active {

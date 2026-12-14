@@ -60,7 +60,8 @@ function signalOf(req, res) {
 // the card's example dialogue or first message, as a line the character would say
 export function sampleLineOf(card, name) {
     const fill = (s) => String(s || '').replace(/\{\{\s*char\s*\}\}/gi, name || 'I').replace(/\{\{\s*user\s*\}\}/gi, 'you');
-    const spoken = (s) => fill(s).replace(/\*[^*]*\*/g, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().replace(/^["“]+|["”]+$/g, '').trim();
+    // no tag reaches past the next "<", so a line of unclosed tags is read once
+    const spoken = (s) => fill(s).replace(/\*[^*]*\*/g, ' ').replace(/<[^<>]+>/g, ' ').replace(/\s+/g, ' ').trim().replace(/^["“]+|["”]+$/g, '').trim();
     for (const line of String(card?.mes_example || '').split(/\r?\n/)) {
         const m = line.match(/^\s*\{\{\s*char\s*\}\}\s*:\s*(.+)$/i);
         const said = m && spoken(m[1]);

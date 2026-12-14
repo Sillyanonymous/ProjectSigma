@@ -5,6 +5,7 @@
 
 import CoreAPI from '../core-api.js';
 import { runCommand } from '../ext-registry.js';
+import { registerFeedPatcher } from '../feed.js';
 
 // ========================================
 // CONSTANTS
@@ -182,7 +183,7 @@ export function deferCall(el, run) {
 const _proxyOrigins = new Set();
 
 // Short human snippet from an error body: JSON detail/message/error fields
-// when present, else the tag-stripped raw start. Capped at 200 chars.
+// when present, else a page's words (its styling, scripts and tags dropped). Capped at 200 chars.
 function errorSnippetFromText(text) {
     const t = (text || '').trim();
     if (!t) return '';
@@ -192,7 +193,9 @@ function errorSnippetFromText(text) {
         if (typeof msg === 'string' && msg) return `: ${msg.slice(0, 200)}`;
         if (msg) return `: ${JSON.stringify(msg).slice(0, 200)}`;
     } catch { /* not JSON; fall through to raw */ }
-    return `: ${t.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)}`;
+    // no tag reaches past the next "<" and an unclosed block runs to the end, so a body of unclosed tags is read once
+    const words = t.replace(/<(style|script)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ').replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    return words ? `: ${words.slice(0, 200)}` : '';
 }
 
 // Cloudflare interstitial signatures (block page, JS challenge, managed challenge)
@@ -227,11 +230,16 @@ function classifiedError(message, status, text) {
     return err;
 }
 
-export function httpFailureError(status, text, transport = null) {
-    const pageMsg = classifyErrorPage(text, status, transport);
+export function httpFailureError(status, text, transport = null, url = '') {
+    // a site's own refusal closed it as it was read: named by its address, it is the closed site it now is
+    const closed = closedSiteOf(text, status) || (status === 429 && url ? siteClosingFor(url) : null);
+    const pageMsg = closed
+        ? `${closed.host} asked for no more requests. It can be asked again ${reopensWords(closed.until)}; nothing is sent to it until then`
+        : classifyErrorPage(text, status, transport);
     const err = classifiedError(pageMsg || `HTTP ${status}${errorSnippetFromText(text)}`, status, text);
     // real auth statuses only: a Cloudflare 403 challenge must not read as an expired token
     if (!pageMsg && (status === 401 || status === 403)) err.authFailed = true;
+    if (closed) err.siteClosed = closed;
     return err;
 }
 
@@ -278,20 +286,20 @@ export async function fetchWithProxy(url, opts = {}) {
     if (!_proxyOrigins.has(origin)) {
         let directResponse;
         try {
-            directResponse = await fetch(url, opts);
+            directResponse = await siteFetch(url, opts);
         } catch (e) {
             if (e?.name === 'AbortError' || opts.signal?.aborted) throw e; // the reader's cancel or timeout, never a CORS signal: not cached
-            // fetch() rejects on CORS/network errors - fall through to proxy
+            // a rejection is CORS or the network: fall through to the proxy
             _proxyOrigins.add(origin);
         }
         if (directResponse) {
-            if (!directResponse.ok) throw httpFailureError(directResponse.status, await directResponse.text().catch(() => ''), 'a direct request');
+            if (!directResponse.ok) throw httpFailureError(directResponse.status, await directResponse.text().catch(() => ''), 'a direct request', directResponse.url);
             return directResponse;
         }
     }
     let r;
     try {
-        r = await fetch(proxiedUrl(url), opts);
+        r = await siteFetch(proxiedUrl(url), opts);
     } catch (e) {
         if (e?.name === 'AbortError' || opts.signal?.aborted) throw e;
         // Same-origin reject means our own server is unreachable, not a provider problem
@@ -306,9 +314,355 @@ export async function fetchWithProxy(url, opts = {}) {
         // A Cloudflare-blocked proxy leg is unrecoverable server-side; evict the origin so
         // the next call retries the browser-direct leg, which can pass where the server cannot.
         if (isCloudflareBlockPage(t)) _proxyOrigins.delete(origin);
-        throw httpFailureError(r.status, t, 'the server');
+        throw httpFailureError(r.status, t, 'the server', r.url);
     }
     return r;
+}
+
+// ========================================
+// THE SITE GATE
+// ========================================
+
+// the sites that asked for no more requests, as the server keeps them: host -> { until, reason }, by leg
+const _siteClosed = { direct: new Map(), server: new Map() };
+// when the reader last asked to try: for this long after, a request goes out though its site is closed
+let _siteTryFrom = 0;
+// the server's own figure once it has said it
+let _siteTryWindowMs = 10_000;
+// when the page last read a refusal from each host
+const _siteRefusedAt = new Map();
+// each listed site's API hosts, as the server lists them: host -> provider id
+const _siteOfHost = new Map();
+// the last stop the door met at each host, numbered, oldest first: a refusal read, or a closed site answered for. host -> { n, until }
+const _siteStops = new Map();
+const SITE_STOPS_KEPT = 200;
+let _siteStopCount = 0;
+// a failed signed-in request is asked again without its token: a host once in this long at most, each ask held to its limit
+const _siteProbedAt = new Map();
+const SITE_PROBE_GAP_MS = 60_000;
+const SITE_PROBE_LIMIT_MS = 8_000;
+const SITE_REPORT_BODY_CHARS = 4096;
+// the first read of the closed sites; a request waits for it this long at most
+let _siteClosedRead = null;
+// the reads asked so far, and the newest whose answer the page took: an answer asked before that one is older news
+let _siteReadCount = 0;
+let _siteReadTaken = 0;
+const SITE_FIRST_READ_WAIT_MS = 1500;
+// no closing is believed past this, a server's or one read back from an answer
+const SITE_LONGEST_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
+
+// the answer given in a closed site's place, read back: its host and when it reopens; null for any other body
+function closedSiteOf(text, status) {
+    if (status !== 429) return null;
+    try {
+        const said = JSON.parse(text);
+        // a site's own 429 could say the same: only a host and a time the gate could have made are believed
+        const sane = typeof said?.site === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(said.site) && Number.isFinite(said?.closedUntil)
+            && said.closedUntil > Date.now() - 60_000 && said.closedUntil <= Date.now() + SITE_LONGEST_WAIT_MS + 60_000;
+        return sane ? { host: said.site, until: said.closedUntil } : null;
+    } catch { return null; }
+}
+
+/** The day and time a closed site can be asked again, as the reader's clock says it. */
+export function siteClockWords(until) {
+    return new Date(until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+// when a closed site can be asked again, as a reader would say it
+function reopensWords(until) {
+    const minutes = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+    const left = minutes >= 90 ? `${Math.round(minutes / 60)} hours` : minutes > 1 ? `${minutes} minutes` : 'a minute';
+    return `in about ${left} (${siteClockWords(until)})`;
+}
+
+// the wire itself: the one place provider code's request is handed to the browser
+function sendToSite(url, opts) {
+    return fetch(url, opts);
+}
+
+// a host as the gate keys it: lowercase, its port kept, a root dot dropped
+const siteHostOf = (u) => u.host.toLowerCase().replace(/\.(?=:\d+$|$)/, '');
+
+/** Which site a request asks and by which leg (the page's own, or the server's proxy); null for a request to this app's own server. */
+function siteLegOf(url) {
+    const here = globalThis.location?.href || 'http://localhost/';
+    let target, proxy;
+    try {
+        target = new URL(String(url), here);
+        proxy = new URL(CoreAPI.serverUrl('/api/proxy/'), here);
+    } catch { return null; }
+    if (target.origin === proxy.origin && target.pathname.startsWith(proxy.pathname)) {
+        try { return { leg: 'server', host: siteHostOf(new URL(decodeURIComponent(target.pathname.slice(proxy.pathname.length)))) }; } catch { return null; }
+    }
+    if (!/^https?:$/.test(target.protocol) || target.origin === proxy.origin || target.origin === new URL(here).origin) return null;
+    return { leg: 'direct', host: siteHostOf(target) };
+}
+
+/** The server's closed sites and each listed site's hosts, read into the page; read again on the feed's word and on a relayed refusal. */
+async function readSiteClosings() {
+    const read = ++_siteReadCount;
+    try {
+        const { sites, listed } = await CoreAPI.readAnswer(await CoreAPI.apiRequest('/provider-services/sites'));
+        if (read < _siteReadTaken) return;
+        _siteReadTaken = read;
+        for (const leg of ['direct', 'server']) {
+            _siteClosed[leg].clear();
+            for (const s of sites.filter(x => x.leg === leg)) _siteClosed[leg].set(s.host, { until: s.until, reason: s.reason });
+        }
+        for (const one of listed || []) for (const host of one.hosts || []) _siteOfHost.set(host, one.site);
+    } catch (e) {
+        // the list unread, every site is asked as before
+        CoreAPI.debugLog('[SiteGate] closed sites unread:', e?.message);
+    }
+}
+// read again behind the requests' backs: none of them waits for it, and the feed holds what the read throws
+registerFeedPatcher('site', () => readSiteClosings(), { own: 'both' });
+
+/**
+ * The closing that stops a request, if its site is closed on the leg it would leave by.
+ * @param {string|URL} url
+ * @returns {{ host: string, leg: 'direct'|'server', until: number, reason: string }|null}
+ */
+export function siteClosingFor(url) {
+    const at = siteLegOf(url);
+    const closing = at && _siteClosed[at.leg].get(at.host);
+    if (!closing) return null;
+    if (closing.until <= Date.now()) { _siteClosed[at.leg].delete(at.host); return null; }
+    return { host: at.host, leg: at.leg, until: closing.until, reason: closing.reason };
+}
+
+// a request stopped at host: the site refused it, or it was answered for because the site is closed
+function noteSiteStop(host, until) {
+    // one a host: a site answered for over and over never pushes another site's stop out
+    _siteStops.delete(host);
+    _siteStops.set(host, { n: ++_siteStopCount, until });
+    if (_siteStops.size > SITE_STOPS_KEPT) _siteStops.delete(_siteStops.keys().next().value);
+}
+
+/** A mark to take before asking: the stops met after it are the asker's own, however close in time the last one was. */
+export function siteStopMark() {
+    return _siteStopCount;
+}
+
+/**
+ * The stops the door met at a provider's site after a mark, oldest first; a caller asking one thing at a time owns them.
+ * @param {number} mark from siteStopMark, taken before the caller asked
+ * @param {string} site the provider's id: a listed site's stops are those at its hosts, any other provider's those at a host no site lists
+ * @returns {{ host: string, until: number }[]}
+ */
+export function siteStopsSince(mark, site) {
+    const listed = [..._siteOfHost.values()].includes(site);
+    // a host's site is read now, not when the stop was met: the server's list may have landed since
+    return [..._siteStops].filter(([host, stop]) => stop.n > mark && (_siteOfHost.get(host) ?? null) === (listed ? site : null)).map(([host, stop]) => ({ host, until: stop.until }));
+}
+
+/** When a closed host can be asked again, on whichever leg holds it longest; 0 once no leg holds it closed. */
+export function siteClosedUntil(host) {
+    let until = 0;
+    for (const leg of ['direct', 'server']) {
+        const closing = _siteClosed[leg].get(host);
+        if (closing?.until > Date.now()) until = Math.max(until, closing.until);
+    }
+    return until;
+}
+
+/**
+ * A provider service's answer, handed on: on a 429 the server's closed sites are read again and that site's closed hosts are stops.
+ * @template T
+ * @param {T} answer a Response, or any answer with a status
+ * @param {string} site the provider's id
+ * @returns {Promise<T>} a Response's 429 from a site now closed comes back as the server's answer for a closed site
+ */
+export async function noteRelayed(answer, site) {
+    if (answer?.status !== 429) return answer;
+    await readSiteClosings();
+    const hosts = [..._siteOfHost].filter(([, id]) => id === site).map(([host]) => host);
+    const closed = hosts.filter(host => _siteClosed.server.has(host));
+    // a refusal is a stop whatever this page's clock makes of its time, at the first of the site's hosts when the list names none
+    for (const host of closed.length ? closed : hosts.slice(0, 1)) noteSiteStop(host, _siteClosed.server.get(host)?.until ?? Date.now());
+    // the refusal that closed the site reads as every later one does, so its failure names the site and its time at once
+    const [closing] = closed.map(host => ({ host, ..._siteClosed.server.get(host) })).sort((a, b) => b.until - a.until);
+    if (!(closing?.until > Date.now()) || !(answer instanceof Response)) return answer;
+    answer.body?.cancel().catch(() => { /* unread either way */ });
+    return closedSiteAnswer(closing);
+}
+
+/** The reader's try: for a few seconds this account's requests go out to a closed site, and any answer but a refusal opens it. */
+export async function tryNowSites() {
+    _siteTryFrom = Date.now();
+    // the server's own requests to the site wait on the same word
+    try {
+        const said = await CoreAPI.readAnswer(await CoreAPI.apiRequest('/provider-services/sites/try', 'POST', {}));
+        if (said?.forMs > 0) _siteTryWindowMs = said.forMs;
+    } catch (e) { CoreAPI.debugLog('[SiteGate] try untold:', e?.message); }
+}
+
+// a request to host is one of the reader's tries while the window is open and the host has not refused again since
+const tryingSite = (host) => Date.now() - _siteTryFrom < _siteTryWindowMs && !((_siteRefusedAt.get(host) || 0) > _siteTryFrom);
+
+// what an answer from this app's server says of a site's closing, kept on the page; the host closed is the one that answered
+function keepClosingOf(answer, at) {
+    const until = Number(answer.headers.get('x-cl-site-closed'));
+    if (!(until > 0)) return null;
+    const closed = answer.headers.get('x-cl-site-host') || at.host;
+    // the server holds it closed though this page's clock has passed that time: a stop and a refusal still, with no closing to keep
+    if (!(until > Date.now())) { noteSiteStop(closed, until); return closed; }
+    const kept = { until: Math.min(until, Date.now() + SITE_LONGEST_WAIT_MS), reason: 'rate limited' };
+    _siteClosed[at.leg].set(closed, kept);
+    noteSiteStop(closed, kept.until);
+    return closed;
+}
+
+// the closed answer in the site's place, shaped as the server's own
+function closedSiteAnswer(closing) {
+    noteSiteStop(closing.host, closing.until);
+    return new Response(JSON.stringify({ error: `${closing.host} asked for no more requests until ${new Date(closing.until).toISOString()}`, site: closing.host, closedUntil: closing.until, reason: closing.reason }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.max(1, Math.ceil((closing.until - Date.now()) / 1000))), 'X-CL-Site-Closed': String(closing.until), 'X-CL-Site-Host': closing.host },
+    });
+}
+
+// a refusal the page read itself, told to the server, whose answer is the closing the page keeps
+async function reportSiteRefused(host, answer) {
+    _siteRefusedAt.set(host, Date.now());
+    // closed from this moment, for the wait a refusal with no time gets: a request made while the server is told sends nothing
+    const untold = { until: Date.now() + 60_000, reason: 'rate limited' };
+    if (!(_siteClosed.direct.get(host)?.until > untold.until)) _siteClosed.direct.set(host, untold);
+    try {
+        const body = (await answer.clone().text().catch(() => '')).slice(0, SITE_REPORT_BODY_CHARS);
+        const out = await CoreAPI.readAnswer(await CoreAPI.apiRequest('/provider-services/sites/refused', 'POST', { host, status: answer.status, retryAfter: answer.headers.get('retry-after') || '', body }));
+        if (out.site) _siteClosed.direct.set(host, { until: out.site.until, reason: out.site.reason });
+    } catch (e) {
+        // unreported, the page still stops asking
+        CoreAPI.debugLog('[SiteGate] refusal unreported:', e?.message);
+    }
+    noteSiteStop(host, _siteClosed.direct.get(host)?.until ?? untold.until);
+}
+
+async function reportSiteAnswered(host) {
+    _siteClosed.direct.delete(host);
+    try { await CoreAPI.readAnswer(await CoreAPI.apiRequest('/provider-services/sites/answered', 'POST', { host })); }
+    catch (e) { CoreAPI.debugLog('[SiteGate] answer unreported:', e?.message); }
+}
+
+// a refused preflight leaves the page a failure with no status: asked once without its token, the site answers with the status and the time
+async function refusalBehindFailure(url, opts, host) {
+    const headers = new Headers(opts?.headers || {});
+    if ((opts?.method || 'GET').toUpperCase() !== 'GET' || !headers.has('authorization') || globalThis.navigator?.onLine === false) return null;
+    if (Date.now() - (_siteProbedAt.get(host) || 0) < SITE_PROBE_GAP_MS) return null;
+    _siteProbedAt.set(host, Date.now());
+    const limit = AbortSignal.timeout(SITE_PROBE_LIMIT_MS);
+    let answer;
+    try {
+        answer = await sendToSite(url, { headers: { Accept: headers.get('accept') || 'application/json' }, signal: opts?.signal ? AbortSignal.any([opts.signal, limit]) : limit });
+    } catch { return null; }
+    if (answer.status !== 429) {
+        answer.body?.cancel().catch(() => { /* unread either way */ });
+        return null;
+    }
+    await reportSiteRefused(host, answer);
+    return answer;
+}
+
+/**
+ * The door every request from provider code leaves by: a closed site is answered for, nothing sent, and a refusal closes it.
+ * @param {string|URL} url
+ * @param {RequestInit} [opts]
+ * @returns {Promise<Response>}
+ */
+export async function siteFetch(url, opts) {
+    const at = siteLegOf(url);
+    if (!at) return sendToSite(url, opts);
+    await (_siteClosedRead ??= Promise.race([readSiteClosings(), new Promise(r => setTimeout(r, SITE_FIRST_READ_WAIT_MS))]));
+    const trying = tryingSite(at.host);
+    const closing = trying ? null : siteClosingFor(url);
+    if (closing) return closedSiteAnswer(closing);
+    const sentAt = Date.now();
+    if (at.leg === 'server') {
+        // the server keeps its own leg: the mark asks it to, and its answer says what it holds and for which host
+        const given = opts?.headers;
+        const headers = given && !(given instanceof Headers) && !Array.isArray(given) ? { ...given } : Object.fromEntries(new Headers(given || {}));
+        headers['X-CL-Site-Gate'] = '1';
+        if (trying) headers['X-CL-Try-Now'] = '1';
+        const answer = await sendToSite(url, { ...opts, headers });
+        const closed = keepClosingOf(answer, at);
+        if (closed) for (const host of new Set([closed, at.host])) _siteRefusedAt.set(host, Date.now());
+        else _siteClosed.server.delete(at.host);
+        return answer;
+    }
+    let answer;
+    try {
+        answer = await sendToSite(url, opts);
+    } catch (e) {
+        if (e?.name === 'AbortError' || opts?.signal?.aborted) throw e;
+        const refused = await refusalBehindFailure(url, opts, at.host);
+        if (refused) return refused;
+        throw e;
+    }
+    if (answer.status === 429) await reportSiteRefused(at.host, answer);
+    // only the reader's try opens a site, and never one that refused again after the try left
+    else if (trying && !((_siteRefusedAt.get(at.host) || 0) >= sentAt)) await reportSiteAnswered(at.host);
+    return answer;
+}
+
+/**
+ * The pauses one bulk run keeps: a site that stopped a request is held to its time, and the run goes on with the others.
+ * @param {{ lookMs?: number }} [opts] how often a waiting run looks again
+ */
+export function sitePauses({ lookMs = 5000 } = {}) {
+    // a key (the provider's id) -> { name, host, until, seen }
+    const held = new Map();
+    // the looks of the runs that wait now: a try wakes them
+    const looks = new Set();
+    const isHeld = (key) => {
+        const pause = held.get(key);
+        if (!pause) return false;
+        const closed = siteClosedUntil(pause.host);
+        // a closing the page sees is this pause's time too when it runs longer (the site refused again in another tab)
+        if (closed) { pause.seen = true; pause.until = Math.max(pause.until, closed); }
+        // to its time, or sooner once a closing this page saw is gone (the reader's try was answered)
+        if (Date.now() < pause.until && (closed || !pause.seen)) return true;
+        held.delete(key);
+        return false;
+    };
+    return {
+        /** The stop an ask met at a provider's site: the failure's own word of it, else what the door met after the mark. */
+        stopOf: (siteId, mark, error = null) => error?.siteClosed || siteStopsSince(mark, siteId).at(-1) || null,
+        /** Holds key behind a stop, one look at least so a time already past asks in no spin; answers the time it stands to. */
+        hold(key, name, stop) {
+            const until = Math.max(stop.until, Date.now() + lookMs);
+            held.set(key, { name, host: stop.host, until });
+            return until;
+        },
+        /** Whether key's site is still paused. */
+        held: isHeld,
+        /** The pauses standing among keys: who (one site by name, more by count) and when the first can be asked again; null for none. */
+        among(keys) {
+            const left = [...keys].filter(isHeld).map(key => held.get(key));
+            return left.length ? { who: left.length > 1 ? `${left.length} sites` : left[0].name, until: Math.min(...left.map(p => p.until)) } : null;
+        },
+        /** Waits while onlyHeld() says nothing but paused work is left, calling onLook at each look; an abort ends it at once. */
+        wait: (signal, onlyHeld, onLook = () => {}) => new Promise((resolve) => {
+            const look = () => {
+                if (!signal.aborted && onlyHeld()) { onLook(); return; }
+                clearInterval(timer);
+                signal.removeEventListener('abort', look);
+                looks.delete(look);
+                resolve();
+            };
+            const timer = setInterval(look, lookMs);
+            signal.addEventListener('abort', look);
+            looks.add(look);
+        }),
+        /** The reader's try: closed sites are asked all the same, every pause is let go and a waiting run looks at once. */
+        async tryNow() {
+            await tryNowSites();
+            held.clear();
+            for (const look of [...looks]) look();
+        },
+        /** Forgets every pause: a new run starts with none. */
+        clear: () => held.clear(),
+    };
 }
 
 // ========================================
@@ -366,6 +720,8 @@ function wireBrowseErrorDelegate() {
         const ctx = e.target.closest('.browse-error-banner')?._browseErrorCtx;
         if (!ctx) return;
         if (e.target.closest('.browse-banner-retry')) {
+            // a closed site is asked all the same, on the reader's own word
+            if (ctx.error?.siteClosed) await tryNowSites();
             ctx.retry?.();
             return;
         }
@@ -399,7 +755,7 @@ export function renderBrowseError(grid, { provider, error, message, title, view 
             ${title ? `<h3>${esc(title)}</h3>` : ''}
             ${message || error?.message ? `<p>${esc(message || error.message)}</p>` : ''}
             <div class="browse-error-actions">
-                ${retry ? '<button class="glass-btn browse-banner-retry"><i class="fa-solid fa-redo"></i> Retry</button>' : ''}
+                ${retry ? `<button class="glass-btn browse-banner-retry"><i class="fa-solid fa-redo"></i> ${error?.siteClosed ? 'Try Now' : 'Retry'}</button>` : ''}
                 ${guide ? `<button class="glass-btn browse-banner-guide" data-guide-link="${esc(guide.section)}"><i class="fa-solid fa-book-open"></i> ${esc(guide.label)}</button>` : ''}
                 <button class="glass-btn browse-banner-report"><i class="fa-solid fa-copy"></i> Copy Error Report</button>
             </div>
@@ -475,7 +831,7 @@ export async function readJsonClassified(resp) {
         try { return JSON.parse(text); } catch { /* classified below */ }
     }
     throw !resp.ok
-        ? httpFailureError(resp.status, text)
+        ? httpFailureError(resp.status, text, null, resp.url)
         : classifiedError(classifyErrorPage(text, resp.status)
             || `The provider returned an error page instead of data (HTTP ${resp.status})`, resp.status, text);
 }
@@ -1033,6 +1389,8 @@ export async function browserFetch(consumer, path, { headers, method, jsonBody, 
         method: method || undefined,
         jsonBody,
     }, { timeoutMs, signal });
+    // a refusal the hosted browser met never passed the door
+    await noteRelayed(data, consumer);
     return { status: data.status || 0, body: data.body || '', retryAfter: data.retryAfter || '' };
 }
 

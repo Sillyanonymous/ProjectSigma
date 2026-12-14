@@ -216,6 +216,7 @@ html.cl-ios { --mobile-input-size: 16px; }
  *   .cl-tag                 - Pill-style tag (.cl-tag-success / -warning / -info / -danger variants)
  *   .provider-exclude-tag-pill - Red pill in settings exclude tags input
  *   .card-badges / .card-badge - An extension's chips on a grid card, under the favorite slot (.is-accent / -success / -warning / -danger)
+ *   .ms-check / .char-card-checkbox - The selection tick on a row of any view, hidden until the selection mode is on (multi-select.css)
  *
  * HEADINGS / UTILITIES
  *   .section-h3             - Inline section heading h3 (accent + bottom border; section-heading marker)
@@ -1249,9 +1250,10 @@ body::before {
     contain: layout style paint;
 }
 
-/* Hidden here too: library.js paints these at first paint, before their module sheets load;
+/* Hidden here too: the grid and the chats list paint these at first paint, before their module sheets load;
    the modules' reveal rules outrank this. */
 .char-card-checkbox,
+.ms-check,
 .pl-chip-remove {
     display: none;
 }
@@ -12404,6 +12406,9 @@ html:not(.cl-mobile) .modal-glass.fw-sized {
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
+    /* the paint ends at the box, and a box edge between two pixels takes the glyph's outer row: room past it, nothing moved */
+    padding: var(--space-2xs);
+    margin: calc(var(--space-2xs) * -1);
 }
 
 /* Notifications button - animated gradient sweep on the icon while
@@ -12414,6 +12419,8 @@ html:not(.cl-mobile) .modal-glass.fw-sized {
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
+    padding: var(--space-2xs);
+    margin: calc(var(--space-2xs) * -1);
     animation: notif-download-sweep 1.4s linear infinite;
 }
 

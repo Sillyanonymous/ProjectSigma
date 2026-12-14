@@ -2,6 +2,7 @@ import * as CoreAPI from './core-api.js';
 import { matchLorebookEntries, compareLorebookMeta, lorebookEntryName, hasLorebookMeta, lorebooksEqual, entryInWorld } from './lorebook-diff.js';
 import { CARD_COMPARABLE_FIELDS, LONG_TEXT_KEYS, readCardField, cardValuesEqual } from './card-fields.js';
 import { runCommand } from './ext-registry.js';
+import { sitePauses, siteStopMark, siteClockWords } from './providers/provider-utils.js';
 
 let isInitialized = false;
 let currentUpdateChecks = new Map(); // fullPath -> { local, remote, diffs }
@@ -11,6 +12,14 @@ let batchCheckPaused = false;
 let batchCheckRunning = false;
 let batchSelectedIds = new Set(); // char uuids checked for inclusion in Apply All
 let batchStatusFilter = 'all'; // Active filter: 'all' | 'has-updates' | 'up-to-date' | 'errors' | 'unavailable' | 'applied'
+
+// this run's sites that asked for a pause: their rows wait and are asked again when the site allows
+const batchPauses = sitePauses();
+// a row is asked no sooner than this after the one before it: about forty characters a minute
+const BATCH_ROW_EVERY_MS = 1500;
+let batchAskedAt = 0;
+// the run went into a wait behind its sites' pauses, until its next pass begins: a checking footer then offers the try
+let batchWaiting = false;
 
 // fields come from card-fields.js; listing_name is this checker's virtual one (see compareCards). Provider fields merge at init
 const LISTING_NAME_FIELD = { key: 'listing_name', label: 'Listing Name', icon: 'fa-store' };
@@ -78,7 +87,7 @@ function rebuildEffectiveFields() {
     batchFieldSelection = new Set(Object.keys(COMPARABLE_FIELDS));
 }
 
-export function init(deps) {
+export function init() {
     if (isInitialized) {
         console.warn('[CardUpdates] Already initialized');
         return;
@@ -163,11 +172,18 @@ export async function checkSelectedCharacters() {
 
     // a Select All reads its linked members as set rows; a picked selection, the page's rows or by-id reads
     let rows;
-    if (selection.filter !== undefined) {
-        rows = await CoreAPI.fetchCharacterSetWhere(CoreAPI.narrowFilter(selection.filter, { field: 'providerLink', op: 'is_linked' }), ['name', 'links']);
-    } else {
-        const held = selection.ids.map(id => CoreAPI.getCharacterById(id));
-        rows = held.every(c => c?.data) ? held : await CoreAPI.fetchCharactersByIds(selection.ids);
+    try {
+        if (selection.filter !== undefined) {
+            rows = await CoreAPI.fetchCharacterSetWhere(CoreAPI.narrowFilter(selection.filter, { field: 'providerLink', op: 'is_linked' }), ['name', 'links']);
+        } else {
+            const held = selection.ids.map(id => CoreAPI.getCharacterById(id));
+            rows = held.every(c => c?.data) ? held : await CoreAPI.fetchCharactersByIds(selection.ids, { strict: true });
+        }
+    } catch (err) {
+        // unread is not unlinked: the failure is said
+        console.error('[CardUpdates] the selection could not be read:', err);
+        CoreAPI.showToast('Could not read the selected characters. Try again.', 'error');
+        return;
     }
     const linkedSelected = rows.filter(c => getProviderLinkInfo(c)?.fullPath);
     if (linkedSelected.length === 0) {
@@ -887,30 +903,64 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
     const replaced = () => abortController !== run;
     batchCheckRunning = true;
     batchCheckPaused = false;
+    batchWaiting = false;
     updateBatchFooter('checking');
     showBatchProgress();
+    // the rows by character, read once a pass: a lookup per row walks the list once for each of its thousands
+    const rowOf = new Map([...document.querySelectorAll('#cardUpdateBatchList .card-update-batch-item')].map(el => [el.dataset.charId, el]));
 
     for (let i = startFrom; i < characters.length; i++) {
         if (run.signal.aborted || batchCheckPaused) break;
 
         const char = characters[i];
-        const itemEl = document.querySelector(`.card-update-batch-item[data-char-id="${CSS.escape(char.id)}"]`);
+        const itemEl = rowOf.get(char.id) || null;
         const statusEl = itemEl?.querySelector('.card-update-batch-item-status');
 
         const deleted = () => itemEl?.dataset.status === 'deleted';
+        const locked = () => itemEl?.dataset.status === 'locked';
         // a stop that cut this row's refresh off: the row asks again on Resume
         const waitAgain = () => {
-            if (deleted()) return;
+            if (deleted() || locked()) return;
             if (itemEl) itemEl.dataset.status = 'pending';
             if (statusEl) statusEl.innerHTML = '<i class="fa-solid fa-clock"></i> Waiting';
         };
         // only an unasked row is asked: a resume or an unlock skips every row that has its answer, a lock or a deletion
         if (itemEl?.dataset.status && itemEl.dataset.status !== 'pending') continue;
+        // a row whose site asked for a pause waits it out, and the other sites' rows go on
+        if (batchPauses.held(itemEl?.dataset.provider)) continue;
+
+        // a steady rhythm: a site asked as fast as it answers can close itself to the reader for a day
+        const asks = !!CoreAPI.getCharacterProvider(char)?.provider?.supportsRemoteCard;
+        // a row that asks no site (no provider, or one with no update check) takes no rest
+        const rest = asks ? batchAskedAt + BATCH_ROW_EVERY_MS - Date.now() : 0;
+        if (rest > 0) await batchRest(rest, run.signal);
+        if (replaced()) return;
+        if (run.signal.aborted || batchCheckPaused) break;
+        // locked or deleted while the run rested
+        if (deleted() || locked()) continue;
+        if (asks) batchAskedAt = Date.now();
 
         if (statusEl) {
             statusEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';
+            statusEl.title = '';
         }
 
+        const stopsBefore = siteStopMark();
+        // the row goes back to waiting behind its site's pause: an ask the site stopped is no answer about the character
+        const heldBy = (provider, error = null) => {
+            const stop = provider && batchPauses.stopOf(provider.id, stopsBefore, error);
+            if (!stop) return false;
+            // under the row's own provider, which is what the loop skips by
+            const until = batchPauses.hold(itemEl?.dataset.provider ?? provider.id, provider.name, stop);
+            // locked while it was asked about: its site is paused all the same, and the row stays locked
+            if (locked()) return true;
+            if (itemEl) itemEl.dataset.status = 'pending';
+            if (statusEl) {
+                statusEl.innerHTML = `<i class="fa-solid fa-hourglass-half"></i> Waiting for ${CoreAPI.escapeHtml(provider.name)}`;
+                statusEl.title = `${provider.name} asked for a pause until ${siteClockWords(until)}. This character is checked then.`;
+            }
+            return true;
+        };
         try {
             const match = CoreAPI.getCharacterProvider(char);
             if (!match) {
@@ -931,7 +981,7 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
             await match.provider.refreshRemoteData(match.linkInfo, {
                 signal: run.signal,
                 onStatus: statusEl ? (msg) => {
-                    if (!deleted()) statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${CoreAPI.escapeHtml(msg)}`;
+                    if (!deleted() && !locked()) statusEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${CoreAPI.escapeHtml(msg)}`;
                 } : undefined,
             });
 
@@ -941,6 +991,10 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
             if (replaced()) return;
             // deleted while it was being asked about: its row already says so
             if (deleted()) continue;
+            // the site stopped a request of this check though it came back: what came back is not judged
+            if (heldBy(match.provider)) { showBatchProgress(); continue; }
+            // locked while it was asked about: the row stays locked, whatever came back
+            if (locked()) continue;
 
             if (!remoteCard) {
                 if (statusEl) statusEl.innerHTML = '<i class="fa-solid fa-ghost"></i> Removed or private';
@@ -952,6 +1006,8 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
             } else {
                 await CoreAPI.hydrateCharacter(char);
                 if (replaced()) return;
+                // locked or deleted while its local card was read
+                if (deleted() || locked()) continue;
                 if (char._slim) {
                     // A hollow local reads every remote value as a change from '', and the
                     // batch apply writes every diff unseen; refuse the row instead.
@@ -987,9 +1043,15 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
             if (replaced()) return;
             if (deleted()) continue;
             if (run.signal.aborted && batchCheckPaused) { waitAgain(); break; }
-            // could not ask (rate limit, block, network): the row keeps its checkbox; only a definitive null reads as removed
+            if (heldBy(CoreAPI.getCharacterProvider(char)?.provider, error)) { showBatchProgress(); continue; }
+            if (locked()) continue;
+            // could not ask (block, network): the row keeps its checkbox; only a definitive null reads as removed
             console.error('[CardUpdates] Batch check error for:', char.id, error);
-            if (statusEl) statusEl.innerHTML = `<i class="fa-solid fa-xmark"></i> Error: ${CoreAPI.escapeHtml(String(error?.message || 'could not fetch').slice(0, 80))}`;
+            const said = String(error?.message || 'could not fetch');
+            if (statusEl) {
+                statusEl.innerHTML = `<i class="fa-solid fa-xmark"></i> Error: ${CoreAPI.escapeHtml(said.slice(0, 80))}`;
+                statusEl.title = said;
+            }
             if (itemEl) itemEl.dataset.status = 'error';
         }
 
@@ -999,6 +1061,15 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
     }
 
     if (replaced()) return;
+    // every row left waits behind a site's pause: the run waits with them, and one more pass asks them
+    if (!batchCheckPaused && !run.signal.aborted && batchOnlyHeldLeft()) {
+        batchWaiting = true;
+        showBatchWaiting();
+        updateBatchFooter('checking');
+        // drawn again at each look: a row locked or deleted meanwhile changes what the band counts and names
+        await batchPauses.wait(run.signal, batchOnlyHeldLeft, showBatchWaiting);
+        if (replaced()) return;
+    }
     batchCheckRunning = false;
 
     const { done, left } = batchProgressCounts();
@@ -1019,14 +1090,45 @@ async function performBatchCheck(characters, allowedFields, startFrom = 0) {
 // how far the run got, off its rows: a locked or deleted row is neither asked nor waiting
 function batchProgressCounts() {
     const rows = [...document.querySelectorAll('#cardUpdateBatchList .card-update-batch-item')];
-    const left = rows.filter(r => !r.dataset.status || r.dataset.status === 'pending').length;
+    const waiting = rows.filter(r => !r.dataset.status || r.dataset.status === 'pending');
     const done = rows.filter(r => ['up-to-date', 'has-updates', 'unavailable', 'error', 'errors', 'applied'].includes(r.dataset.status)).length;
-    return { done, left };
+    // the rows left by provider: whose pause the run would wait for
+    const leftBy = new Map();
+    for (const r of waiting) leftBy.set(r.dataset.provider, (leftBy.get(r.dataset.provider) || 0) + 1);
+    return { done, left: waiting.length, leftBy };
 }
 
+// whether every row left waits behind a site's pause
+function batchOnlyHeldLeft() {
+    const { left, leftBy } = batchProgressCounts();
+    return left > 0 && [...leftBy.keys()].every(id => batchPauses.held(id));
+}
+
+// waits ms, or less when the run is stopped or closed
+function batchRest(ms, signal) {
+    return new Promise((resolve) => {
+        const over = () => { clearTimeout(timer); signal.removeEventListener('abort', over); resolve(); };
+        const timer = setTimeout(over, ms);
+        signal.addEventListener('abort', over);
+    });
+}
+
+// a paused site takes a few words and no time here: a phone's band keeps room for two lines
 function showBatchProgress() {
-    const { done, left } = batchProgressCounts();
-    setBand(document.getElementById('cardUpdateBatchProgress'), '', 'fa-spinner fa-spin', 'Checking for updates', `${done} of ${done + left} checked`);
+    const { done, left, leftBy } = batchProgressCounts();
+    const paused = batchPauses.among(leftBy.keys());
+    setBand(document.getElementById('cardUpdateBatchProgress'), '', 'fa-spinner fa-spin', 'Checking for updates',
+        `${done} of ${done + left} checked${paused ? ` · ${CoreAPI.escapeHtml(paused.who)} paused` : ''}`);
+}
+
+// every row left waits behind a site's pause: the band says whose, and when the check goes on
+function showBatchWaiting() {
+    const { done, left, leftBy } = batchProgressCounts();
+    const paused = batchPauses.among(leftBy.keys());
+    // the last pause ran out between two looks: the run is about to go on
+    if (!paused) return showBatchProgress();
+    setBand(document.getElementById('cardUpdateBatchProgress'), 'warn', 'fa-hourglass-half', `${CoreAPI.escapeHtml(paused.who)} asked for a pause`,
+        `${done} of ${done + left} checked · goes on by itself ${CoreAPI.escapeHtml(siteClockWords(paused.until))}`);
 }
 
 // what the run found, counted off the rows so a resume and a deletion count right
@@ -1092,7 +1194,7 @@ async function applySingleUpdates() {
     const checkData = charId ? currentUpdateChecks.get(charId) : null;
     if (!checkData) return;
     
-    const { char, diffs, remoteCard } = checkData;
+    const { char, remoteCard } = checkData;
     const remoteData = remoteCard?.data || remoteCard;
     
     const updatedFields = {};
@@ -1422,7 +1524,7 @@ function onCharactersDeleted(charIds) {
         if (!itemEl) continue;
         itemEl.dataset.status = 'deleted';
         const statusEl = itemEl.querySelector('.card-update-batch-item-status');
-        if (statusEl) statusEl.innerHTML = '<i class="fa-solid fa-trash"></i> Deleted';
+        if (statusEl) { statusEl.innerHTML = '<i class="fa-solid fa-trash"></i> Deleted'; statusEl.title = ''; }
         const cb = itemEl.querySelector('.card-update-batch-checkbox');
         if (cb) { cb.checked = false; cb.disabled = true; }
     }
@@ -1475,6 +1577,11 @@ function resumeBatchCheck() {
     performBatchCheck(pendingBatchCharacters, new Set(batchFieldSelection), 0);
 }
 
+// the waiting run's try: its paused sites are asked on the reader's word, and the run goes on with what they answer
+function tryBatchNow() {
+    return batchPauses.tryNow();
+}
+
 // the footer's one run verb: Close before a run, Cancel while it runs, Resume once stopped, Close after
 function batchFooterState() {
     if (batchCheckRunning) return batchCheckPaused ? 'stopping' : 'checking';
@@ -1497,6 +1604,7 @@ function onBatchRunVerb() {
 function updateBatchFooter(state) {
     const startBtn = document.getElementById('cardUpdateBatchStartBtn');
     const runBtn = document.getElementById('cardUpdateBatchRunBtn');
+    const tryBtn = document.getElementById('cardUpdateBatchTryBtn');
     const applyBtn = document.getElementById('cardUpdateBatchApplyAllBtn');
     const summaryBackBtn = document.getElementById('cardUpdateBatchSummaryBackBtn');
     const summaryConfirmBtn = document.getElementById('cardUpdateBatchSummaryConfirmBtn');
@@ -1506,6 +1614,8 @@ function updateBatchFooter(state) {
         .filter(charId => batchSelectedIds.has(charId)).length;
 
     if (startBtn) startBtn.hidden = state !== 'idle';
+    // offered while the run waits out a pause, and only then
+    if (tryBtn) tryBtn.hidden = !(state === 'checking' && batchWaiting);
     if (runBtn) {
         runBtn.hidden = state === 'summary';
         if (state === 'checking') CoreAPI.setRunVerb(runBtn, 'running');
@@ -1639,6 +1749,7 @@ function startBatchCheck() {
 
     currentUpdateChecks.clear();
     batchSelectedIds.clear();
+    batchPauses.clear();
 
     listEl.innerHTML = pendingBatchCharacters.map(char => {
         const providerLink = getProviderLinkInfo(char);
@@ -1646,7 +1757,7 @@ function startBatchCheck() {
         const locked = CoreAPI.isUpdateLocked(char);
         if (!locked) batchSelectedIds.add(char.id);
         return `
-            <div class="cl-cwin-row card-update-batch-item" data-char-id="${CoreAPI.escapeHtml(char.id)}" data-status="${locked ? 'locked' : 'pending'}">
+            <div class="cl-cwin-row card-update-batch-item" data-char-id="${CoreAPI.escapeHtml(char.id)}" data-provider="${CoreAPI.escapeHtml(providerLink?.providerId || '')}" data-status="${locked ? 'locked' : 'pending'}">
                 <label class="card-update-batch-item-check">
                     <input type="checkbox" class="card-update-batch-checkbox" data-char-id="${CoreAPI.escapeHtml(char.id)}" aria-label="Include ${CoreAPI.escapeHtml(name)}" ${locked ? 'disabled' : 'checked'}>
                 </label>
@@ -1700,6 +1811,8 @@ async function toggleBatchItemLock(charId) {
         return;
     }
 
+    // a row that waited behind its site's pause said so in its tip: the tip goes with the words
+    if (statusEl) statusEl.title = '';
     if (wasLocked) {
         itemEl.dataset.status = 'pending';
         if (statusEl) statusEl.innerHTML = '<i class="fa-solid fa-clock"></i> Waiting';
@@ -1941,6 +2054,7 @@ function setupEventListeners() {
     document.getElementById('cardUpdateBatchApplyAllBtn')?.addEventListener('click', showPreApplySummary);
     document.getElementById('cardUpdateBatchStartBtn')?.addEventListener('click', startBatchCheck);
     document.getElementById('cardUpdateBatchRunBtn')?.addEventListener('click', onBatchRunVerb);
+    document.getElementById('cardUpdateBatchTryBtn')?.addEventListener('click', tryBatchNow);
 
     document.getElementById('cardUpdateBatchSummaryBackBtn')?.addEventListener('click', hidePreApplySummary);
     document.getElementById('cardUpdateBatchSummaryConfirmBtn')?.addEventListener('click', applyAllBatchUpdates);
@@ -2071,7 +2185,7 @@ function injectModals() {
                         <p class="card-update-hint">A field left out is neither compared nor applied. Tags often differ in ways that do not matter.</p>
                         <div id="cardUpdateBatchFieldGrid" class="card-update-field-grid card-update-scroll"></div>
                     </div>
-                    <div id="cardUpdateBatchProgress" class="settings-band card-update-band hidden"></div>
+                    <div id="cardUpdateBatchProgress" class="settings-band card-update-band card-update-batch-band hidden"></div>
                     <div id="cardUpdateBatchFilterBar" class="card-update-batch-bar hidden">
                         <div class="cl-cwin-tabs card-update-tabs" role="tablist" aria-label="Show">
                             ${tab('all', 'All', 'batchFilterCountAll', true)}
@@ -2099,6 +2213,9 @@ function injectModals() {
                     </div>
                     <button class="cl-btn cl-btn-secondary" id="cardUpdateBatchSummaryBackBtn" hidden>
                         <i class="fa-solid fa-arrow-left"></i> Back
+                    </button>
+                    <button class="cl-btn cl-btn-secondary" id="cardUpdateBatchTryBtn" title="Ask the paused site now. If it answers, the check goes on." hidden>
+                        <i class="fa-solid fa-redo"></i> Try Now
                     </button>
                     <button class="cl-btn cl-btn-secondary" id="cardUpdateBatchRunBtn">
                         <i class="fa-solid fa-xmark"></i> Close
