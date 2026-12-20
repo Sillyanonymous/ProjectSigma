@@ -2025,6 +2025,72 @@ export const MIGRATIONS = [
        AND (json_extract(data, '$.extra.type') IS NULL OR json_extract(data, '$.extra.type') = 'narrator')
        AND json_type(data, '$.extra.tool_invocations') IS NOT 'array';
     `,
+    // 100: a book's facts (counts, stamps, look) leave its doc's row for world_facts, trigger-kept and indexed; worlds keeps the name and the doc
+    (db) => {
+        const moved = ['entry_count', 'imported_at', 'updated_at', 'placeholder', 'created_at'];
+        // the docs stay in their table and are saved again in place by each drop: every one is proven the bytes it was
+        const docs = () => {
+            const hash = crypto.createHash('sha256');
+            let books = 0;
+            for (const row of db.prepare('SELECT rowid AS rid, name, typeof(data) AS kind, CAST(data AS BLOB) AS bytes FROM worlds ORDER BY rowid').iterate()) {
+                hash.update(`${row.rid}\u0000${row.name}\u0000${row.kind}\u0000${row.bytes.length}\u0000`);
+                hash.update(row.bytes);
+                books++;
+            }
+            return `${books} books, ${hash.digest('hex')}`;
+        };
+        const before = docs();
+        db.exec(`
+            ${WORLD_FACTS_TABLE_100}
+            INSERT INTO world_facts (rowid, world_name, entry_count, imported_at, created_at, updated_at, placeholder, char_count, chat_count, persona_count, global_count, icon, color)
+                SELECT rowid, name, entry_count, imported_at, created_at, updated_at, placeholder,
+                    (SELECT COUNT(*) FROM char_worlds b WHERE b.world_name = worlds.name),
+                    (SELECT COUNT(*) FROM chat_worlds b WHERE b.world_name = worlds.name),
+                    (SELECT COUNT(*) FROM persona_worlds b WHERE b.world_name = worlds.name),
+                    (SELECT COUNT(*) FROM global_worlds b WHERE b.world_name = worlds.name),
+                    CASE WHEN json_valid(data) THEN json_extract(data, '$.extensions.cl.icon') END,
+                    CASE WHEN json_valid(data) THEN json_extract(data, '$.extensions.cl.color') END
+                FROM worlds WHERE name IS NOT NULL ORDER BY rowid;
+        `);
+        // a row with no name is no book any key can reach: it keeps its doc and takes no facts row
+        const lost = db.prepare(`SELECT COUNT(*) FROM worlds w LEFT JOIN world_facts f ON f.rowid = w.rowid
+            WHERE w.name IS NOT NULL AND (f.world_name IS NOT w.name OR f.entry_count IS NOT w.entry_count OR f.imported_at IS NOT w.imported_at
+               OR f.created_at IS NOT w.created_at OR f.updated_at IS NOT w.updated_at OR f.placeholder IS NOT w.placeholder)`).pluck().get();
+        if (lost) throw new Error(`migration 100 refuses to move the books' facts: ${lost} did not come across as they were; nothing was committed`);
+        db.exec('DROP INDEX IF EXISTS idx_worlds_name_nocase;');
+        // a stored view or trigger that names a column blocks its drop: an extension's is dropped and logged, any other stops the step
+        const removed = [];
+        for (const column of moved) {
+            for (;;) {
+                try { db.exec(`ALTER TABLE worlds DROP COLUMN ${column};`); break; } catch (e) {
+                    // the whole name, which may hold a space: it ends where SQLite's own words begin
+                    const [, type, name] = /error in (view|trigger) (.+?)(?: after drop column)?: /.exec(e.message) || [];
+                    if (!name || !name.startsWith('x_') || !db.prepare('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?').get(type, name)) {
+                        throw new Error(`migration 100 cannot take ${moved.join(', ')} out of worlds: ${e.message}. They live in world_facts from here on; whatever reads them there has to change first. Nothing was committed.`);
+                    }
+                    db.exec(`DROP ${type.toUpperCase()} "${name.replace(/"/g, '""')}";`);
+                    removed.push(`${type} ${name}`);
+                }
+            }
+        }
+        for (const what of removed) console.warn(`[db] migration 100 removed the ${what}: it stood in the way of moving a lorebook's columns to world_facts, and the extension that made it has to make it again over that table`);
+        const after = docs();
+        if (after !== before) throw new Error(`migration 100 refuses to go on: the books' docs are not the bytes they were (${before} -> ${after}); nothing was committed`);
+        // an order's index ends on the name, the tie every order breaks by; the unbound filter rides the reach index at zero
+        db.exec(`
+            CREATE INDEX idx_world_facts_name_nocase ON world_facts(world_name COLLATE NOCASE);
+            CREATE INDEX idx_world_facts_entries ON world_facts(entry_count DESC, world_name COLLATE NOCASE);
+            CREATE INDEX idx_world_facts_created ON world_facts(created_at, world_name COLLATE NOCASE);
+            CREATE INDEX idx_world_facts_updated ON world_facts(updated_at, world_name COLLATE NOCASE);
+            CREATE INDEX idx_world_facts_reach ON world_facts(reach DESC, world_name COLLATE NOCASE);
+            CREATE INDEX idx_world_facts_bound_chars ON world_facts(world_name COLLATE NOCASE) WHERE char_count > 0;
+            CREATE INDEX idx_world_facts_bound_chats ON world_facts(world_name COLLATE NOCASE) WHERE chat_count > 0;
+            CREATE INDEX idx_world_facts_bound_personas ON world_facts(world_name COLLATE NOCASE) WHERE persona_count > 0;
+            CREATE INDEX idx_world_facts_bound_global ON world_facts(world_name COLLATE NOCASE) WHERE global_count > 0;
+            ${WORLD_FACTS_TRIGGERS_SQL}
+            ${WORLD_COUNT_TRIGGERS_SQL}
+        `);
+    },
 ];
 
 // the two per-character chat counters, one expression for the triggers, the backfill and the invariant; last_chat_at is the newest sort_at
@@ -2081,6 +2147,94 @@ export const TAG_COUNT_TRIGGERS_SQL = `
         UPDATE tags SET char_count = char_count + 1 WHERE id = new.tag_id;
     END;
 `;
+
+// what the app lists, sorts and filters a book by, one row a book, beside the row that holds its doc
+const WORLD_FACTS_TABLE_100 = `
+    CREATE TABLE world_facts (
+        world_name TEXT PRIMARY KEY NOT NULL REFERENCES worlds(name) ON DELETE CASCADE ON UPDATE CASCADE,
+        entry_count INTEGER NOT NULL DEFAULT 0,
+        imported_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        placeholder INTEGER NOT NULL DEFAULT 0,
+        char_count INTEGER NOT NULL DEFAULT 0,
+        chat_count INTEGER NOT NULL DEFAULT 0,
+        persona_count INTEGER NOT NULL DEFAULT 0,
+        global_count INTEGER NOT NULL DEFAULT 0,
+        reach INTEGER GENERATED ALWAYS AS (char_count + chat_count + persona_count + global_count) VIRTUAL,
+        icon TEXT,
+        color TEXT
+    );`;
+
+// every stamp of a book is this clock's, so no two of them disagree
+export const NOW_MS = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+// a book's look as its doc holds it: one expression for the triggers, the check and its repair; no JSON, no look
+export const worldLookSql = (key, doc) => `CASE WHEN json_valid(${doc}) THEN json_extract(${doc}, '$.extensions.cl.${key}') END`;
+
+// a rename reaches a book's rows after the book, so an update of their key counts and stamps only while the old book stands
+const OLD_BOOK_STANDS = 'EXISTS (SELECT 1 FROM worlds WHERE name = old.world_name)';
+
+// what a book's own rows decide, kept for any writer: its facts row, its look, its entry count and its stamps
+export const WORLD_FACTS_TRIGGERS = ['trg_world_facts_name_bi', 'trg_world_facts_ai', 'trg_world_facts_doc_au', 'trg_world_facts_name_au',
+    'trg_world_facts_entry_ai', 'trg_world_facts_entry_ad', 'trg_world_facts_entry_au', 'trg_world_facts_entry_mv',
+    'trg_world_facts_source_ai', 'trg_world_facts_source_ad', 'trg_world_facts_source_au'];
+export const WORLD_FACTS_TRIGGERS_SQL = `
+    CREATE TRIGGER trg_world_facts_name_bi BEFORE INSERT ON worlds WHEN new.name IS NULL BEGIN
+        SELECT RAISE(ABORT, 'a book needs a name');
+    END;
+    CREATE TRIGGER trg_world_facts_ai AFTER INSERT ON worlds BEGIN
+        INSERT INTO world_facts (world_name, created_at, updated_at, icon, color)
+            VALUES (new.name, ${NOW_MS}, ${NOW_MS}, ${worldLookSql('icon', 'new.data')}, ${worldLookSql('color', 'new.data')});
+    END;
+    CREATE TRIGGER trg_world_facts_doc_au AFTER UPDATE OF data ON worlds WHEN old.data IS NOT new.data BEGIN
+        UPDATE world_facts SET icon = ${worldLookSql('icon', 'new.data')}, color = ${worldLookSql('color', 'new.data')}, updated_at = ${NOW_MS} WHERE world_name = new.name;
+    END;
+    CREATE TRIGGER trg_world_facts_name_au AFTER UPDATE OF name ON worlds WHEN old.name IS NOT new.name BEGIN
+        UPDATE world_facts SET updated_at = ${NOW_MS} WHERE world_name = new.name;
+    END;
+    CREATE TRIGGER trg_world_facts_entry_ai AFTER INSERT ON world_entries BEGIN
+        UPDATE world_facts SET entry_count = entry_count + 1, placeholder = 0, updated_at = ${NOW_MS} WHERE world_name = new.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_entry_ad AFTER DELETE ON world_entries BEGIN
+        UPDATE world_facts SET entry_count = entry_count - 1, updated_at = ${NOW_MS} WHERE world_name = old.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_entry_au AFTER UPDATE OF uid, data ON world_entries
+        WHEN old.data IS NOT new.data OR old.uid IS NOT new.uid BEGIN
+        UPDATE world_facts SET updated_at = ${NOW_MS} WHERE world_name = new.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_entry_mv AFTER UPDATE OF world_name ON world_entries
+        WHEN old.world_name IS NOT new.world_name AND ${OLD_BOOK_STANDS} BEGIN
+        UPDATE world_facts SET entry_count = entry_count - 1, updated_at = ${NOW_MS} WHERE world_name = old.world_name;
+        UPDATE world_facts SET entry_count = entry_count + 1, placeholder = 0, updated_at = ${NOW_MS} WHERE world_name = new.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_source_ai AFTER INSERT ON world_sources BEGIN
+        UPDATE world_facts SET updated_at = ${NOW_MS} WHERE world_name = new.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_source_ad AFTER DELETE ON world_sources BEGIN
+        UPDATE world_facts SET updated_at = ${NOW_MS} WHERE world_name = old.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_source_au AFTER UPDATE ON world_sources
+        WHEN (old.world_name, old.provider, old.external_id, old.path, old.url, old.linked_at)
+            IS NOT (new.world_name, new.provider, new.external_id, new.path, new.url, new.linked_at) AND ${OLD_BOOK_STANDS} BEGIN
+        UPDATE world_facts SET updated_at = ${NOW_MS} WHERE world_name IN (old.world_name, new.world_name);
+    END;
+`;
+
+// a book's carriers as four stored counts
+export const WORLD_COUNT_TABLES = Object.freeze([['char_count', 'char_worlds'], ['chat_count', 'chat_worlds'], ['persona_count', 'persona_worlds'], ['global_count', 'global_worlds']]);
+export const WORLD_COUNT_TRIGGERS = WORLD_COUNT_TABLES.flatMap(([count]) => ['ai', 'ad', 'au'].map(op => `trg_world_facts_${count}_${op}`));
+export const WORLD_COUNT_TRIGGERS_SQL = WORLD_COUNT_TABLES.map(([count, table]) => `
+    CREATE TRIGGER trg_world_facts_${count}_ai AFTER INSERT ON ${table} BEGIN
+        UPDATE world_facts SET ${count} = ${count} + 1 WHERE world_name = new.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_${count}_ad AFTER DELETE ON ${table} BEGIN
+        UPDATE world_facts SET ${count} = ${count} - 1 WHERE world_name = old.world_name;
+    END;
+    CREATE TRIGGER trg_world_facts_${count}_au AFTER UPDATE OF world_name ON ${table}
+        WHEN ${OLD_BOOK_STANDS} BEGIN
+        UPDATE world_facts SET ${count} = ${count} - 1 WHERE world_name = old.world_name;
+        UPDATE world_facts SET ${count} = ${count} + 1 WHERE world_name = new.world_name;
+    END;`).join('');
 
 // a card written outside the funnel is queued, its signature unknown (-1) at once; a new seq (53 bits, exact in js) marks a re-queue
 export const FINGERPRINT_TRIGGERS = ['trg_characters_fp_ai', 'trg_characters_fp_au', 'trg_characters_fp_ad'];
@@ -2321,12 +2475,14 @@ class LibraryAheadError extends Error {
 /** Apply steps from..to-1, one transaction each, user_version bumped inside it; the caller owns the FK toggle. */
 export function runMigrationSteps(db, paths, from, to) {
     for (let v = from; v < to; v++) {
+        // the write lock first, then the version asked again: a second process that opened this library has run the step
         db.transaction(() => {
+            if (db.pragma('user_version', { simple: true }) > v) return;
             const m = MIGRATIONS[v];
             if (typeof m === 'function') m(db, paths);
             else db.exec(m);
             db.pragma(`user_version = ${v + 1}`);
-        })();
+        }).immediate();
     }
 }
 

@@ -43,12 +43,14 @@ export function migrateServerDb(db) {
     const current = db.pragma('user_version', { simple: true });
     if (current > SERVER_MIGRATIONS.length) throw new ServerDbAheadError(current);
     for (let v = current; v < SERVER_MIGRATIONS.length; v++) {
+        // the write lock first, then the version asked again, as a library's steps are run
         db.transaction(() => {
+            if (db.pragma('user_version', { simple: true }) > v) return;
             const m = SERVER_MIGRATIONS[v];
             if (typeof m === 'function') m(db);
             else db.exec(m);
             db.pragma(`user_version = ${v + 1}`);
-        })();
+        }).immediate();
     }
 }
 

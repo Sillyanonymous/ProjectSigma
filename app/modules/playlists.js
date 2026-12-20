@@ -544,10 +544,8 @@ async function handlePickerCreate() {
 // PLAYLIST MANAGEMENT MODAL
 // ========================================
 
-const PRESET_COLORS = ['', '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
-
 const PRESET_ICONS = [
-    '', 'fa-solid fa-heart', 'fa-solid fa-star', 'fa-solid fa-bolt', 'fa-solid fa-fire',
+    'fa-solid fa-heart', 'fa-solid fa-star', 'fa-solid fa-bolt', 'fa-solid fa-fire',
     'fa-solid fa-crown', 'fa-solid fa-gem', 'fa-solid fa-shield', 'fa-solid fa-wand-sparkles',
     'fa-solid fa-dragon', 'fa-solid fa-skull', 'fa-solid fa-ghost', 'fa-solid fa-hat-wizard',
     'fa-solid fa-book', 'fa-solid fa-scroll', 'fa-solid fa-music', 'fa-solid fa-palette',
@@ -584,8 +582,7 @@ const PRESET_ICONS = [
 ];
 
 let manageInjected = false;
-let activeIconPickerUid = null;
-let iconPickerEl = null;
+const iconApi = () => CoreAPI.getModule('context-menu');
 
 function injectManageModal() {
     if (manageInjected) return;
@@ -629,8 +626,7 @@ function injectManageModal() {
     list.addEventListener('click', (e) => {
         const iconBtn = e.target.closest('.pl-manage-icon-btn');
         if (iconBtn) {
-            e.stopPropagation();
-            toggleIconPicker(iconBtn);
+            pickPlaylistIcon(iconBtn);
             return;
         }
 
@@ -657,13 +653,6 @@ function injectManageModal() {
         }
     });
 
-    document.addEventListener('click', () => {
-        if (iconPickerEl && !iconPickerEl.classList.contains('hidden')) {
-            iconPickerEl.classList.add('hidden');
-            activeIconPickerUid = null;
-        }
-    });
-
     window.registerOverlay?.({ id: 'playlistManageModal', tier: 7, close: () => closePlaylistManager(), visible: (el) => el.classList.contains('visible') });
 }
 
@@ -678,10 +667,7 @@ async function openPlaylistManager() {
 
 function closePlaylistManager() {
     document.getElementById('playlistManageModal')?.classList.remove('visible');
-    if (iconPickerEl) {
-        iconPickerEl.classList.add('hidden');
-        activeIconPickerUid = null;
-    }
+    iconApi()?.closeIconPicker();
 }
 
 function renderManageList() {
@@ -726,75 +712,28 @@ function filterManageList() {
     });
 }
 
-function positionPickerAtButton(btn, picker) {
-    const zoom = CoreAPI.uiZoom();
-    const rect = btn.getBoundingClientRect();
-    picker.style.position = 'fixed';
-    picker.style.left = `${rect.left / zoom}px`;
-    picker.style.top = `${(rect.bottom / zoom) + 4}px`;
-}
-
-function toggleIconPicker(btn) {
-    if (!iconPickerEl) {
-        iconPickerEl = document.createElement('div');
-        iconPickerEl.className = 'pl-manage-icon-picker hidden';
-        const iconsHtml = PRESET_ICONS.map(ic => {
-            const inner = ic ? `<i class="${ic}"></i>` : `<i class="fa-solid fa-xmark u-dim-30"></i>`;
-            const title = ic ? ic.split(' ').pop().replace('fa-', '') : 'No icon';
-            return `<button class="pl-icon-option" data-icon="${ic}" title="${title}">${inner}</button>`;
-        }).join('');
-        const swatchesHtml = PRESET_COLORS.map(c => {
-            const style = c ? `background:${c}` : 'background:transparent; border: 1px dashed rgba(255,255,255,0.3)';
-            const title = c || 'No color';
-            return `<button class="pl-color-swatch" data-color="${c}" style="${style}" title="${title}"></button>`;
-        }).join('');
-        iconPickerEl.innerHTML = `<div class="pl-icon-picker-icons">${iconsHtml}</div><div class="pl-icon-picker-colors"><span class="pl-icon-picker-label">Color</span>${swatchesHtml}</div>`;
-        document.body.appendChild(iconPickerEl);
-
-        iconPickerEl.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const iconOpt = e.target.closest('.pl-icon-option');
-            if (iconOpt && activeIconPickerUid) {
-                handleManageIconChange(activeIconPickerUid, iconOpt.dataset.icon || '');
-                return;
-            }
-            const swatch = e.target.closest('.pl-color-swatch');
-            if (swatch && activeIconPickerUid) {
-                handleManageColorChange(activeIconPickerUid, swatch.dataset.color || '');
-                return;
-            }
-        });
-    }
-
-    const row = btn.closest('.pl-manage-row');
-    const uid = row?.dataset.uid;
-
-    if (activeIconPickerUid === uid && !iconPickerEl.classList.contains('hidden')) {
-        iconPickerEl.classList.add('hidden');
-        activeIconPickerUid = null;
-        return;
-    }
-
-    activeIconPickerUid = uid;
-    positionPickerAtButton(btn, iconPickerEl);
-    iconPickerEl.classList.remove('hidden');
+// the app's one icon picker over this module's own icons; a playlist stores its icon as the full class
+function pickPlaylistIcon(btn) {
+    const uid = btn.closest('.pl-manage-row')?.dataset.uid;
+    const pl = uid && getPlaylist(uid);
+    const api = iconApi();
+    if (!pl || !api) return;
+    api.pickIcon({
+        anchor: btn, icons: PRESET_ICONS, icon: pl.icon, none: 'No icon', colors: api.ICON_COLORS, color: pl.color, label: 'Playlist icon',
+        onIcon: (name) => handleManageIconChange(uid, name ? `fa-solid ${name}` : ''),
+        onColor: (color) => handleManageColorChange(uid, color),
+    });
 }
 
 async function handleManageIconChange(uid, icon) {
     await updatePlaylist(uid, { icon });
-    if (iconPickerEl) {
-        iconPickerEl.classList.add('hidden');
-        activeIconPickerUid = null;
-    }
     renderManageList();
 }
 
 async function handleManageColorChange(uid, color) {
     await updatePlaylist(uid, { color });
-    if (iconPickerEl) {
-        iconPickerEl.classList.add('hidden');
-        activeIconPickerUid = null;
-    }
+    // a colour picked closes the picker here: the row it hung from is drawn again
+    iconApi()?.closeIconPicker();
     renderManageList();
 }
 

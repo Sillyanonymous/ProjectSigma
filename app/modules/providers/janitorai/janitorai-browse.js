@@ -434,6 +434,9 @@ async function loadCharacters(append = false) {
     }
 }
 
+// the browser answered and the site did not
+const SITE_SLOW_WORDS = 'JanitorAI did not answer the browser in time. The site may be slow or letting visitors in slowly; try again in a moment.';
+
 function handleLoadError(err, append, grid) {
     const code = err?.code;
     // Before the code branches: waiting-room errors carry HAMPTER_BLOCKED and would hit the
@@ -470,6 +473,8 @@ function handleLoadError(err, append, grid) {
         jaCurrentPage = Math.max(1, jaCurrentPage - 1);
         showToast(err?.browserErrorCode === 'NO_BROWSER'
             ? err.browserError
+            : err?.browserErrorCode === 'SITE_SLOW'
+            ? SITE_SLOW_WORDS
             : err?.browserError
                 ? 'The browser endpoint did not answer, so this page could not load. Check it under Settings > Online > Hosted Browser and press Test.'
                 : 'Cloudflare blocked this page load. Check the browser under Settings > Online > Hosted Browser: press Test there, then Check janitorai.com under JanitorAI, to see what is failing.', 'warning', 6000,
@@ -498,14 +503,18 @@ function handleLoadError(err, append, grid) {
         }
         // the endpoint's failure, not the fallback's 403; a browser never installed says the service's words (how to add one)
         const notInstalled = err?.browserErrorCode === 'NO_BROWSER';
-        const endpointDown = !!err?.browserError && !notInstalled;
+        // the browser answered and the site did not: nothing in Settings to fix
+        const siteSlow = err?.browserErrorCode === 'SITE_SLOW';
+        const endpointDown = !!err?.browserError && !notInstalled && !siteSlow;
         const noBrowser = notInstalled || (code === 'HAMPTER_BLOCKED' && !hasBrowserEndpoint());
         renderBrowseError(grid, {
             provider: 'janitorai',
             error: err,
-            title: endpointDown ? 'Could not reach the browser' : (noBrowser ? 'JanitorAI needs a browser' : undefined),
+            title: siteSlow ? 'JanitorAI did not answer' : endpointDown ? 'Could not reach the browser' : (noBrowser ? 'JanitorAI needs a browser' : undefined),
             message: notInstalled
                 ? err.browserError
+                : siteSlow
+                ? SITE_SLOW_WORDS
                 : endpointDown
                     ? `The browser endpoint in Settings did not answer (${err.browserError}), so this fell back to a direct request, which Cloudflare refused. Start the built-in browser or fix the endpoint, then press Test.`
                     : noBrowser
@@ -997,6 +1006,7 @@ async function fetchAndPopulateDetails(hit, token) {
         let failCode = '';
         let failBrowserError = '';
         let failNotInstalled = false;
+        let failSiteSlow = false;
         let failClassified = '';
         try {
             detail = await fetchJanitoraiCharacter(charId);
@@ -1004,6 +1014,7 @@ async function fetchAndPopulateDetails(hit, token) {
             failCode = e?.code || '';
             failBrowserError = e?.browserError || '';
             failNotInstalled = e?.browserErrorCode === 'NO_BROWSER';
+            failSiteSlow = e?.browserErrorCode === 'SITE_SLOW';
             // Cloudflare keeps the bespoke press-Test copy below; other classifications (waiting
             // room, proxy disabled) surface verbatim.
             failClassified = (e?.classified && !/^Cloudflare/.test(e.message || '')) ? (e.message || '') : '';
@@ -1029,6 +1040,8 @@ async function fetchAndPopulateDetails(hit, token) {
                             ? `${failClassified}.`
                             : failNotInstalled
                                 ? failBrowserError
+                                : failSiteSlow
+                                ? SITE_SLOW_WORDS
                                 : failBrowserError
                                     ? 'The browser endpoint did not answer, so the definition could not be fetched. Check it under Settings > Online > Hosted Browser and press Test.'
                                     : 'Cloudflare blocked the definition fetch. Check the browser under Settings > Online > Hosted Browser: press Test there, then Check janitorai.com under JanitorAI, to see what is failing.';
@@ -1316,6 +1329,8 @@ const extractionsInFlight = () => (view ? view.importsInFlight().filter(e => e.m
 
 function laneRowStatus(entry, lane) {
     const onLane = lane.find(j => j.characterId === entry.meta.charId);
+    // the server is standing in the site's own queue for this one, and says the site's estimate when it gives one
+    if (onLane?.status === 'running' && onLane.wait) return `JanitorAI is letting visitors in slowly${onLane.wait.minutes ? ` (about ${onLane.wait.minutes} min)` : ''}; holding your place`;
     if (onLane?.status === 'running') return entry.meta.kind === 'recover' ? 'Recovering from the model; the result is model output' : 'Extracting the hidden definition';
     if (onLane?.status === 'queued') return `Queued behind ${onLane.position} extraction${onLane.position === 1 ? '' : 's'}`;
     // listed once and gone since: the extraction is done and the card is being imported

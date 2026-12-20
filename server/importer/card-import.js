@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { upsertImportedCharacter, classifyImport, getCharacter, storedCardHash, patchCharacter } from '../db/characters-store.js';
+import { upsertImportedCharacter, classifyImport, getCharacter, storedCardHash, patchCharacter, travellingIdIn } from '../db/characters-store.js';
 import { addCharSnapshot } from '../db/versions-store.js';
 import { allowedScriptsMark, forgetConsentIfMoved } from '../db/regex-store.js';
 import { invalidateAvatarThumbs } from '../lib/thumb-cache.js';
@@ -68,8 +68,9 @@ function sameBytes(file, bytes) {
 /**
  * Import one card from its parts ({ v3, v2 } and a picture, or a function answering one); opState lands only on a new row.
  * @param {object} [opts] raw: the file's own payloads when parsed is an amendment, so its root op state (date, favourite) still lands
+ * @param {(name: string) => string} [opts.worldName] answers the stored name of a book the import renamed
  */
-export function importCharacterParts(db, parsed, picture, { sourceName = null, filenameIsIdentity = false, excludeTags = [], createdAtFallback = null, force = null, paths = null, resolved = null, source = null, opState = null, raw = null } = {}) {
+export function importCharacterParts(db, parsed, picture, { sourceName = null, filenameIsIdentity = false, excludeTags = [], createdAtFallback = null, force = null, paths = null, resolved = null, source = null, opState = null, raw = null, worldName = null } = {}) {
     if (!paths) throw new Error('importCharacterParts needs the importing users paths (opts.paths)');
     const normalized = normalizeCard(parsed);
     if (!normalized) return null;
@@ -89,8 +90,7 @@ export function importCharacterParts(db, parsed, picture, { sourceName = null, f
         aliases.push({ kind: 'version_uid', value: card.data.extensions.version_uid });
     }
     // the exported uuid is no alias: an import keeps it as the primary key when free, so re-imports match by id
-    const portableId = typeof card.data.extensions.cl?.uid === 'string' && card.data.extensions.cl.uid
-        ? card.data.extensions.cl.uid : null;
+    const portableId = travellingIdIn(db, card.data.extensions.cl?.uid);
     const providerLinks = extractProviderLinks(card.data.extensions, source);
     const galleryId = typeof card.data.extensions.gallery_id === 'string' ? card.data.extensions.gallery_id : null;
     for (const ns of [...PROVIDER_NAMESPACES, ...IDENTITY_EXTENSIONS]) {
@@ -157,6 +157,7 @@ export function importCharacterParts(db, parsed, picture, { sourceName = null, f
                 tags,
                 copy: force === 'copy',
                 resolved,
+                worldName,
                 portableId,
                 pictureChanged,
             });

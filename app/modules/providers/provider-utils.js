@@ -211,8 +211,8 @@ export function classifyErrorPage(text, status, transport = null) {
         && head.charCodeAt(2) === 0x2F && head.charCodeAt(3) === 0xFFFD) {
         return `The response arrived zstd-compressed and could not be decoded (HTTP ${status})`;
     }
-    // Served as HTTP 200 HTML during upstream maintenance / load shedding.
-    if (/JanitorAI\s*-\s*Waiting Room/i.test(head)) {
+    // the site's queue page, served as HTTP 200 HTML under load: by its title or description, the older one by its title
+    if (/<title>[^<]*Please wait[^<]*janitor/i.test(head) || /janitor is managing traffic/i.test(head) || /JanitorAI\s*-\s*Waiting Room/i.test(head)) {
         return 'JanitorAI is in its waiting room (high load or maintenance). This clears on their side; retry in a minute';
     }
     if (isCloudflareBlockPage(head)) {

@@ -102,10 +102,13 @@ export async function waitForCloudflare(page) {
 export async function withPage(endpoint, fn) {
     const client = await CdpClient.connect(endpoint);
     let page = null;
+    // a page at work is use: the idle stop counts from the last request, and one job can outlast it
+    const inUse = setInterval(() => { if (_managed?.endpoint === endpoint) _managed.lastUsed = Date.now(); }, 60000);
     try {
         page = await CdpPage.create(client);
         return await fn(page, client);
     } finally {
+        clearInterval(inUse);
         if (page) await page.close();
         client.close();
     }
@@ -185,6 +188,10 @@ export async function getWarmPage(endpoint, consumer) {
 // Spawns and owns a headless browser on loopback, so a normal user never pastes a CDP URL.
 // Headless does not force software rendering: on a host with a GPU it reports the real adapter.
 // Loopback only, since Chrome always binds CDP to 127.0.0.1 and nothing off-box needs it here.
+
+// the page calls that wait on the site: one of them out of time, the browser itself answered
+const SITE_WAITS = new Set(['Runtime.evaluate', 'page evaluate', 'Page.navigate', 'Page.loadEventFired']);
+export const siteSlow = (err) => SITE_WAITS.has(err?.timedOut);
 
 const MANAGED_IDLE_MS = 10 * 60 * 1000;
 const MANAGED_START_TIMEOUT_MS = 45000;
@@ -752,6 +759,7 @@ export function registerBrowserRoutes(router) {
         // since the next request will ride the parked page
         const gone = closeSignal(res);
         let endpoint = null;
+        let warm = null;
         try {
             const host = gateHost(new URL(consumer.origin).host);
             const answerFor = (closing) => {
@@ -762,7 +770,7 @@ export function registerBrowserRoutes(router) {
             const early = serverMayAsk(host, { by: req.userHandle });
             if (!early.go) return answerFor(early.closing);
             endpoint = await resolveBrowserEndpoint(req);
-            const warm = await getWarmPage(endpoint, consumer);
+            warm = await getWarmPage(endpoint, consumer);
             if (gone.aborted) return;
             const may = serverMayAsk(host, { by: req.userHandle });
             if (!may.go) return answerFor(may.closing);
@@ -777,13 +785,18 @@ export function registerBrowserRoutes(router) {
             })()`);
             // the provider relays' answer past their cap, as relayUpstream gives it
             if (out?.status) serverAnswered(host, { status: out.status, retryAfter: out.retryAfter, body: out.status === 429 ? out.body : null }, { sentAt, by: req.userHandle, tried: may.tried });
+            warm.slow = 0;
             if (out?.tooLarge) return res.status(502).json({ ok: false, error: 'response too large' });
             res.json({ ok: true, status: out?.status ?? 0, body: out?.body ?? '', retryAfter: out?.retryAfter || '' });
         } catch (err) {
-            // A dead or navigated-away page must not poison every later request.
-            if (endpoint) await closeWarmPage(endpoint, consumer);
+            // the browser answered and the site did not: the page is sound, and the calls beside this one ride it still
+            const slow = siteSlow(err);
+            if (slow && warm) warm.slow = (warm.slow || 0) + 1;
+            // a dead or navigated-away page must not poison every later request, nor one slow three times running
+            if (endpoint && (!slow || !warm || warm.slow >= 3)) await closeWarmPage(endpoint, consumer);
             console.warn(`[provider-services] browser fetch for ${consumer.id} failed:`, err.message);
-            res.status(err.statusCode || 502).json({ ok: false, error: err.message, ...(err.code === 'NO_BROWSER' ? { code: err.code } : {}) });
+            const code = err.code === 'NO_BROWSER' ? err.code : slow ? 'SITE_SLOW' : null;
+            res.status(err.statusCode || 502).json({ ok: false, error: err.message, ...(code ? { code } : {}) });
         }
     });
 

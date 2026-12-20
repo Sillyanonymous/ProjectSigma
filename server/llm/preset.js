@@ -1,6 +1,6 @@
 // Prompt presets: an ordered list of TEXT and MARKER blocks that assembly walks. DEFAULT_BLOCKS is code so it cant be edited broken
 
-import { picturesAsText } from './budget.js';
+import { picturesAsText, estimateTextTokens, estimateMessagesTokens } from './budget.js';
 
 export const MARKERS = [
     'charDescription', 'charPersonality', 'scenario', 'personaDescription',
@@ -452,6 +452,18 @@ function resolveMarker(block, ctx) {
         default:
             return null;
     }
+}
+
+/** Each marker's weight in tokens: a placed one as the build placed it, any other as it would fill; the history is the caller's. */
+export function markerTokens(blocks, ctx) {
+    const sizes = {};
+    for (const marker of MARKERS) {
+        if (marker === 'chatHistory') continue;
+        const placed = blocks.find(b => b.kind === 'marker' && b.marker === marker);
+        const value = placed ? cached(ctx, placed, () => resolveMarker(placed, ctx)) : resolveMarker({ marker }, ctx);
+        sizes[marker] = !value ? 0 : typeof value === 'string' ? estimateTextTokens(value) : estimateMessagesTokens(value);
+    }
+    return sizes;
 }
 
 // A stored preset's blocks (getPreset's) -> what assembleBlocks expects: disabled or held ones drop out, save Main, kept empty as an anchor

@@ -5,7 +5,7 @@ import { PROVIDER_NAMESPACES, buildLinkRow, NS_SEGMENT } from '../lib/provider-n
 import { buildRuleClauses, rulesGiven, textMatch, ftsWordsQuery } from './rule-filters.js';
 import { CARD_TEXT_Q_FIELDS, cardTextSearch } from './card-text-search.js';
 import { cardContentHash } from '../lib/card-hash.js';
-import { headWorldFor, setHeadWorldFor } from './world-links-store.js';
+import { headWorldFor, setHeadWorldFor, placeholdersBoundBy, dropLonePlaceholders } from './world-links-store.js';
 import { replaceTagLinks, appendTagLinks } from './tag-links.js';
 import { emitChange, reportCharactersUpdated } from './changes.js';
 import { patchSettings, settingValue } from './settings-store.js';
@@ -16,7 +16,7 @@ import { excerptOf } from '../lib/text-excerpt.js';
 import { invalidateAvatarThumbs, invalidateMediaThumbs } from '../lib/thumb-cache.js';
 import { deleteAllMediaFiles } from './media-store.js';
 import { attachmentsHeldBy, removeAttachmentFiles } from './attachments-store.js';
-import { UUID_RE } from '../lib/uuid.js';
+import { UUID_RE, isUuid, travellingId } from '../lib/uuid.js';
 import { httpError } from '../lib/http-error.js';
 import { finishSteps } from '../lib/steps.js';
 import { writeFingerprint, fingerprintsOf } from './fingerprint-index.js';
@@ -99,12 +99,13 @@ export function storedCardHash(card) {
  * Insert a character from import, or apply a heal (the ST migration's, a Replace's): writes only what moves. Every other caller triages first.
  * @param {object} opts pictureChanged: whether the caller writes a new picture for a heal
  */
-export function upsertImportedCharacter(db, { card, fav, updateLocked = false, loreDismissed = false, mediaLocalized = false, createdAt, aliases, providerLinks, tags, copy = false, resolved = null, portableId = null, pictureChanged = true }) {
+export function upsertImportedCharacter(db, { card, fav, updateLocked = false, loreDismissed = false, mediaLocalized = false, createdAt, aliases, providerLinks, tags, copy = false, resolved = null, worldName = null, portableId = null, pictureChanged = true }) {
     const now = Date.now();
     // a card silent on extensions.world leaves the binding alone (exports embed it only with a head); a replace ignores the key
     const hasWorldKey = typeof card?.data?.extensions?.world === 'string' && !resolved?.keepOpState;
-    // the ST migration hands over the stored name of a book it renamed (resolved.worldName)
-    const primaryWorld = hasWorldKey ? (resolved?.worldName?.(card.data.extensions.world) ?? card.data.extensions.world).trim() : '';
+    // an import that stored a book under another name hands that name over: the ST migration in its resolution, a bundle beside it
+    const storedName = worldName ?? resolved?.worldName;
+    const primaryWorld = hasWorldKey ? (storedName?.(card.data.extensions.world) ?? card.data.extensions.world).trim() : '';
     toStoredForm(card);
 
     return db.transaction(() => {
@@ -319,8 +320,8 @@ const TAG_SUB_SQL = `SELECT ct.char_id FROM char_tags ct JOIN tags t ON t.id = c
     WHERE t.name = ? COLLATE NOCASE`;
 
 /**
- * The SQL behind queryCharacters, exported so its plans can be read: sets alone force the sort's index walk, a row clause frees the planner.
- * @returns {{ countSql: string, pageSql?: string, idSql?: string, ext?: object, params: any[], pageParams?: any[], setsOnly: boolean, sort: string, order: string }}
+ * The SQL behind queryCharacters, exported so its plans can be read: a filtered list comes as two windows (shapes), any other as its own.
+ * @returns {{ countSql: string, pageSql?: string, idSql?: string, pageParams?: any[], shapes?: { sorted: object, walk: object }, ext?: object, params: any[], setsOnly: boolean, sort: string, order: string }}
  */
 export function characterListQuery(db, opts = {}) {
     const others = [];
@@ -331,6 +332,19 @@ export function characterListQuery(db, opts = {}) {
         idSql: `c.id ${negate ? 'NOT IN' : 'IN'} (${sub})`,
         rowidSql: `c.rowid ${negate ? 'NOT IN' : 'IN'} (SELECT c3.rowid FROM characters c3 WHERE c3.id IN (${sub}))`,
         params: p,
+    });
+    // a computed column is read off its own index as a set of rows: tested on the row, it would parse the card
+    const indexSet = (index, cond, p) => {
+        const sql = `c.rowid IN (SELECT k.rowid FROM characters k INDEXED BY ${index} WHERE ${cond})`;
+        sets.push({ idSql: sql, rowidSql: sql, params: p, alone: `characters k INDEXED BY ${index} WHERE ${cond}` });
+    };
+    // a relation too: a set to drive the page from when few match, a probe of each row when most do
+    const rels = [];
+    const relation = (sub, probe, p, negate = false) => rels.push({
+        setSql: `c.id ${negate ? 'NOT IN' : 'IN'} (${sub})`,
+        probeSql: `${negate ? 'NOT ' : ''}EXISTS (${probe})`,
+        params: p,
+        refused: negate ? `k.id NOT IN (${sub})` : null,
     });
 
     const qText = opts.q;
@@ -418,11 +432,11 @@ export function characterListQuery(db, opts = {}) {
         params.push(...opts.excludeTagsAll);
     }
     if (opts.provider) {
-        others.push('EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?)');
-        params.push(opts.provider);
+        relation('SELECT pl.char_id FROM provider_links pl WHERE pl.provider_id = ?', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?', [opts.provider]);
     }
-    if (opts.linked === true) others.push('EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id)');
-    if (opts.linked === false) others.push('NOT EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id)');
+    if (opts.linked === true || opts.linked === false) {
+        relation('SELECT pl.char_id FROM provider_links pl', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id', [], opts.linked === false);
+    }
     // before the card probe below, so a row the localized flag rules out is never read for its blob
     if (opts.mediaLocalized !== undefined) { others.push('c.media_localized = ?'); params.push(opts.mediaLocalized ? 1 : 0); }
     // substring probe over the whole card JSON: a superset of every real media
@@ -434,15 +448,15 @@ export function characterListQuery(db, opts = {}) {
     if (opts.locked !== undefined) { others.push('c.update_locked = ?'); params.push(opts.locked ? 1 : 0); }
     if (opts.loreDismissed !== undefined) { others.push('c.lore_dismissed = ?'); params.push(opts.loreDismissed ? 1 : 0); }
     if (opts.world) {
-        others.push('? IN (SELECT cw.world_name FROM char_worlds cw WHERE cw.char_id = c.id)');
-        params.push(opts.world);
+        relation('SELECT cw.char_id FROM char_worlds cw WHERE cw.world_name = ?', 'SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND cw.world_name = ?', [opts.world]);
     }
-    if (opts.hasWorld === true) others.push('EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id)');
-    if (opts.hasWorld === false) others.push('NOT EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id)');
-    if (opts.hasLorebook !== undefined) { others.push('c.has_lorebook = ?'); params.push(opts.hasLorebook ? 1 : 0); }
-    if (opts.hasSystemPrompt !== undefined) { others.push('c.has_system_prompt = ?'); params.push(opts.hasSystemPrompt ? 1 : 0); }
-    if (opts.altGreetingsMin !== undefined) { others.push('c.alt_greetings >= ?'); params.push(opts.altGreetingsMin); }
-    if (opts.specVersion) { others.push('c.spec_version = ?'); params.push(opts.specVersion); }
+    if (opts.hasWorld === true || opts.hasWorld === false) {
+        relation('SELECT cw.char_id FROM char_worlds cw', 'SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id', [], opts.hasWorld === false);
+    }
+    if (opts.hasLorebook !== undefined) indexSet('idx_characters_lorebook', 'k.has_lorebook = ?', [opts.hasLorebook ? 1 : 0]);
+    if (opts.hasSystemPrompt !== undefined) indexSet('idx_characters_sysprompt', 'k.has_system_prompt = ?', [opts.hasSystemPrompt ? 1 : 0]);
+    if (opts.altGreetingsMin !== undefined) indexSet('idx_characters_altg', 'k.alt_greetings >= ?', [opts.altGreetingsMin]);
+    if (opts.specVersion) indexSet('idx_characters_spec', 'k.spec_version = ?', [opts.specVersion]);
     for (const [key, clause] of [
         ['tokensMin', 'c.token_estimate >= ?'], ['tokensMax', 'c.token_estimate <= ?'],
         ['createdAfter', 'c.created_at >= ?'], ['createdBefore', 'c.created_at <= ?'],
@@ -452,12 +466,13 @@ export function characterListQuery(db, opts = {}) {
         if (opts[key] !== undefined) { others.push(clause); params.push(opts[key]); }
     }
 
-    // structured rules: the advanced-filter model compiled to SQL (rule-filters.js).
-    // Opaque here, so a rule always makes the query a mixed one.
+    // structured rules, compiled to SQL (rule-filters.js): one over other rows or a computed column is spelled as the filters above are
     if (rulesGiven(opts.rules)) {
-        const built = buildRuleClauses(db, opts.rules);
+        const built = buildRuleClauses(db, opts.rules, true);
         others.push(...built.clauses);
         params.push(...built.params);
+        for (const r of built.relations) relation(r.sub, r.probe, r.params, r.negate);
+        for (const s of built.indexSets) indexSet(s.index, s.cond, s.params);
     }
 
     // words is typed text read as the match; a text of no words matches nothing, never the whole library
@@ -488,35 +503,35 @@ export function characterListQuery(db, opts = {}) {
         sets.push({ idSql: `c.rowid IN (${sub})`, rowidSql: `c.rowid IN (${sub})`, params: [match] });
     }
 
-    const setsOnly = walked && sets.length > 0 && others.length === 0 && !idList;
+    const setsOnly = walked && sets.length > 0 && others.length === 0 && rels.length === 0 && !idList;
     // the favourites filter alone walks the sort's partial favourites index: left free, the planner read and sorted every favourite
-    const favWalk = walked && !extSort && !idList && others.length === 1 && others[0] === 'c.fav = 1';
+    const favWalk = walked && !extSort && !idList && rels.length === 0 && others.length === 1 && others[0] === 'c.fav = 1';
+    // sets alone walk the sort's index, each tested on the rowid: no row is read before the page's
     const forcedIndex = setsOnly ? CHAR_SORT_INDEX[sort] : favWalk ? CHAR_FAV_SORT_INDEX[sort] : null;
+    // any other filter is met two ways, and the runner picks by how many rows match: the planner cannot know
+    const mixed = walked && !extSort && !forcedIndex && (others.length > 0 || rels.length > 0 || idList);
     // a forced walk (an extension sort's segments included) tests the sets on the rowid
-    const where = [...sets.map(s => (setsOnly || favWalk ? s.rowidSql : s.idSql)), ...others];
-    const whereParams = [...sets.flatMap(s => s.params), ...params];
-    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const where = [...sets.map(s => (setsOnly || favWalk ? s.rowidSql : s.idSql)), ...rels.map(r => r.setSql), ...others];
+    const whereParams = [...sets.flatMap(s => s.params), ...rels.flatMap(r => r.params), ...params];
     // the count and the set read no sort key, so they keep the free plan; only the window walks the sort's index
-    const freeWhere = [...sets.map(s => s.idSql), ...others];
+    const freeWhere = [...sets.map(s => s.idSql), ...rels.map(r => r.setSql), ...others];
     const freeWhereSql = freeWhere.length ? ` WHERE ${freeWhere.join(' AND ')}` : '';
-    const countSql = `SELECT COUNT(*) n FROM characters c${joinSql}${freeWhereSql}`;
+    // a computed column's filter by itself is counted on its index: through the set, every match's row would be read
+    const alone = sets.length === 1 && rels.length === 0 && others.length === 0 && !joinSql ? sets[0].alone : null;
+    const countSql = alone ? `SELECT COUNT(*) n FROM ${alone}` : `SELECT COUNT(*) n FROM characters c${joinSql}${freeWhereSql}`;
     // the same filter as a set of ids, for a write or a tally over exactly what the list answers
     const setSql = `SELECT c.id FROM characters c${joinSql}${freeWhereSql}`;
     // and as rowids, to meet an index that holds no id (the favourites')
-    const setRowidSql = `SELECT c.rowid FROM characters c${joinSql}${freeWhereSql}`;
+    const setRowidSql = alone ? `SELECT k.rowid FROM ${alone}` : `SELECT c.rowid FROM characters c${joinSql}${freeWhereSql}`;
 
     // keyset cursor: O(page) at any scroll depth where offset is O(depth). Applied
     // only to the page query, never the total (total describes the filter set).
-    let cursorSql = '';
     const cursorParams = [];
-    if (opts.after && cursorable) {
+    const cursor = !!(opts.after && cursorable);
+    if (cursor) {
         const cur = decodeCursor(opts.after);
-        if (!cur) throw httpError(400, 'invalid after cursor');
-        const expr = KEYSET_EXPRS[sort];
-        const cmp = opts.order === 'desc' ? '<' : '>';
-        // the leading k >= ? bound turns the scan into a seek; the OR only trims the tie
-        cursorSql = ` AND ${expr} ${cmp}= ? AND (${expr} ${cmp} ? OR c.rowid ${cmp} ?)`;
-        if (!where.length) cursorSql = cursorSql.replace(/^ AND/, ' WHERE');
+        // a key of another type than its sort's compares by SQLite's order of types, and the two windows would part
+        if (!cur || (typeof cur.sk === 'string') !== (sort === 'name')) throw httpError(400, 'invalid after cursor');
         cursorParams.push(cur.sk, cur.sk, cur.rid);
     }
 
@@ -527,32 +542,46 @@ export function characterListQuery(db, opts = {}) {
     const listSql = proj.sql ? rowSql.replace('\n    FROM characters c', `${proj.sql}\n    FROM characters c`) : rowSql;
 
     const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : null;
-    const offset = limit && !cursorSql ? (Number.isInteger(opts.offset) && opts.offset > 0 ? opts.offset : 0) : 0;
+    const offset = limit && !cursor ? (Number.isInteger(opts.offset) && opts.offset > 0 ? opts.offset : 0) : 0;
     if (extSort) {
-        return extSortQuery(extSort, { where, whereParams, others, idList, order, countSql, listSql, setsOnly, sort, limit, offset, extAliases: proj.aliases, fields });
+        // an extension's sort keeps a relation filter as a probe of each row, the shape its two segments walk
+        const probing = [...rels.map(r => r.probeSql), ...others];
+        return extSortQuery(extSort, { where: [...sets.map(s => (setsOnly ? s.rowidSql : s.idSql)), ...probing], whereParams, others: probing, idList, order, countSql, listSql, setsOnly, sort, limit, offset, extAliases: proj.aliases, fields });
     }
-    const windowFrom = forcedIndex ? `characters c INDEXED BY ${forcedIndex}` : `characters c${joinSql}`;
-    const pageParams = [...whereParams, ...cursorParams];
-    // the rowid tiebreak sits on every index, so the walk never reads the row for it nor sorts a run of equal keys
-    const orderSql = `ORDER BY ${sortKey} ${dir}, c.rowid ${dir}`;
 
-    // idsOnly: id, fav, the sort key and any named set fields, skipping the tag subquery and the list row
-    let idSql = `SELECT c.id, c.fav, c.rowid AS rid, ${sortKey} AS sk${fieldColumns(fields)} FROM ${windowFrom}${whereSql}${cursorSql} ${orderSql}`;
-    const idParams = [...pageParams];
-    if (limit) { idSql += ' LIMIT ? OFFSET ?'; idParams.push(limit, offset); }
-
-    let pageSql;
-    if (limit) {
+    // one window over a FROM and a filter. unsorted: the key under a unary plus no index serves, so the filter drives
+    const windowOver = (from, clauses, unsorted = false) => {
+        const key = unsorted ? `+${sortKey}` : sortKey;
+        let filterSql = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+        if (cursor) {
+            const and = clauses.length ? ' AND' : ' WHERE';
+            const expr = KEYSET_EXPRS[sort];
+            const cmp = opts.order === 'desc' ? '<' : '>';
+            // walked: the bound makes the scan a seek, the OR trims the tie. unsorted: one term, since two cost the filter its index
+            filterSql += unsorted ? `${and} (+${expr}, c.rowid) ${cmp} (?, ?)` : `${and} ${expr} ${cmp}= ? AND (${expr} ${cmp} ? OR c.rowid ${cmp} ?)`;
+        }
+        const pageParams = [...whereParams, ...(unsorted ? cursorParams.slice(1) : cursorParams), ...(limit ? [limit, offset] : [])];
+        const bound = { pageParams, idParams: pageParams };
+        // the rowid tiebreak sits on every index, so the walk never reads the row for it nor sorts a run of equal keys
+        const orderSql = `ORDER BY ${key} ${dir}, c.rowid ${dir}`;
+        // idsOnly: id, fav, the sort key and any named set fields, skipping the tag subquery and the list row
+        const idSql = `SELECT c.id, c.fav, c.rowid AS rid, ${sortKey} AS sk${fieldColumns(fields)} FROM ${from}${filterSql} ${orderSql}${limit ? ' LIMIT ? OFFSET ?' : ''}`;
+        if (!limit) return { idSql, pageSql: `${listSql.replace('FROM characters c', `FROM ${from}`)}${filterSql} ${orderSql}`, ...bound };
         // deferred join: the window resolves on the index, then the projection runs on the page rows (OFFSET evaluates the select list per skipped row)
         const outerKey = sort === 'name' ? 'pg.sk COLLATE NOCASE' : 'pg.sk';
-        const inner = `SELECT c.rowid AS rid, ${sortKey} AS sk FROM ${windowFrom}${whereSql}${cursorSql} ${orderSql} LIMIT ? OFFSET ?`;
-        pageSql = `${listSql.replace('FROM characters c', `FROM characters c JOIN (${inner}) pg ON pg.rid = c.rowid`)}
-            ORDER BY ${outerKey} ${dir}, c.rowid ${dir}`;
-        pageParams.push(limit, offset);
-    } else {
-        pageSql = `${listSql.replace('FROM characters c', `FROM ${windowFrom}`)}${whereSql}${cursorSql} ${orderSql}`;
-    }
-    return { countSql, setSql, setRowidSql, whole: where.length === 0, pageSql, idSql, params: whereParams, pageParams, idParams, setsOnly, sort, order, limit, offset, cursorable, extAliases: proj.aliases, fields };
+        const inner = `SELECT c.rowid AS rid, ${sortKey} AS sk FROM ${from}${filterSql} ${orderSql} LIMIT ? OFFSET ?`;
+        return { idSql, pageSql: `${listSql.replace('FROM characters c', `FROM characters c JOIN (${inner}) pg ON pg.rid = c.rowid`)}
+            ORDER BY ${outerKey} ${dir}, c.rowid ${dir}`, ...bound };
+    };
+    const plain = mixed ? {} : windowOver(forcedIndex ? `characters c INDEXED BY ${forcedIndex}` : `characters c${joinSql}`, where);
+    // refusals alone give the planner nothing to find rows by: what they leave, read off the id index, does
+    const leftover = rels.length > 0 && sets.length === 0 && others.length === 0 && rels.every(r => r.refused)
+        ? [`c.id IN (SELECT k.id FROM characters k WHERE ${rels.map(r => r.refused).join(' AND ')})`] : null;
+    const shapes = mixed ? {
+        sorted: windowOver('characters c', leftover || freeWhere, true),
+        walk: windowOver(`characters c INDEXED BY ${CHAR_SORT_INDEX[sort]}`, [...sets.map(s => s.rowidSql), ...rels.map(r => r.probeSql), ...others]),
+    } : null;
+    return { countSql, setSql, setRowidSql, whole: where.length === 0, ...plain, shapes, params: whereParams, setsOnly, sort, order, limit, offset, cursorable, extAliases: proj.aliases, fields };
 }
 
 /**
@@ -648,6 +677,28 @@ function extSortWindow(db, q) {
 // relevance ranks every match (bm25 then a sort), so it ranks at most this many and refuses a broader set first
 export const RELEVANCE_MAX = 10000;
 
+// matches up to this many times the library's square root are found and sorted; more are met along the sort's index
+const FEW_PER_ROOT = 30;
+
+/** Which of a filter's two windows to run, by its count (the caller's, a remembered one, one bounded here) and the planner's word. */
+function windowFor(db, q, total) {
+    const few = Math.ceil(FEW_PER_ROOT * Math.sqrt(db.prepare('SELECT MAX(rowid) FROM characters').pluck().get() || 0));
+    // a long id list would be the memo's whole size as a key: it is counted each time, which costs its ids
+    const shape = q.countSql.length + q.params.reduce((n, p) => n + String(p).length, 0) > 2000 ? null : `count|${q.countSql}|${JSON.stringify(q.params)}`;
+    let n = total ?? (shape ? knownSplit(db, shape) : undefined);
+    if (n == null) n = db.prepare(`SELECT COUNT(*) FROM (${q.setRowidSql} LIMIT ?)`).pluck().get(...q.params, few + 1);
+    if (shape) rememberSplit(db, shape, n);
+    if (n > few) return 'walk';
+    // the planner's own word on the sorted window: a scan of every character means the filter finds nothing by itself
+    const { idSql, idParams } = q.shapes.sorted;
+    return db.prepare(`EXPLAIN QUERY PLAN ${idSql}`).all(...idParams).some(r => r.parent === 0 && /^SCAN c\b/.test(r.detail)) ? 'walk' : 'sorted';
+}
+
+/** The window a list query runs: its own, or the one of a filter's two that its count picks (total, when the caller has counted). */
+export function characterWindow(db, q, total) {
+    return q.shapes ? q.shapes[windowFor(db, q, total)] : q;
+}
+
 /**
  * The one place list querying happens: filters, sort and windowing in SQL, every clause param-bound.
  * @returns {{items, total, limit, offset, sort, order}}
@@ -669,14 +720,15 @@ export function queryCharacters(db, opts = {}) {
         const byRid = new Map(db.prepare(q.ext.rowsSql).all(JSON.stringify(window.map(r => r.rid))).map(r => [r.rid, r]));
         return { items: window.map(r => rowToListItem(byRid.get(r.rid), q.extAliases, q.fields)), ...page };
     }
+    const win = characterWindow(db, q, total);
     if (opts.idsOnly) {
-        const rows = db.prepare(q.idSql).all(...q.idParams);
+        const rows = db.prepare(win.idSql).all(...win.idParams);
         const items = rows.map(r => idsOnlyItem(r, q.fields));
         const last = rows[rows.length - 1];
         const nextCursor = q.limit && q.cursorable && rows.length === q.limit ? encodeCursor(last.sk ?? 0, last.rid) : null;
         return { items, total, limit: q.limit, offset: q.offset, sort: q.sort, order: q.order, nextCursor, idsOnly: true };
     }
-    const rows = db.prepare(q.pageSql).all(...q.pageParams);
+    const rows = db.prepare(win.pageSql).all(...win.pageParams);
     const items = rows.map(r => rowToListItem(r, q.extAliases, q.fields));
     const last = rows[rows.length - 1];
     const nextCursor = q.limit && q.cursorable && rows.length === q.limit
@@ -937,6 +989,9 @@ export function characterExists(db, id) {
     return !!db.prepare('SELECT 1 FROM characters WHERE id = ?').get(id);
 }
 
+/** A card's travelling id as an import keys it: as written when a character holds it so, else a uuid lowered. */
+export const travellingIdIn = (db, v) => (isUuid(v) && characterExists(db, v) ? v : travellingId(v));
+
 /** The ids of a list the library holds, in one query: a bulk route's probe, never one per id. @returns {Set<string>} */
 export function existingCharacterIds(db, ids) {
     const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))];
@@ -1090,6 +1145,7 @@ export function deleteCharacters(db, paths, ids) {
         const mediaOf = db.prepare('SELECT id FROM media WHERE char_id = ?');
         const chatsOf = db.prepare('SELECT id FROM chats WHERE char_id = ?').pluck();
         const studiosOf = db.prepare('SELECT id FROM studio_sessions WHERE char_id = ?').pluck();
+        const waiting = placeholdersBoundBy(db, 'char', ids);
         const del = db.prepare('DELETE FROM characters WHERE id = ?');
         for (const id of ids) {
             const media = mediaOf.all(id).map(r => r.id);
@@ -1103,6 +1159,7 @@ export function deleteCharacters(db, paths, ids) {
         if (deleted.length) {
             emitChange(db, { entity: 'character', op: 'deleted', ids: deleted });
             forgetNamePreferences(db, deleted);
+            dropLonePlaceholders(db, waiting);
         }
         return { deleted, missing, mediaIds, chatPictures };
     })();
@@ -1223,7 +1280,9 @@ export function buildExportCard(db, id, char = getCharacter(db, id)) {
 }
 
 export function getCharacter(db, id) {
-    const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(id);
+    // by name, never a star: a star computes every generated column of the row, and each one parses the card
+    const row = db.prepare(`SELECT id, card, fav, update_locked, media_localized, lore_dismissed, token_estimate, created_at, imported_at, updated_at,
+        last_chat_at, chat_count FROM characters WHERE id = ?`).get(id);
     if (!row) return null;
     const tags = db.prepare(`
         SELECT t.name FROM char_tags ct JOIN tags t ON t.id = ct.tag_id

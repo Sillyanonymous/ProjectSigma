@@ -65,6 +65,8 @@ let _activeId = null;        // the preset in force in this chat: its own, else 
 let _preset = null;          // that preset whole, read with the resolve; null when the built-in defaults run
 let _defaultBlocks = [];     // the built-in fallback, shown read-only when _preset is null
 let _loadError = null;       // an unknown list is never rendered as an empty one
+let _markerTokens = null;    // { marker: tokens } as the server weighed them for that chat; null while unknown
+let _markerRead = 0;         // counts the size reads begun, so an answer a later read outran is dropped
 let _filterTerms = [];
 let _dragEnabled = true;
 
@@ -79,6 +81,7 @@ let _editingId = null;       // the block open in the drawer, or null
 let _draft = null;           // that block as the editor holds it between redraws, unsaved; null until a redraw needs one
 const _asking = new Set();   // what open delete dialogs ask about, { ids }: a save answering under one gives its rows the server's ids
 let _settingsOpen = false;   // the preset's settings hold the drawer
+let _bodyPlace = null;       // where a phone's body was scrolled when an editor took it over
 let _refusedSettings = null; // { id, values }: a Save the server refused, shown again as typed until the settings close
 let _defaultSettings = {};   // every setting's default, as the server sends it (never mirrored here)
 
@@ -136,6 +139,26 @@ async function loadPresets(outrun = () => false) {
     _defaultBlocks = Array.isArray(data?.defaultBlocks) ? data.defaultBlocks : [];
     _defaultSettings = data?.defaultSettings && typeof data.defaultSettings === 'object' ? data.defaultSettings : {};
     return true;
+}
+
+// what each marker weighs in this chat, from the server's own build: a whole prompt, so the rows never wait on it
+async function loadMarkerSizes() {
+    // a phone's rows show no sizes, so it asks for none
+    if (CoreAPI.isMobileMode()) return;
+    const chatId = _chatId;
+    const read = ++_markerRead;
+    let sizes = null;
+    if (chatId) {
+        try {
+            sizes = (await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/chats/${encodeURIComponent(chatId)}/prompt/markers`, 'GET')))?.markers;
+        } catch (e) {
+            console.error('[PromptManager] Marker sizes failed:', e.message);
+        }
+    }
+    // an answer for the chat left, or one a later read outran, says nothing about now
+    if (chatId !== _chatId || read !== _markerRead) return;
+    _markerTokens = sizes && typeof sizes === 'object' ? sizes : null;
+    paintMarkerSizes();
 }
 
 // Block ids are sent back so the server reuses them; a fresh uuid per save would
@@ -226,8 +249,10 @@ async function savePreset(parts = ['blocks']) {
         if (presetSaveQueued || retry) {
             presetSaveQueued = false;
             savePreset([]);
-        } else if (_staleFromFeed) {
-            patchPresetsFromFeed();
+        } else {
+            // the saves have settled, landed or not: what the server now holds moves what the markers weigh
+            if (panelOpen) void loadMarkerSizes();
+            if (_staleFromFeed) patchPresetsFromFeed();
         }
     }
 }
@@ -263,6 +288,7 @@ async function refreshPanel() {
         if (savingPreset || presetSaveQueued) { _staleFromFeed = true; return; }
         return refreshPanel();
     }
+    void loadMarkerSizes();
     renderAll();
 }
 
@@ -658,6 +684,19 @@ function estTokens(text) {
     return Math.round(String(text || '').length / 4);
 }
 
+// a marker's size is this chat's, as the server built it; a dash until that lands and for one it did not measure
+function markerTok(b) {
+    const n = _markerTokens?.[b.marker];
+    if (!Number.isFinite(n)) {
+        // read and still without a figure: the history of a preset that does not send it
+        return { label: '-', title: _markerTokens
+            ? 'Not sent as this preset stands, so there is nothing to count'
+            : 'Comes from the card, persona, lore or chat, so its size is only known once this chat\'s prompt is built' };
+    }
+    const lore = b.marker === 'worldInfoBefore' || b.marker === 'worldInfoAfter';
+    return { label: `~${n}`, title: `Its size in this chat, an estimate counted when this window was read${lore ? '. Every entry that may fire is counted, the ones left to chance too' : ''}` };
+}
+
 // a block with no real name (ST's uuid identifier) is labelled from its own first line instead
 const looksLikeId = (s) => /^[0-9a-f]{6,}(?:[\s-][0-9a-f]{2,}){2,}$/i.test(String(s || '').trim());
 
@@ -730,6 +769,7 @@ function buildPanelHTML() {
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
+            <div class="cpm-body" id="cpmBody">
             <div class="cpm-subhead cl-cwin-fieldrow">
                 <select class="cl-select-fluid cpm-preset-select" id="cpmPresetSelect" title="Which preset builds this chat's prompt"></select>
                 <span class="cpm-tokens" id="cpmTokens" title="What this preset's own written blocks add to every prompt. Markers are filled at build time; the full assembled size lives in the prompt inspector.">+0 tok</span>
@@ -754,8 +794,23 @@ function buildPanelHTML() {
                 <button type="button" class="cl-cwin-btn-text" data-block-act="add-group"><i class="fa-solid fa-layer-group"></i> Group</button>
                 <button type="button" class="cl-cwin-btn-text" data-block-act="add-subgroup"><i class="fa-solid fa-diagram-successor"></i> Sub-group</button>
             </div>
+            </div>
         </aside>
     </div>`;
+}
+
+// a phone: the body scrolls as one, the filter floats back on a scroll up, the add buttons leave while the list is read
+function wirePhoneScroll() {
+    const body = document.getElementById('cpmBody');
+    const bar = body?.querySelector('.cl-cwin-filterbar');
+    if (!bar) return;
+    // the filter's slot starts under whatever stands above it: the preset line, what is in force, the warning
+    const slotTop = () => { let h = 0; for (let el = bar.previousElementSibling; el; el = el.previousElementSibling) h += el.offsetHeight; return h; };
+    const autoHide = CoreAPI.createToolbarAutoHide(() => bar, slotTop, { pinned: 'is-pinned', leaving: 'is-leaving', onShown: (shown) => body.classList.toggle('is-reading', !shown) });
+    // a computer's body is no box of its own and never scrolls
+    body.addEventListener('scroll', () => autoHide?.(body.scrollTop), { passive: true });
+    // a filter typed with the list read: its matches start under the filter, not above the screen
+    bar.addEventListener('input', () => { const top = slotTop(); if (body.scrollTop > top) body.scrollTop = top; });
 }
 
 // a new block arrives DISABLED: an empty section entering every prompt from creation is a bad surprise
@@ -839,17 +894,14 @@ function rowHTML(it, { readOnly = false } = {}) {
     const isMarker = b.kind === 'marker';
     const roleGlyph = ROLE_GLYPH[b.role];
     const typeTitle = isMarker ? 'Marker: filled in when the prompt is built' : 'Written text block';
-    const tokLabel = isMarker ? '-' : `~${estTokens(b.content)}`;
-    const tokTitle = isMarker
-        ? 'Comes from the card, persona, lore or chat, so its size is only known at send time'
-        : 'Rough estimate: characters over four';
+    const tok = isMarker ? markerTok(b) : { label: `~${estTokens(b.content)}`, title: 'Rough estimate: characters over four' };
     // a read-only row keeps glyph, name, role and size and drops every control (no dead buttons)
     if (readOnly) {
         return `<div class="cl-cwin-row cpm-row cpm-l${it.level} cpm-row-readonly" data-id="${esc(b.id)}">
             <span class="cpm-glyph" title="${esc(typeTitle)}"><i class="fa-solid ${isMarker ? 'fa-cube' : 'fa-align-left'}"></i></span>
             <span class="cpm-name">${esc(displayName(b))}</span>
             ${roleGlyph ? `<span class="cpm-role" title="Sent as ${esc(b.role)}"><i class="fa-solid ${roleGlyph}"></i></span>` : ''}
-            <span class="cpm-tok" title="${esc(tokTitle)}">${esc(tokLabel)}</span>
+            <span class="cpm-tok" title="${esc(tok.title)}">${esc(tok.label)}</span>
         </div>`;
     }
 
@@ -860,7 +912,7 @@ function rowHTML(it, { readOnly = false } = {}) {
         ${depthBadge(b)}
         ${firesBadge(b)}
         ${roleGlyph ? `<span class="cpm-role" title="Sent as ${esc(b.role)}"><i class="fa-solid ${roleGlyph}"></i></span>` : ''}
-        <span class="cpm-tok" title="${esc(tokTitle)}">${esc(tokLabel)}</span>
+        <span class="cpm-tok" title="${esc(tok.title)}">${esc(tok.label)}</span>
         <span class="cpm-acts">
             <button type="button" class="cpm-act cl-cwin-act" data-block-act="edit" data-id="${esc(b.id)}" title="Edit this block" aria-label="Edit this block"><i class="fa-solid fa-pen"></i></button>
             <button type="button" class="cpm-act cl-cwin-act" data-block-act="duplicate" data-id="${esc(b.id)}" title="Duplicate this block" aria-label="Duplicate this block"><i class="fa-solid fa-clone"></i></button>
@@ -998,7 +1050,12 @@ function renderDrawer() {
     const b = _editingId ? (_preset?.blocks || []).find(x => x.id === _editingId) : null;
     // Focus mode, the lore panel's shape: editing swaps the sheet to JUST the editor, and
     // the subhead, filter and footer hide with it.
-    document.querySelector('.cpm-sheet')?.classList.toggle('cpm-mode-edit', !!b || _settingsOpen);
+    const sheet = document.querySelector('.cpm-sheet');
+    const body = document.getElementById('cpmBody');
+    const editing = !!b || _settingsOpen;
+    // a phone's body is what scrolls the list, and it empties under the editor: the reader's place is kept across it
+    if (editing && body && sheet && !sheet.classList.contains('cpm-mode-edit')) _bodyPlace = body.scrollTop;
+    sheet?.classList.toggle('cpm-mode-edit', editing);
     if (_settingsOpen && !b) {
         el.hidden = false;
         el.innerHTML = settingsHTML();
@@ -1009,6 +1066,8 @@ function renderDrawer() {
     if (!b) {
         el.hidden = true;
         el.innerHTML = '';
+        // put back with the editor out of the flow: a box still shown lets the browser's scroll anchoring move the place
+        if (body && _bodyPlace !== null) { body.scrollTop = _bodyPlace; _bodyPlace = null; }
         return;
     }
     el.hidden = false;
@@ -1436,7 +1495,8 @@ function duplicateBlock(id) {
     const blocks = _preset.blocks || [];
     const i = blocks.findIndex(b => b.id === id);
     if (i === -1) return;
-    const copy = { ...blocks[i], id: newTextBlock().id, name: `${displayName(blocks[i])} copy` };
+    // the copy is a block of its own: the key that makes its original Main or Post-history stays with the original
+    const copy = { ...blocks[i], id: newTextBlock().id, key: null, name: `${displayName(blocks[i])} copy` };
     _preset.blocks = [...blocks.slice(0, i + 1), copy, ...blocks.slice(i + 1)];
     renderAll();
     savePreset();
@@ -1677,6 +1737,19 @@ function renderList() {
     filter?.classList.toggle('is-empty', filtering && !html.length);
 }
 
+// the sizes land after the rows are drawn: the cells take them in place, so no drag, menu or focus is redrawn
+function paintMarkerSizes() {
+    const blocks = _preset?.blocks || _defaultBlocks;
+    for (const row of document.getElementById('cpmList')?.querySelectorAll('.cpm-row[data-id]') || []) {
+        const b = blocks.find(x => x.id === row.dataset.id);
+        const cell = b?.kind === 'marker' ? row.querySelector('.cpm-tok') : null;
+        if (!cell) continue;
+        const tok = markerTok(b);
+        cell.textContent = tok.label;
+        cell.title = tok.title;
+    }
+}
+
 // ========================================
 // ACTIONS
 // ========================================
@@ -1881,6 +1954,7 @@ function injectPanel() {
     if (!host) return;
     panelInjected = true;
     host.insertAdjacentHTML('beforeend', buildPanelHTML());
+    wirePhoneScroll();
 
     document.getElementById('cpmClose')?.addEventListener('click', closeFromHeader);
     window.addEventListener('resize', CoreAPI.debounce(refitSettingBoxes, 120));
@@ -2077,11 +2151,16 @@ function init() {
         _chatId = chatId;
         // the last chat's answer says nothing about this one: the banner goes until the re-read lands
         _resolved = null;
+        _markerTokens = null;
         if (!panelOpen) return;
         if (!chatId) { closePanel({ force: true }); return; }
         renderInForce();
+        // the rows stay under an open editor, so the last chat's sizes leave them now
+        paintMarkerSizes();
         void patchPresetsFromFeed(null);
     });
+    // a computer's layout taken with the window open shows the sizes a phone never asked for
+    document.addEventListener('cl-mobile-mode-change', () => { if (panelOpen) void loadMarkerSizes(); });
 }
 
 export { openPanel, closePanel, togglePanel };

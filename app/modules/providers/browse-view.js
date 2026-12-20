@@ -1468,7 +1468,8 @@ export class BrowseView {
             if (!matches?.length) matches = await this.badgeMatchesFor(hit).catch(() => []);
             if (matches?.length) {
                 say('<i class="fa-solid fa-exclamation-triangle"></i> Duplicate found...');
-                const answer = await CoreAPI.showPreImportDuplicateWarning(dialog, matches);
+                // the site's name rides along, for the Replace confirm's side of the new card
+                const answer = await CoreAPI.showPreImportDuplicateWarning({ ...dialog, site: dialog?.site || source.name || '' }, matches);
                 if (answer.choice === 'skip') {
                     CoreAPI.showToast('Import cancelled', 'info');
                     return null;

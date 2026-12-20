@@ -465,6 +465,13 @@ async function openImportReview(file) {
     }
 }
 
+// the lorebook links a pack carries beside its book files: each character's own past its head, and each of its chats'
+function bundleLinkRefs(manifest) {
+    const count = (list) => (Array.isArray(list) ? list.length : 0);
+    return manifest.characters.reduce((n, e) => n + count(e.auxWorlds)
+        + Object.values(e.chatAuxWorlds && typeof e.chatAuxWorlds === 'object' ? e.chatAuxWorlds : {}).reduce((m, list) => m + count(list), 0), 0);
+}
+
 function renderImportReview() {
     const { manifest } = state;
     const body = document.getElementById('batchTransferBody');
@@ -473,8 +480,8 @@ function renderImportReview() {
 
     const existingIds = state.existingIds || new Set();
     const worldCount = Array.isArray(manifest.worlds) ? manifest.worlds.length : 0;
-    // a pack without the worlds scope still carries aux-link refs; without this count they'd be silently unrestorable
-    const auxRefCount = manifest.characters.reduce((n, e) => n + (Array.isArray(e.auxWorlds) ? e.auxWorlds.length : 0), 0);
+    // a pack with no book file still carries link refs; uncounted, the box below is not drawn and they are never restored
+    const auxRefCount = bundleLinkRefs(manifest);
 
     const rows = manifest.characters.map((entry, idx) => {
         const exists = existingIds.has(entry.uid);
@@ -501,7 +508,7 @@ function renderImportReview() {
             <input type="checkbox" id="btxImportWorlds" checked>
             <span>${worldCount
                 ? `Import ${worldCount} bundled lorebook${worldCount !== 1 ? 's' : ''} (identical books are reused; a different book with the same name imports as "Name (2)")`
-                : `Restore ${auxRefCount} additional-lorebook link${auxRefCount !== 1 ? 's' : ''} (no book files in this bundle; links only apply to books already on this instance)`}</span>
+                : `Restore ${auxRefCount} additional-lorebook link${auxRefCount !== 1 ? 's' : ''} (no book files in this bundle; a name with no lorebook here waits as a placeholder)`}</span>
         </label>` : ''}`;
 
     footer.innerHTML = `
@@ -583,7 +590,11 @@ async function uploadBundle(entries, { includeWorlds, copyUids = null }) {
     }
 
     for (const r of summary.worldsRenamed || []) {
-        logLine(`Lorebook "${r.from}" differs from the existing book of that name; imported as "${r.to}"`, 'warn');
+        // linked is the server's word on whether the bundle's links followed the copy; a server that does not say it linked none
+        const copy = `Lorebook "${r.from}" differs from yours; the bundle's copy is "${r.to}"`;
+        logLine(r.linked === true ? `${copy}. Characters new from this bundle use the copy, and ones you already had keep the lorebooks they have`
+            : r.linked === false ? `${copy}. It has no entries, so nothing is linked to it`
+            : `Lorebook "${r.from}" differs from the existing book of that name; imported as "${r.to}"`, 'warn');
     }
     for (const d of summary.diverged || []) {
         logLine(`${d.name || d.uid}: differs from a character already in your library; skipped (nothing was changed)`, 'warn');

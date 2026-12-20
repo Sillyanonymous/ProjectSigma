@@ -102,9 +102,9 @@ export function register(router, ctx) {
         db.prepare(`DELETE FROM ${BOOKS} WHERE world = ?`).run(world);
     }
 
-    // one book into the index, its stamp taken before the read, so a write during it is read next time
+    // one book into the index, stamped before the read by the database's clock, so a write during it is read next time
     function indexBook(db, world) {
-        const at = Date.now();
+        const at = db.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)").pluck().get();
         db.transaction(() => {
             drop(db, world);
             const book = ctx.stores.worlds.getWorld(db, world);

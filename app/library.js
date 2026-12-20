@@ -753,14 +753,25 @@ function initCustomSelect(select) {
     const triggerText = trigger.querySelector('.trigger-text');
     const skipWidthLock = select.classList.contains('cl-select-fluid');
     function widestOption() {
-        let maxW = 0;
         const original = triggerText.textContent;
+        // each label by itself, the trigger let off its container: stretched, it reads the stretch as the width of every label
+        const width = trigger.style.width;
+        trigger.style.width = 'max-content';
+        let widest = 0;
+        let at = null;
         for (const opt of select.options) {
             triggerText.textContent = opt.textContent;
-            maxW = Math.max(maxW, trigger.scrollWidth);
+            const own = trigger.scrollWidth;
+            if (own > widest) { widest = own; at = opt; }
+        }
+        trigger.style.width = width;
+        // the widest label as laid out: where the trigger is held narrower than its label, that is the lock
+        if (at) {
+            triggerText.textContent = at.textContent;
+            widest = Math.min(widest, trigger.scrollWidth);
         }
         triggerText.textContent = original;
-        return maxW;
+        return widest;
     }
     if (!skipWidthLock) lockMinWidth(trigger, widestOption);
 
@@ -797,86 +808,216 @@ function initAllCustomSelects() {
 // LISTS THAT DRAW ONLY WHAT SHOWS
 // ========================================
 
+// browsers cap an element's height (Firefox near 17.9 million px, Chromium near 33.5): a list is never laid out taller
+const VLIST_MAX_PX = 15000000;
+
 // spacer virtualization so the scrollbar shows the REAL count; onscroll is re-attached in set() since a caller can null it
-function makeVirtualList(container, buildRow, { overscan = 12 } = {}) {
-    const state = { items: [], rowH: 0, start: -1, end: -1, raf: 0, remeasured: false };
+/**
+ * A list that draws the rows in view, between two spacers the height of the rest.
+ * @param {HTMLElement} container holds the rows, and scrolls them unless `scroller` names what does
+ * @param {(item: *, i: number) => HTMLElement} buildRow one row; `item` is undefined for a row not read yet
+ * @param {{ overscan?: number, scroller?: () => HTMLElement, onWindow?: (start: number, end: number) => void, maxHeight?: number }} [opts]
+ * @param opts.onWindow told the rows drawn after each paint
+ * @param opts.maxHeight the tallest the list is laid out; past it the rows are scrolled in proportion
+ */
+function makeVirtualList(container, buildRow, { overscan = 12, scroller = null, onWindow = null, maxHeight = VLIST_MAX_PX } = {}) {
+    const state = { items: [], rowH: 0, start: -1, end: -1, raf: 0, remeasured: false, heard: null, seen: '', reveal: null };
+    // index -> the row drawn for it and the item it was built from
+    const drawn = new Map();
     const top = document.createElement('div');
     const host = document.createElement('div');
     const bottom = document.createElement('div');
+    host.className = 'cl-vlist-rows';
     // Spacers must survive a flex-column container, or they shrink to zero and the
     // scrollbar collapses
     top.style.flexShrink = '0';
     host.style.flexShrink = '0';
     bottom.style.flexShrink = '0';
 
-    const renderWindow = (force) => {
+    const scrollEl = () => scroller?.() || container;
+    // where the rows start in a scroller holding more than them, in layout px (zoom and transforms skew a rect)
+    const leadIn = (sc) => {
+        if (sc === container) return 0;
+        let y = 0, n = container;
+        for (; n && n !== sc; n = n.offsetParent) y += n.offsetTop;
+        if (!n) for (n = sc; n; n = n.offsetParent) y -= n.offsetTop + (n === sc ? sc.clientTop : 0);
+        return y;
+    };
+    // the view's place among the rows: a list taller than maxHeight is scrolled in proportion, `at` the offset in view
+    const viewOf = (sc) => {
+        // A window opens animated, so the first pass can see a near-zero clientHeight;
+        // a minimum keeps the list populated until the ResizeObserver corrects it
+        const viewH = Math.max(sc.clientHeight, 240);
+        const full = state.items.length * state.rowH;
+        const tall = Math.min(full, maxHeight);
+        const into = sc.scrollTop - leadIn(sc);
+        const ratio = full > tall ? (full - viewH) / Math.max(1, tall - viewH) : 1;
+        return { viewH, tall, into, ratio, at: ratio === 1 ? into : Math.max(0, Math.min(full - viewH, into * ratio)) };
+    };
+
+    // 'scroll' draws when the window moved, 'fill' also redraws a row whose item changed, 'all' builds every row again
+    const renderWindow = (how) => {
         const n = state.items.length;
         if (n === 0) return;
+        const sc = scrollEl();
+        // hidden with its scroller, a list keeps the window its reader left: the scroll reads 0 there
+        if (sc !== container && !container.getClientRects().length) return;
         if (!state.rowH) {
-            host.innerHTML = '';
+            host.textContent = '';
             host.appendChild(buildRow(state.items[0], 0));
             state.rowH = host.firstElementChild.getBoundingClientRect().height || 36;
+            how = 'all';
         }
-        // A window opens animated, so the first pass can see a near-zero clientHeight;
-        // a minimum window keeps the list populated until the ResizeObserver corrects it
-        const viewH = Math.max(container.clientHeight, 240);
-        const start = Math.max(0, Math.floor(container.scrollTop / state.rowH) - overscan);
-        const end = Math.min(n, Math.ceil((container.scrollTop + viewH) / state.rowH) + overscan);
-        if (!force && start === state.start && end === state.end) return;
+        const { viewH, tall, into, ratio, at } = viewOf(sc);
+        const first = Math.max(0, Math.min(n - 1, Math.floor(at / state.rowH)));
+        const start = Math.max(0, first - overscan);
+        const inView = Math.min(n, Math.max(first + 1, Math.ceil((at + viewH) / state.rowH)));
+        // where the rows drawn begin: the rows before them, or squeezed, wherever puts the view's first row at the view's top
+        const lead = ratio === 1 ? start * state.rowH : Math.max(0, into) - (at - start * state.rowH);
+        // squeezed, the rows drawn past the view stop where the list's own height does
+        const end = ratio === 1 ? Math.min(n, inView + overscan) : Math.min(n, inView + overscan, Math.max(inView, start + Math.floor((tall - lead) / state.rowH)));
+        const same = start === state.start && end === state.end;
+        if (how === 'scroll' && same && ratio === 1) return;
         state.start = start; state.end = end;
-        top.style.height = `${start * state.rowH}px`;
-        bottom.style.height = `${(n - end) * state.rowH}px`;
-        host.innerHTML = '';
-        const frag = document.createDocumentFragment();
-        for (let i = start; i < end; i++) frag.appendChild(buildRow(state.items[i], i));
-        host.appendChild(frag);
-        // The probe can measure mid-animation; verify against a real rendered row once
-        // and re-run, or spacer math drifts and deep-scroll windows land misaligned
+        top.style.height = `${Math.max(0, lead)}px`;
+        host.style.transform = lead < 0 ? `translateY(${lead}px)` : '';
+        bottom.style.height = `${Math.max(0, tall - Math.max(0, lead) - (end - start) * state.rowH)}px`;
+        if (how === 'scroll' && same) return;
+        if (how === 'all') { host.textContent = ''; drawn.clear(); }
+        // a row that stays is left in place, so a press or a hover on it outlives the window moving under it
+        for (const [i, row] of drawn) {
+            if (i >= start && i < end && row.item === state.items[i]) continue;
+            row.el.remove();
+            drawn.delete(i);
+        }
+        let next = host.firstChild;
+        for (let i = start; i < end; i++) {
+            const kept = drawn.get(i);
+            if (kept) { next = kept.el.nextSibling; continue; }
+            const el = buildRow(state.items[i], i);
+            host.insertBefore(el, next);
+            drawn.set(i, { el, item: state.items[i] });
+        }
+        // The probe can measure mid-animation and knows no gap between rows: the drawn rows
+        // give the real stride once, or deep-scroll windows land misaligned
         if (!state.remeasured && host.firstElementChild) {
-            const real = host.firstElementChild.getBoundingClientRect().height;
-            if (real && Math.abs(real - state.rowH) > 0.5) {
-                state.remeasured = true;
+            const count = host.childElementCount;
+            const real = count > 1
+                ? (host.lastElementChild.offsetTop - host.firstElementChild.offsetTop) / (count - 1)
+                : host.firstElementChild.getBoundingClientRect().height;
+            if (real) state.remeasured = true;
+            if (real && Math.abs(real - state.rowH) > 0.05) {
                 state.rowH = real;
-                renderWindow(true);
+                renderWindow('fill');
                 return;
             }
-            if (real) state.remeasured = true;
         }
+        const owed = state.remeasured && state.reveal;
+        if (owed) { state.reveal = null; api.reveal(owed.i, owed.block); }
+        onWindow?.(state.start, state.end);
     };
 
     const ro = new ResizeObserver(() => {
         if (state.items.length === 0) return;
+        listen();
+        const sc = scrollEl();
+        // inside a wider scroller the list's own height follows its spacers: its width and the view's height are what count
+        if (sc !== container) {
+            const seen = `${container.clientWidth}x${sc.clientHeight}`;
+            if (seen === state.seen) return;
+            state.seen = seen;
+        }
         // A focused row input would be destroyed without firing change (removal fires
         // neither blur nor change); flush it so mid-edit text survives the rebuild
         const focused = document.activeElement;
         if (focused && container.contains(focused) && typeof focused.blur === 'function') focused.blur();
         state.remeasured = false;
-        renderWindow(true);
+        renderWindow('all');
     });
     // One live instance per container: renders recreate the virtualizer, and a stale
     // instance's ResizeObserver would repaint old items over the new ones
     container._virtualList?.destroy();
     ro.observe(container);
 
+    const onScroll = () => {
+        if (state.raf) return;
+        state.raf = requestAnimationFrame(() => { state.raf = 0; renderWindow('scroll'); });
+    };
+    // the list's own scroll is a property (a caller can null it); a wider scroller keeps its own and is listened to
+    const listen = () => {
+        const sc = scrollEl();
+        if (sc === container) { container.onscroll = onScroll; return; }
+        if (state.heard === sc) return;
+        if (state.heard) { state.heard.removeEventListener('scroll', onScroll); ro.unobserve(state.heard); }
+        sc.addEventListener('scroll', onScroll, { passive: true });
+        ro.observe(sc);
+        state.heard = sc;
+    };
+    const mount = () => {
+        container.innerHTML = '';
+        container.appendChild(top);
+        container.appendChild(host);
+        container.appendChild(bottom);
+        listen();
+    };
+
     const api = {
         set(items) {
             state.items = items || [];
             state.start = -1; state.end = -1; state.remeasured = false;
-            container.innerHTML = '';
-            container.scrollTop = 0;
-            if (state.items.length === 0) return false;   // caller renders its empty state
-            container.appendChild(top);
-            container.appendChild(host);
-            container.appendChild(bottom);
-            container.onscroll = () => {
-                if (state.raf) return;
-                state.raf = requestAnimationFrame(() => { state.raf = 0; renderWindow(false); });
-            };
-            renderWindow(true);
+            const sc = scrollEl();
+            if (state.items.length === 0) {
+                container.innerHTML = '';
+                if (sc === container) container.scrollTop = 0;
+                return false;   // caller renders its empty state
+            }
+            mount();
+            // a new list starts at its top: the scroller's own, or where its rows begin in a wider one
+            if (sc === container) container.scrollTop = 0;
+            else sc.scrollTop = Math.min(sc.scrollTop, leadIn(sc));
+            renderWindow('all');
             return true;
         },
-        refresh() { renderWindow(true); },
-        destroy() { ro.disconnect(); },
+        /** The items changed under the same view: the scroll stays, and only a row whose item changed is drawn again, or each with `redraw`. */
+        update(items, redraw = false) {
+            state.items = items || [];
+            if (state.items.length === 0) {
+                container.innerHTML = '';
+                host.textContent = '';
+                drawn.clear();
+                state.start = -1; state.end = -1;
+                return false;
+            }
+            if (host.parentNode !== container) mount();
+            else listen();
+            renderWindow(redraw ? 'all' : 'fill');
+            return true;
+        },
+        refresh() { renderWindow('all'); },
+        /** The rows drawn, as { start, end } with end exclusive. */
+        range() { return { start: Math.max(0, state.start), end: Math.max(0, state.end) }; },
+        /**
+         * Scrolls a row into view; a list not measured yet (hidden, or never drawn) does it once it is.
+         * @param {number} i
+         * @param {'nearest'|'center'} [block] where a row out of view lands
+         */
+        reveal(i, block = 'nearest') {
+            if (i < 0 || i >= state.items.length) return;
+            if (!state.remeasured || !container.getClientRects().length) { state.reveal = { i, block }; return; }
+            const sc = scrollEl();
+            const { viewH, ratio, at } = viewOf(sc);
+            const y = i * state.rowH;
+            const above = y < at;
+            const below = y + state.rowH > at + viewH;
+            if (!above && !below) return;
+            const to = block === 'center' ? y - (viewH - state.rowH) / 2 : above ? y : y + state.rowH - viewH;
+            sc.scrollTop = leadIn(sc) + Math.max(0, to) / ratio;
+            renderWindow('scroll');
+        },
+        destroy() {
+            ro.disconnect();
+            state.heard?.removeEventListener('scroll', onScroll);
+        },
     };
     container._virtualList = api;
     return api;
@@ -1215,6 +1356,8 @@ const DEFAULT_SETTINGS = {
 
     // Start page and the views' defaults (the view registry declares each)
     startView: 'characters',
+    // view names, the app's and the extensions'; a view it does not name comes after, in registration order
+    viewOrder: null,
     chatsDefaultSort: 'recent',
     chatsDefaultGrouping: 'flat',
     onlineDefaultProvider: '',
@@ -2722,6 +2865,7 @@ function settingAppliers() {
         { keys: ['hidePlaylistBadges'], apply: () => applyHidePlaylistBadges(getSetting('hidePlaylistBadges')) },
         { keys: [THEME_TOKENS_KEY], apply: () => followStoredThemeTokens() },
         { keys: ['customCSS'], apply: () => followStoredCustomCSS() },
+        { keys: ['viewOrder'], apply: () => syncViewOrder() },
     ];
 }
 
@@ -3027,6 +3171,76 @@ function randomId(length = 12) {
 }
 
 /**
+ * A bar that leaves with its scrolled content and floats back on a scroll up; never tracked to the scroll, which jitters.
+ * @param {() => HTMLElement|null} getToolbar the bar as it stands now (one drawn again starts in the flow)
+ * @param {() => number} getHeadH how far the content scrolls before the bar's own slot reaches the top
+ * @param {{ pinned?: string, leaving?: string, onShown?: (shown: boolean) => void }} [how] the classes of its two floating states; onShown: told when the bar goes out of sight and when it is back
+ * @returns {(y: number) => void} to be fed the scroller's scrollTop on each scroll
+ */
+function createToolbarAutoHide(getToolbar, getHeadH, { pinned = 'cl-bar-pinned', leaving = 'cl-bar-leaving', onShown = null } = {}) {
+    let lastY = null, lastEl = null, downRun = 0, upRun = 0, hideTimer = 0, shown = true;
+    const tell = (now) => { if (now !== shown) { shown = now; onShown?.(now); } };
+    const showFloat = (el) => {
+        clearTimeout(hideTimer); hideTimer = 0;
+        el.classList.remove(leaving);
+        el.classList.add(pinned);
+        tell(true);
+    };
+    const hideFloat = (el, instant) => {
+        if (!el.classList.contains(pinned)) return;
+        if (instant) { clearTimeout(hideTimer); hideTimer = 0; el.classList.remove(pinned, leaving); return; }
+        if (hideTimer) return;
+        el.classList.add(leaving);
+        tell(false);
+        hideTimer = setTimeout(() => { hideTimer = 0; el.classList.remove(pinned, leaving); }, 220);
+    };
+    return (y) => {
+        const toolbar = getToolbar();
+        if (!toolbar) return;
+        // a bar drawn again starts fresh: in the flow, its runs reset
+        if (toolbar !== lastEl) { lastEl = toolbar; lastY = null; downRun = 0; upRun = 0; clearTimeout(hideTimer); hideTimer = 0; }
+        const dy = lastY === null ? 0 : y - lastY;
+        lastY = y;
+        if (dy > 0) { downRun += dy; upRun = 0; } else if (dy < 0) { upRun -= dy; downRun = 0; }
+        const slotTop = getHeadH();
+        // its own slot at or below the top edge: plain flow
+        if (y <= slotTop) { hideFloat(toolbar, true); tell(true); return; }
+        const floating = toolbar.classList.contains(pinned);
+        // partly scrolled out: it moves with the content
+        if (!floating && y < slotTop + toolbar.offsetHeight) { tell(true); return; }
+        if (!floating && upRun > 8) showFloat(toolbar);
+        else if (floating && downRun > 16) hideFloat(toolbar, false);
+        else if (!floating) tell(false);
+    };
+}
+
+/** The floating bar wired to its scroller: toolbarSel the bar inside it, headSel the content above the bar's slot. */
+function attachAutoHideToolbar(scrollEl, toolbarSel, headSel, how = {}) {
+    if (!scrollEl) return;
+    const autoHide = createToolbarAutoHide(
+        () => scrollEl.querySelector(toolbarSel),
+        () => { const h = scrollEl.querySelector(headSel); return h ? h.offsetHeight : 48; },
+        how,
+    );
+    scrollEl.addEventListener('scroll', () => autoHide(scrollEl.scrollTop), { passive: true });
+}
+
+/** Items in a saved order of ids: the named ones first in that order, one not present skipped; the rest follow in their own. */
+function orderByIds(items, saved, idOf = (it) => it.id) {
+    if (!Array.isArray(saved) || !saved.length) return items;
+    const byId = new Map(items.map(it => [idOf(it), it]));
+    const ordered = [];
+    for (const id of saved) {
+        const it = byId.get(id);
+        if (it) {
+            ordered.push(it);
+            byId.delete(id);
+        }
+    }
+    return [...ordered, ...byId.values()];
+}
+
+/**
  * Drag to reorder a list, once per list element; a touch drags only from the handle, so a tap stays a tap.
  * @param {HTMLElement} list
  * @param {{ item: string, handle: string, key?: string, onReorder?: Function }} opts - selectors; key is the dataset field dragged
@@ -3092,13 +3306,21 @@ function wireDragReorder(list, { item, handle, key = 'id', onReorder = null }) {
         if (!touchItem) return;
         e.preventDefault();
         const y = e.touches[0].clientY;
-        clearOver();
+        const home = touchItem.getBoundingClientRect();
+        if (y >= home.top && y <= home.bottom) {
+            clearOver();
+            return;
+        }
         const over = items().find(el => {
             if (el === touchItem) return false;
             const rect = el.getBoundingClientRect();
             return y >= rect.top && y <= rect.bottom;
         });
-        if (over) markOver(over, touchItem);
+        // a finger between two rows keeps the last one marked, so a release in the gap still lands
+        if (over) {
+            clearOver();
+            markOver(over, touchItem);
+        }
     }, { passive: false });
     list.addEventListener('touchend', () => {
         if (!touchItem) return;
@@ -3402,8 +3624,8 @@ async function openOnlineFrom({ provider, creator } = {}) {
 
 // ========================================
 // THE VIEW REGISTRY
-// One declaration per first-party view: its name, icon, containers, defaults, enter and leave. The
-// start page, Settings' view defaults and switchView read it; an extension's views join from the host.
+// One declaration per first-party view: its name, icon, containers, defaults, enter and leave. An
+// extension's views join from the host, and listViews answers every view in the reader's order.
 // ========================================
 
 /**
@@ -3416,6 +3638,7 @@ async function openOnlineFrom({ provider, creator } = {}) {
  * @property {(opts?: {cached?: boolean}) => (Array<{value: string, label: string, icon?: string, iconUrl?: string}>|null|Promise)} [options] - a select's choices; null when the list could not be read; cached reads no list
  * @property {string} [icon] - a switch's glyph
  * @property {string} [hint]
+ * @property {*} [fallback] - the shipped value of a key DEFAULT_SETTINGS does not hold (an extension's)
  */
 
 const VIEW_REGISTRY = Object.freeze([
@@ -3508,7 +3731,7 @@ function filterPresetChoices({ cached = false } = {}) {
 }
 
 function viewDefaultEntries() {
-    return VIEW_REGISTRY.flatMap(v => v.defaults);
+    return listViews().flatMap(v => v.defaults);
 }
 
 /**
@@ -3530,14 +3753,14 @@ function applyViewDefaults() {
 }
 
 // an extension's view as a descriptor; a name the host dropped still leaves through it
-function extensionViewDescriptor(name) {
-    const v = (window.ExtensionHost?.getViews?.() || []).find(x => x.name === name);
+function extensionViewDescriptor(name, v = (window.ExtensionHost?.getViews?.() || []).find(x => x.name === name)) {
     return {
         id: name,
         label: v?.label || name,
         icon: `fa-solid ${v?.icon || 'fa-puzzle-piece'}`,
         extension: true,
-        defaults: [],
+        extName: v?.extName || '',
+        defaults: v?.defaults || [],
         enter: () => {
             // an extension's view owns the whole area: no search, no filters
             const searchSettings = document.querySelector('.search-settings-container');
@@ -3554,9 +3777,14 @@ function viewDescriptor(name) {
     return VIEW_REGISTRY.find(v => v.id === name) || (String(name).startsWith('ext:') ? extensionViewDescriptor(name) : null);
 }
 
-/** Every view the reader can open: the app's, then each one an extension registered. */
+/** Every view the reader can open, the app's and each one an extension registered, in the reader's order. */
 function listViews() {
-    return [...VIEW_REGISTRY, ...(window.ExtensionHost?.getViews?.() || []).map(v => extensionViewDescriptor(v.name))];
+    return orderedViews([...VIEW_REGISTRY, ...(window.ExtensionHost?.getViews?.() || []).map(v => extensionViewDescriptor(v.name, v))]);
+}
+
+// viewOrder's names first, one not registered now skipped; a view it does not name follows in its own place
+function orderedViews(views) {
+    return orderByIds(views, getSetting('viewOrder'));
 }
 
 // Each first-party view's enter
@@ -3796,8 +4024,8 @@ function onViewExit(view, callback) {
 // ========================================
 // EXTENSION VIEWS
 // A view an extension contributes (shell.view) sits beside the app's three: its name is
-// "ext:<extId>/<id>", its nav button follows Online, and its container is made on its first
-// entry. The host runs its render, enter and leave, contained.
+// "ext:<extId>/<id>", its nav button takes its place in the view order, and its container is made on
+// its first entry. The host runs its render, enter and leave, contained.
 // ========================================
 
 const FIRST_PARTY_VIEWS = Object.freeze(VIEW_REGISTRY.map(v => v.id));
@@ -3849,7 +4077,6 @@ function syncExtensionViews(detail = {}) {
         btn.dataset.view = v.name;
         btn.dataset.extView = '1';
         btn.dataset.overflowLabel = v.label;
-        btn.dataset.overflowGroup = 'Extensions';
         btn.title = `${v.label} (${v.extName})`;
         btn.innerHTML = `<i class="fa-solid ${escapeHtml(v.icon)}"></i> ${escapeHtml(v.label)}`;
         btn.addEventListener('click', (e) => {
@@ -3858,9 +4085,101 @@ function syncExtensionViews(detail = {}) {
         });
         toggle.insertBefore(btn, toggle.querySelector('.view-toggle-more'));
     }
-    refitRow(toggle);
+    if (_extensionsSettled) rememberExtViews(gone);
+    syncViewOrder(gone);
 }
 document.addEventListener('cl-ext-views-changed', (e) => syncExtensionViews(e.detail || {}));
+// every extension has loaded: a tab held for a view that never came goes, and the ones that came are remembered
+document.addEventListener('cl-extensions-settled', () => {
+    rememberExtViews();
+    syncViewOrder();
+});
+
+// how many views a phone's bottom bar holds, and where this browser keeps the extensions' views it has seen registered
+const PHONE_TABS = 3;
+const SEEN_VIEWS_KEY = 'cl_seenExtViews_v1';
+
+// { id: { label, icon } } for this account: a tab holds its place by them until its view's code has loaded
+function seenExtViews() {
+    if (!currentUser?.handle) return {};
+    try {
+        const seen = JSON.parse(localStorage.getItem(userScopedKey(SEEN_VIEWS_KEY)) || '{}');
+        return seen && typeof seen === 'object' && !Array.isArray(seen) ? seen : {};
+    } catch { return {}; } // blocked storage or a torn value: no tab is held
+}
+
+function rememberExtViews(gone = null) {
+    if (!currentUser?.handle) return;
+    const seen = Object.fromEntries(listViews().filter(v => v.extension && v.id !== gone).map(v => [v.id, { label: v.label, icon: v.icon }]));
+    try { localStorage.setItem(userScopedKey(SEEN_VIEWS_KEY), JSON.stringify(seen)); } catch { /* full or blocked: a tab settles a moment late next time */ }
+}
+
+/**
+ * The views a phone's bottom bar holds: the first of the view order, an extension's included; the others are under More.
+ * @param {string|null} [gone] a view on its way out, announced while it is still registered
+ */
+function phoneTabViews(gone = null) {
+    const views = listViews().filter(v => v.id !== gone);
+    const saved = getSetting('viewOrder');
+    if (!Array.isArray(saved) || !saved.length) return views.slice(0, PHONE_TABS);
+    // until the extensions settle, a view seen here before holds its place, so the bar does not shift as it registers
+    const waiting = _extensionsSettled ? [] : Object.entries(seenExtViews())
+        .filter(([id, v]) => id !== gone && !views.some(x => x.id === id) && typeof v?.label === 'string' && typeof v?.icon === 'string')
+        .map(([id, v]) => ({ id, label: v.label, icon: v.icon, extension: true, waiting: true }));
+    return orderByIds([...views, ...waiting], saved).slice(0, PHONE_TABS);
+}
+
+function phoneTab(v, sig) {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'mobile-bottom-nav-tab';
+    tab.dataset.view = v.id;
+    tab.dataset.sig = sig;
+    tab.setAttribute('aria-label', v.label);
+    tab.innerHTML = `<i class="${escapeHtml(v.icon)} mobile-bottom-nav-icon"></i><span class="mobile-bottom-nav-label">${escapeHtml(v.label)}</span>`;
+    return tab;
+}
+
+// The phone's tabs: one already drawn stays (its focus and marks with it), one whose view left the first places goes
+function syncPhoneTabs(nav, gone) {
+    const wanted = phoneTabViews(gone);
+    const drawn = [...nav.querySelectorAll('.mobile-bottom-nav-tab')];
+    const sigOf = (v) => `${v.label}\n${v.icon}`;
+    // the page's own three carry no mark of what they show, and their labels never change
+    const tabs = wanted.map(v => drawn.find(t => t.dataset.view === v.id && (t.dataset.sig ?? sigOf(v)) === sigOf(v)) || phoneTab(v, sigOf(v)));
+    for (const t of drawn) if (!tabs.includes(t)) t.remove();
+    const now = [...nav.querySelectorAll('.mobile-bottom-nav-tab')];
+    if (tabs.length !== now.length || tabs.some((t, i) => now[i] !== t)) {
+        const before = [...nav.children].find(c => !c.classList.contains('mobile-bottom-nav-tab')) || null;
+        const focused = nav.contains(document.activeElement) ? document.activeElement : null;
+        for (const t of tabs) nav.insertBefore(t, before);
+        focused?.focus({ preventScroll: true });
+    }
+    tabs.forEach((t, i) => {
+        // a tab held for a view still loading takes no press
+        t.toggleAttribute('data-waiting', !!wanted[i].waiting);
+        // none is lit until boot has entered its start page
+        t.classList.toggle('active', t.dataset.view === enteredView);
+    });
+}
+
+// The bar's buttons in listViews' order, moved only when they are out of it (a moved button loses its focus); the phone's tabs with them
+function syncViewOrder(gone = null) {
+    const nav = document.getElementById('mobileBottomNav');
+    if (nav) syncPhoneTabs(nav, gone);
+    const toggle = document.querySelector('.view-toggle');
+    if (!toggle) return;
+    const buttons = new Map([...toggle.querySelectorAll('.view-toggle-btn')].map(b => [b.dataset.view, b]));
+    const wanted = listViews().map(v => buttons.get(v.id)).filter(Boolean);
+    const now = [...toggle.querySelectorAll('.view-toggle-btn')];
+    if (wanted.some((b, i) => now[i] !== b)) {
+        const more = toggle.querySelector('.view-toggle-more');
+        const focused = toggle.contains(document.activeElement) ? document.activeElement : null;
+        for (const b of wanted) toggle.insertBefore(b, more);
+        focused?.focus({ preventScroll: true });
+    }
+    refitRow(toggle);
+}
 
 // ========================================
 // SHELL COMMANDS
@@ -4577,6 +4896,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     document.addEventListener('cl-mobile-mode-change', applyViewportChrome);
+    followPageColor();
 
     initAllCustomSelects();
     // the topbar's selects were held invisible until they became custom selects (library.html)
@@ -11025,7 +11345,7 @@ async function removeAuxLorebookFromCharacter(fileId) {
     const charId = activeChar.id;
     const ok = await showConfirm({
         title: 'Unlink lorebook?',
-        message: `Unlink "${fileId}" from ${getCharacterName(activeChar) || 'this character'}? The lorebook file is kept.`,
+        message: `Unlink "${fileId}" from ${getCharacterName(activeChar) || 'this character'}? A lorebook is kept; a placeholder with no book goes with its last link.`,
         confirmLabel: 'Unlink',
         cancelLabel: 'Cancel',
         danger: true,
@@ -13038,7 +13358,7 @@ function setupEventListeners() {
             goToView(btn.dataset.view);
         });
     });
-    // an extension's views join after the app's three and give way first; a theme that resizes the buttons refits it
+    // the views in the reader's order, the last giving way first; a theme that resizes the buttons refits it
     const viewToggle = document.querySelector('.view-toggle');
     if (viewToggle) fitRow(viewToggle, {
         entries: () => [...viewToggle.querySelectorAll('.view-toggle-btn')],
@@ -21076,12 +21396,8 @@ function getDuplicateScoreLabel(score, isStrictIdentical = false) {
     return 'Possible Match';
 }
 
-function renderCharDupCard(char, type, charIdx = 0, diffs = null) {
-    const name = getCharField(char, 'name') || 'Unknown';
-    const creator = getCharField(char, 'creator') || 'Unknown creator';
-    const avatarPath = getCharacterAvatarSmallThumbUrl(char.id);
-    const tokens = estimateTokens(char);
-    
+// A character's four fact chips: added, tokens, gallery, chats. kept: the two counts stay with it, so they warn of nothing.
+function charDupMetaHtml(char, { dateClass = '', tokenClass = '', kept = false } = {}) {
     let dateStr = 'Unknown';
     if (char.date_added) {
         const d = new Date(Number(char.date_added));
@@ -21090,7 +21406,25 @@ function renderCharDupCard(char, type, charIdx = 0, diffs = null) {
         const d = new Date(char.create_date);
         if (!isNaN(d.getTime())) dateStr = d.toLocaleDateString();
     }
-    
+    // the hydrate brought both counts; a member it could not read shows unknown, never 0
+    const mediaCount = typeof char.mediaCount === 'number' ? char.mediaCount : null;
+    const chatCount = typeof char.chatCount === 'number' ? char.chatCount : null;
+    const galleryTitle = mediaCount === null ? 'The gallery could not be read'
+        : mediaCount > 0 ? `${mediaCount} gallery image${mediaCount !== 1 ? 's' : ''}${kept ? '' : ' - will be deleted if character is removed'}` : 'No gallery images';
+    const chatTitle = chatCount === null ? 'The chats could not be read'
+        : chatCount > 0 ? `${chatCount} chat session${chatCount !== 1 ? 's' : ''} tied to this card` : 'No chat sessions';
+    return `
+                <div class="char-dup-card-meta-item ${dateClass}"><i class="fa-solid fa-calendar"></i> ${dateStr}</div>
+                <div class="char-dup-card-meta-item ${tokenClass}"><i class="fa-solid fa-code"></i> ~${estimateTokens(char)} tokens</div>
+                <div class="char-dup-card-meta-item gallery-count-item${mediaCount > 0 ? ' has-images' : ''}" data-char-id="${escapeHtml(char.id)}" title="${galleryTitle}"><i class="fa-solid fa-images"></i> <span class="gallery-count-value">${mediaCount ?? '?'}</span></div>
+                <div class="char-dup-card-meta-item chat-count-item${chatCount > 0 ? ' has-chats' : ''}" data-char-id="${escapeHtml(char.id)}" title="${chatTitle}"><i class="fa-solid fa-comments"></i> <span class="chat-count-value">${chatCount ?? '?'}</span></div>`;
+}
+
+function renderCharDupCard(char, type, charIdx = 0, diffs = null) {
+    const name = getCharField(char, 'name') || 'Unknown';
+    const creator = getCharField(char, 'creator') || 'Unknown creator';
+    const avatarPath = getCharacterAvatarSmallThumbUrl(char.id);
+
     const isReference = type === 'reference';
     const label = isReference ? 'Keep' : 'Potential Duplicate';
     
@@ -21125,14 +21459,6 @@ function renderCharDupCard(char, type, charIdx = 0, diffs = null) {
     
     const dateClass = diffs && diffs.date ? 'diff-highlight' : '';
     const tokenClass = diffs && diffs.tokens ? 'diff-highlight' : '';
-    
-    // the hydrate brought both counts; a member it could not read shows unknown, never 0
-    const mediaCount = typeof char.mediaCount === 'number' ? char.mediaCount : null;
-    const chatCount = typeof char.chatCount === 'number' ? char.chatCount : null;
-    const galleryTitle = mediaCount === null ? 'The gallery could not be read'
-        : mediaCount > 0 ? `${mediaCount} gallery image${mediaCount !== 1 ? 's' : ''} - will be deleted if character is removed` : 'No gallery images';
-    const chatTitle = chatCount === null ? 'The chats could not be read'
-        : chatCount > 0 ? `${chatCount} chat session${chatCount !== 1 ? 's' : ''} tied to this card` : 'No chat sessions';
 
     return `
         <div class="char-dup-card ${type}" data-char-id="${escapeHtml(char.id)}">
@@ -21145,11 +21471,7 @@ function renderCharDupCard(char, type, charIdx = 0, diffs = null) {
                     <div class="char-dup-card-creator">by ${escapeHtml(creator)}</div>
                 </div>
             </div>
-            <div class="char-dup-card-meta">
-                <div class="char-dup-card-meta-item ${dateClass}"><i class="fa-solid fa-calendar"></i> ${dateStr}</div>
-                <div class="char-dup-card-meta-item ${tokenClass}"><i class="fa-solid fa-code"></i> ~${tokens} tokens</div>
-                <div class="char-dup-card-meta-item gallery-count-item${mediaCount > 0 ? ' has-images' : ''}" data-char-id="${escapeHtml(char.id)}" title="${galleryTitle}"><i class="fa-solid fa-images"></i> <span class="gallery-count-value">${mediaCount ?? '?'}</span></div>
-                <div class="char-dup-card-meta-item chat-count-item${chatCount > 0 ? ' has-chats' : ''}" data-char-id="${escapeHtml(char.id)}" title="${chatTitle}"><i class="fa-solid fa-comments"></i> <span class="chat-count-value">${chatCount ?? '?'}</span></div>
+            <div class="char-dup-card-meta">${charDupMetaHtml(char, { dateClass, tokenClass })}
             </div>
             <div class="char-dup-card-actions">
                 <button class="cl-btn cl-btn-secondary cl-btn-sm dup-view-btn">
@@ -21661,6 +21983,7 @@ let preImportPendingChar = null; // Character data waiting to be imported
 let preImportMatches = []; // Matching existing characters
 let preImportSelectedIdx = 0; // which match Replace targets; a card click moves it
 let preImportResolveCallback = null; // Promise resolver
+let preImportReplaceAsk = null; // the open Replace confirm: { match, close }
 
 /**
  * Show the pre-import duplicate warning modal
@@ -21681,9 +22004,7 @@ async function showPreImportDuplicateWarning(newCharInfo, matches) {
         const modal = document.getElementById('preImportDuplicateModal');
         const infoEl = document.getElementById('preImportDuplicateInfo');
 
-        const name = newCharInfo.name || newCharInfo.definition?.name || 'Unknown';
-        const creator = newCharInfo.creator || newCharInfo.definition?.creator || 'Unknown';
-        const avatarUrl = newCharInfo.avatarUrl || `https://avatars.charhub.io/avatars/${newCharInfo.fullPath}/avatar.webp`;
+        const { name, creator, picture: avatarUrl } = preImportPendingFacts(newCharInfo);
         const bestScore = matches.length > 0 ? matches[0].score : 0;
         const headerSubtext = bestScore >= 60
             ? 'This character likely already exists in your library'
@@ -21701,6 +22022,28 @@ async function showPreImportDuplicateWarning(newCharInfo, matches) {
     });
 }
 
+// The card being imported, as the prompt and its Replace confirm name it.
+function preImportPendingFacts(info) {
+    return {
+        name: info?.name || info?.definition?.name || 'Unknown',
+        creator: info?.creator || info?.definition?.creator || 'Unknown',
+        picture: info?.avatarUrl || '/img/no-portrait.png',
+        site: info?.site || '',
+    };
+}
+
+// What the prompt and its Replace confirm say of a match: one reading, so the two cannot differ.
+function preImportMatchFacts(match) {
+    const char = match.char;
+    return {
+        name: getCharField(char, 'name'),
+        creator: getCharField(char, 'creator'),
+        source: window.ProviderRegistry?.getCharacterProvider(char)?.provider?.name || 'Local',
+        tokens: estimateTokens(char),
+        rating: `${getDuplicateScoreLabel(Number(match.score) || 0, match.strictIdentical === true)}: ${match.matchReason}`,
+    };
+}
+
 // The match cards and the Replace button: drawn at open, and again when a match is deleted under
 // the prompt.
 function renderPreImportMatches() {
@@ -21712,12 +22055,8 @@ function renderPreImportMatches() {
 
     matches.forEach((match, idx) => {
         const existingChar = match.char;
-        const existingName = getCharField(existingChar, 'name');
-        const existingCreator = getCharField(existingChar, 'creator');
+        const { name: existingName, creator: existingCreator, source: sourceName, tokens, rating } = preImportMatchFacts(match);
         const existingAvatar = getCharacterAvatarSmallThumbUrl(existingChar.id);
-        const tokens = estimateTokens(existingChar);
-        const provInfo = window.ProviderRegistry?.getCharacterProvider(existingChar);
-        const sourceName = provInfo?.provider?.name || 'Local';
 
         matchesHtml += `
             <div class="char-dup-card pre-import-match-card${idx === preImportSelectedIdx ? ' is-selected' : ''}" data-char-id="${escapeHtml(existingChar.id)}" data-match-idx="${idx}">
@@ -21729,7 +22068,7 @@ function renderPreImportMatches() {
                     </div>
                 </div>
                 <div class="char-dup-card-meta">
-                    <div class="char-dup-group-confidence ${escapeHtml(match.confidence)}" title="${Number(match.score) || 0} pts">${escapeHtml(getDuplicateScoreLabel(Number(match.score) || 0, match.strictIdentical === true))}: ${escapeHtml(match.matchReason)}</div>
+                    <div class="char-dup-group-confidence ${escapeHtml(match.confidence)}" title="${Number(match.score) || 0} pts">${escapeHtml(rating)}</div>
                     <div class="char-dup-card-meta-item u-ml-auto"><i class="fa-solid fa-code"></i> ~${tokens} tokens</div>
                     <button type="button" class="char-dup-card-meta-item pre-import-view-btn" data-dup-view><i class="fa-solid fa-eye"></i> View</button>
                 </div>
@@ -21754,8 +22093,10 @@ function renderPreImportMatches() {
  * Hide the pre-import modal and resolve with user choice
  */
 function resolvePreImportChoice(choice) {
+    // answered any way, the prompt takes its Replace confirm with it
+    preImportReplaceAsk?.close();
     document.getElementById('preImportDuplicateModal').classList.remove('visible');
-    
+
     if (preImportResolveCallback) {
         preImportResolveCallback({
             choice,
@@ -21778,7 +22119,107 @@ on('preImportSkipBtn', 'click', () => resolvePreImportChoice('skip'));
 
 on('preImportAnyway', 'click', () => resolvePreImportChoice('import'));
 
-on('preImportReplaceBtn', 'click', () => resolvePreImportChoice('replace'));
+on('preImportReplaceBtn', 'click', () => confirmPreImportReplace());
+
+// The Replace confirm: the new card, the match it replaces, what changes and what stays.
+function preImportReplaceHtml(match, now) {
+    const was = preImportMatchFacts(match);
+    const char = match.char;
+    const count = (n, word) => (typeof n === 'number' && n > 0 ? `${n} ${word}${n === 1 ? '' : 's'}` : '');
+    const stays = [count(char.chatCount, 'chat'), count(char.mediaCount, 'gallery picture'), 'tags and favorite'].filter(Boolean).join(', ');
+    return `
+        <div class="confirm-modal-content del-confirm-content replace-confirm-content">
+            <div class="confirm-modal-header del-confirm-header">
+                <h3><i class="fa-solid fa-rotate text-error-bright"></i> Replace Character</h3>
+                <button class="close-confirm-btn" data-replace-cancel aria-label="Close">&times;</button>
+            </div>
+            <div class="confirm-modal-body">
+                <div class="replace-confirm-pair">
+                    <div class="char-dup-card replace-confirm-new">
+                        <div class="char-dup-card-label">New card</div>
+                        <div class="char-dup-card-header">
+                            <img class="char-dup-card-avatar" src="${escapeHtml(now.picture)}" alt="" onerror="this.src='${AVATAR_FALLBACK_SVG}'">
+                            <div class="char-dup-card-title">
+                                <div class="char-dup-card-name">${escapeHtml(now.name)}</div>
+                                <div class="char-dup-card-creator">by ${escapeHtml(now.creator)}</div>
+                            </div>
+                        </div>
+                        ${now.site ? `<div class="char-dup-card-meta"><div class="char-dup-card-meta-item"><i class="fa-solid fa-globe"></i> ${escapeHtml(now.site)}</div></div>` : ''}
+                    </div>
+                    <div class="replace-confirm-arrow"><i class="fa-solid fa-arrow-right"></i><span>Replaces</span></div>
+                    <div class="char-dup-card duplicate" data-char-id="${escapeHtml(char.id)}">
+                        <div class="char-dup-card-label">Will be replaced</div>
+                        <div class="char-dup-card-header">
+                            <img class="char-dup-card-avatar" src="${getCharacterAvatarSmallThumbUrl(char.id)}" alt="" onerror="this.src='${AVATAR_FALLBACK_SVG}'">
+                            <div class="char-dup-card-title">
+                                <div class="char-dup-card-name">${escapeHtml(was.name)}</div>
+                                <div class="char-dup-card-creator">by ${escapeHtml(was.creator)} &bull; ${escapeHtml(was.source)}</div>
+                            </div>
+                        </div>
+                        <div class="char-dup-card-meta">${charDupMetaHtml(char, { kept: true })}
+                        </div>
+                    </div>
+                </div>
+                <div class="del-confirm-warning is-note">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                    <div>
+                        <strong>Its card and picture become the new card</strong>
+                        <span>Embedded lorebook included. The card it has now is saved in its versions first.</span>
+                    </div>
+                </div>
+                <div class="del-confirm-warning is-kept">
+                    <i class="fa-solid fa-shield-halved"></i>
+                    <div>
+                        <strong>Everything else stays</strong>
+                        <span>Its ${stays}, and what extensions keep on it.</span>
+                    </div>
+                </div>
+            </div>
+            <div class="confirm-modal-footer">
+                <button class="cl-btn cl-btn-secondary" data-replace-cancel><i class="fa-solid fa-xmark"></i> Cancel</button>
+                <button class="cl-btn cl-btn-danger" data-replace-yes><i class="fa-solid fa-rotate"></i> Replace</button>
+            </div>
+        </div>
+    `;
+}
+
+// Replace asks once more, the new card beside the match it writes over; a yes is for that match alone.
+function confirmPreImportReplace() {
+    const match = preImportMatches[preImportSelectedIdx] || preImportMatches[0];
+    if (!preImportResolveCallback || !match || preImportReplaceAsk) return;
+    const modal = document.createElement('div');
+    modal.className = 'confirm-modal cl-modal-drawer';
+    modal.id = 'preImportReplaceModal';
+    modal.innerHTML = preImportReplaceHtml(match, preImportPendingFacts(preImportPendingChar));
+    const back = document.activeElement;
+    const close = () => {
+        if (preImportReplaceAsk?.close !== close) return;
+        preImportReplaceAsk = null;
+        modal.remove();
+        if (back?.isConnected) back.focus?.({ preventScroll: true });
+    };
+    // Escape and the phone's back close through the overlay registry, which calls this
+    modal._closeFn = close;
+    preImportReplaceAsk = { match, close };
+    // the second click of a double press lands in here, wherever the opening button was: too soon to mean anything
+    const opened = performance.now();
+    const tooSoon = () => performance.now() - opened < 500;
+    // nor does its press take the focus from Cancel
+    modal.addEventListener('mousedown', (e) => { if (tooSoon()) e.preventDefault(); });
+    modal.addEventListener('click', (e) => {
+        if (tooSoon()) return;
+        if (e.target === modal || e.target.closest('[data-replace-cancel]')) { close(); return; }
+        if (!e.target.closest('[data-replace-yes]')) return;
+        // only the match shown takes the yes: gone from the prompt, there is nothing to replace
+        const at = preImportMatches.indexOf(match);
+        if (at < 0) { close(); return; }
+        preImportSelectedIdx = at;
+        resolvePreImportChoice('replace');
+    });
+    document.body.appendChild(modal);
+    // Cancel holds the focus, so Enter cancels
+    modal.querySelector('.confirm-modal-footer [data-replace-cancel]').focus();
+}
 
 document.getElementById('preImportDuplicateMatches')?.addEventListener('click', (e) => {
     const card = e.target.closest('.pre-import-match-card[data-char-id]');
@@ -21822,6 +22263,8 @@ onCharactersDeleted((ids) => {
     const gone = new Set(ids);
     const kept = preImportMatches.filter(m => !gone.has(m.char.id));
     if (kept.length === preImportMatches.length) return;
+    // a Replace confirm over a match that is gone goes with it
+    if (preImportReplaceAsk && !kept.includes(preImportReplaceAsk.match)) preImportReplaceAsk.close();
     const selected = preImportMatches[preImportSelectedIdx];
     preImportMatches = kept;
     preImportSelectedIdx = Math.max(0, kept.indexOf(selected));
@@ -23378,6 +23821,34 @@ function applyThemeTokens() {
     }
     // a spacing or a type token moves the grid's gap and its cards
     remeasureGrid();
+    syncThemeColorMeta();
+}
+
+// a phone's status bar and an installed window's title bar continue the page, whatever the theme made of it
+let _themeColorFrame = 0;
+let _themeColorShipped = null;
+function syncThemeColorMeta() {
+    if (_themeColorFrame) return;
+    _themeColorFrame = requestAnimationFrame(() => {
+        _themeColorFrame = 0;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (!meta) return;
+        _themeColorShipped ??= meta.content;
+        const page = getComputedStyle(document.body).backgroundColor;
+        // a body with no colour of its own (a picture, a gradient) takes the shipped one, as a reload would give it
+        const next = page && page !== 'rgba(0, 0, 0, 0)' ? page : _themeColorShipped;
+        if (meta.content !== next) meta.content = next;
+    });
+}
+
+// an extension's theme writes its tokens and classes on the root, the phone layout its class, and a sheet lands in the head
+function followPageColor() {
+    new MutationObserver(syncThemeColorMeta).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    new MutationObserver((records) => {
+        // a linked sheet colours nothing until it has loaded
+        for (const r of records) for (const n of r.addedNodes) if (n.rel === 'stylesheet') n.addEventListener('load', syncThemeColorMeta, { once: true });
+        syncThemeColorMeta();
+    }).observe(document.head, { childList: true });
 }
 
 // a raw token from the per-token list; a colour with an -rgb twin in the sheet moves both,
@@ -23567,6 +24038,7 @@ function applyCustomCSS({ sync = true } = {}) {
     if (!tag) return;
     tag.textContent = sanitizeCustomCSS(getSetting('customCSS') || '');
     updateAccentOverrideWarning();
+    syncThemeColorMeta();
     // sync: false leaves an open Theme surface's inputs as they are (a value being typed commits on change)
     if (sync) syncCustomizerSliders();
 }
@@ -23922,11 +24394,13 @@ window.registerOverlay?.({ id: 'confirmSaveModal', tier: 7, close: (el) => el?.c
 
 // Dynamic confirm-modals (created/removed each invocation; registry entry persists).
 window.registerOverlay?.({ id: 'deleteConfirmModal',  tier: 7, static: false, close: (el) => el?._closeFn ? el._closeFn() : el?.remove() });
+window.registerOverlay?.({ id: 'preImportReplaceModal', tier: 7, static: false, close: (el) => el?._closeFn ? el._closeFn() : el?.remove() });
 
 // Emergency console escape hatches when custom CSS has broken the UI.
 window.clDisableCSS = function () {
     const tag = document.getElementById('cl-custom-css');
     if (tag) tag.textContent = '';
+    syncThemeColorMeta();
     console.info('[CL] Custom CSS disabled for this session. Reload to revert, or run clResetCSS() to clear it permanently.');
     return 'Custom CSS disabled (session-only)';
 };
@@ -24169,6 +24643,8 @@ window.queueImportMediaJobs = queueImportMediaJobs;
 // View Management
 window.switchView = switchView;
 window.goToView = goToView;
+window.listViews = listViews;
+window.phoneTabViews = phoneTabViews;
 window.refreshProviderSelector = refreshProviderSelector;
 window.setOnlineKind = setOnlineKind;
 window.getCurrentView = getCurrentView;
@@ -24226,6 +24702,8 @@ window.showElement = show;
 window.hideElement = hide;
 window.onElement = on;
 window.fitTextarea = fitTextarea;
+window.createToolbarAutoHide = createToolbarAutoHide;
+window.attachAutoHideToolbar = attachAutoHideToolbar;
 window.isMultiSelectEnabled = isMultiSelectEnabled;
 
 // LLM client
@@ -24333,16 +24811,18 @@ async function getCharacterWorldName(charId) {
 /**
  * Fetch a lorebook from GET /api/worlds/{name}
  * @param {string} worldName - The world name to fetch
- * @param {{ throwUnread?: boolean }} [opts] - throwUnread: a failure other than a missing book throws, since unread is not absent
+ * @param {{ throwUnread?: boolean, whole?: boolean }} [opts] - throwUnread: a failure other than a missing book throws, since unread is not absent; whole: answer { data, placeholder }
  * @returns {Promise<Object|null>} World info data { entries: {uid: entry, ...}, ...meta } or null
  */
-async function getWorldInfoData(worldName, { throwUnread = false } = {}) {
+async function getWorldInfoData(worldName, { throwUnread = false, whole = false } = {}) {
     if (!worldName) return null;
     try {
         const response = await apiRequest(`/worlds/${encodeURIComponent(worldName)}`, 'GET');
         if (response.ok) {
             const world = await response.json();
-            return world?.data ?? null;
+            const data = world?.data ?? null;
+            // whole: the document with what the server says of the name, a placeholder having no book behind it
+            return whole && data ? { data, placeholder: world.placeholder === true } : data;
         }
         if (response.status === 404) return null;
         throw new Error(`the lorebook could not be read (${response.status})`);
@@ -24383,7 +24863,7 @@ async function listWorldInfoFiles({ placeholders = 'setting' } = {}) {
     try {
         const rows = await fetchAllPages('/worlds', showPlaceholders ? { count: 'false' } : { placeholders: 'false', count: 'false' });
         // worlds are name-keyed rows now; file_id === name keeps consumers happy
-        return rows.map(w => ({ file_id: w.name, name: w.name, entryCount: w.entryCount, placeholder: !!w.placeholder, createdAt: w.createdAt, updatedAt: w.updatedAt, extensions: {} }))
+        return rows.map(w => ({ file_id: w.name, name: w.name, entryCount: w.entryCount, placeholder: !!w.placeholder, createdAt: w.createdAt, updatedAt: w.updatedAt, icon: w.icon || '', color: w.color || '', extensions: {} }))
             .filter(e => e.file_id);
     } catch (error) {
         console.error('[listWorldInfoFiles] Error:', error);

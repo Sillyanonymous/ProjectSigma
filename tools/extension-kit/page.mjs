@@ -124,7 +124,10 @@ async function buildPage({ apiRequest, base, dataDir, cookie = null, clientId = 
     // the window core modules read the shell through: the declared provider manifest, else the extension's shell
     const declared = {};
     new Function('window', fs.readFileSync(path.join(repo, 'app/provider-manifest.js'), 'utf8'))(declared);
-    globalThis.window = new Proxy({ PROVIDER_MANIFEST: declared.PROVIDER_MANIFEST, document: doc }, { get: (own, key) => (key in own ? own[key] : C[key]) });
+    // a window takes listeners as a page's does (an extension may listen for a resize); nothing here fires them
+    const winEvents = new EventTarget();
+    const winListens = Object.fromEntries(['addEventListener', 'removeEventListener', 'dispatchEvent'].map(k => [k, winEvents[k].bind(winEvents)]));
+    globalThis.window = new Proxy({ PROVIDER_MANIFEST: declared.PROVIDER_MANIFEST, document: doc, ...winListens }, { get: (own, key) => (key in own ? own[key] : C[key]) });
     // the shell's own commands are defined before any extension loads, as on the page, so one that
     // runs or wraps them at init finds them
     H.log.commands = [];

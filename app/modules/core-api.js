@@ -858,6 +858,16 @@ export function fitTextarea(...args) {
     return window.fitTextarea?.(...args);
 }
 
+/** A bar that leaves with its scrolled content and floats back on a scroll up; answers what a scroll feeds. */
+export function createToolbarAutoHide(...args) {
+    return window.createToolbarAutoHide?.(...args);
+}
+
+/** The floating bar wired to a scroller by the bar's selector and its head's. */
+export function attachAutoHideToolbar(...args) {
+    return window.attachAutoHideToolbar?.(...args);
+}
+
 /**
  * Convert a native <select> into the styled custom dropdown.
  * @param {HTMLSelectElement} select - The <select> element to transform
@@ -1665,7 +1675,7 @@ export function convertWorldToCharacterBook(world, name) {
 /**
  * Fetch a world document
  * @param {string} worldName - The world name to fetch
- * @param {{ throwUnread?: boolean }} [opts] - throwUnread: a failure other than a missing book throws
+ * @param {{ throwUnread?: boolean, whole?: boolean }} [opts] - throwUnread: a failure other than a missing book throws; whole: answer { data, placeholder }
  * @returns {Promise<Object|null>} World info data or null
  */
 export function getWorldInfoData(worldName, opts) {
@@ -2019,6 +2029,8 @@ export default {
     hideModal,
     onElement,
     fitTextarea,
+    createToolbarAutoHide,
+    attachAutoHideToolbar,
     initCustomSelect,
     lockMinWidth,
     fitRow,

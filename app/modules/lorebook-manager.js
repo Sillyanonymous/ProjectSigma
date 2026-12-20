@@ -3,7 +3,7 @@
 
 import CoreAPI from './core-api.js';
 import { fetchWithProxy } from './providers/provider-utils.js';
-import { newWorldEntry as newEntry, convertCharacterBookToNative, sanitizeWorldName, importBookToShelf, ENTRY_NUMBER_BLANKS, TRIGGER_TYPES, MATCH_SOURCES } from './lorebook-shelf.js';
+import { newWorldEntry as newEntry, convertCharacterBookToNative, sanitizeWorldName, importBookToShelf, shelfWindows, shelfNameTaken, oneAtATime, ENTRY_NUMBER_BLANKS, TRIGGER_TYPES, MATCH_SOURCES } from './lorebook-shelf.js';
 import { EXT_ACTION_EVENT, actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, loreEntryContext } from './extension-host.js';
 import { defineCommand } from './ext-registry.js';
 
@@ -53,13 +53,24 @@ const NULLABLE_NUMBERS = new Set(Object.keys(ENTRY_NUMBER_BLANKS).filter(k => EN
 let isInitialized = false;
 let eventsAttached = false;
 
-let worldsList = [];          // [{ file_id, name, entryCount, placeholder, createdAt, updatedAt, extensions }]
+// The list as the server answers its question (sort, facet, search, the chip), held a window at a time
+const shelf = shelfWindows({ landed: () => shelfList?.update(shelf.view.rows) });
+let shelfList = null;         // the windowed list over #lbWorldRows
+let shelfAsked = '';          // the last question asked, answered or not
+let shelfQuiet = false;       // a re-read behind a binding verb: a failure of it is not said a second time
+
 // 'unread' | 'read' | 'failed': a shelf never read shows could-not-load on a failure, never the empty shelf
 let shelfState = 'unread';
-// The shelf's per-book counts (GET /worlds?counts=true, walked): name -> { chars, chats, global, personas }
-let countsMap = new Map();
+// why the list as asked holds nothing: 'bare' (no book at all), 'hidden' (only what the ghost chip hides), 'none'
+let shelfEmpty = '';
 // The OPEN book's whole reach (GET /worlds/{name}/usage), the only book whose bindings are read
 let usageMap = new Map();
+// what the open book's own read said it is, for while its reach is unread
+let openPlaceholder = false;
+
+// the placeholder the pane last let go of: the verb it went behind adds no toast
+let wentPlaceholder = null;
+
 // Derived views of usageMap, kept because the picker/unbind plumbing reads these shapes.
 let linkedMap = new Map();       // file_id -> [{ id, name, char }]
 let chatBoundMap = new Map();    // file_id -> [{ id, charId, charName, char, name }]
@@ -172,7 +183,10 @@ function createModal() {
                             </select>
                         </div>
                     </div>
-                    <div class="lb-world-list" id="lbWorldList"></div>
+                    <div class="lb-world-list" id="lbWorldList">
+                        <div class="lb-world-lead" id="lbWorldLead"></div>
+                        <div class="lb-world-rows" id="lbWorldRows"></div>
+                    </div>
                 </aside>
 
                 <section class="lb-content" id="lbContent">
@@ -254,10 +268,22 @@ async function openModal(focusWorld) {
     // focusWorld may arrive as an event object when wired directly to a listener; ignore non-strings.
     const target = typeof focusWorld === 'string' ? focusWorld : null;
     await refreshList({ keepSelection: !target });
-    if (target && worldsList.some(w => w.file_id === target)) {
+    const there = target ? await bookOnShelf(target) : null;
+    if (there) {
         await selectWorld(target);
-    } else if (target && shelfState !== 'failed') {
+        void revealOpenWorld();
+    } else if (there === false) {
         CoreAPI.showToast(`Lorebook "${target}" not found`, 'warning');
+    }
+}
+
+// whether a book of exactly this name is on the shelf; null when the server could not say
+async function bookOnShelf(name) {
+    try {
+        const resp = await CoreAPI.apiRequest(`/worlds/${encodeURIComponent(name)}/usage`, 'GET');
+        return resp.ok ? true : resp.status === 404 ? false : null;
+    } catch {
+        return null;
     }
 }
 
@@ -296,6 +322,8 @@ function revealEntry(uid) {
 }
 
 function closeModal() {
+    // closed by a key or by a view left: no press outside the picker closed it
+    iconApi()?.closeIconPicker();
     if (dirty) {
         CoreAPI.showConfirm({
             title: 'Discard unsaved changes?',
@@ -322,7 +350,6 @@ function forceClose() {
     usageMap = new Map();
     linkedMap = new Map();
     chatBoundMap = new Map();
-    carrierHits = { q: '', byWorld: new Map() };
     linkCarriedSet = new Set();
     linkSelection = new Set();
     linkAllChats = [];
@@ -334,12 +361,6 @@ function forceClose() {
 // DATA LOADING
 // ========================================
 
-// names to steer clear of, off the SERVER list (the cache misses another tab's create); advisory, the server refuses a taken name
-async function takenWorldIds() {
-    const shelf = await CoreAPI.listWorldInfoFiles({ placeholders: 'all' }) || [];
-    return new Set(shelf.map(w => (w.file_id || '').toLowerCase()));
-}
-
 // A read that failed says so with a retry beside its list, never as the list's empty state
 function retryButtonHtml(action) {
     return `<button type="button" class="cl-btn cl-btn-secondary cl-btn-sm u-mt-sm" data-action="${action}"><i class="fa-solid fa-rotate-right"></i> Retry</button>`;
@@ -348,20 +369,9 @@ function retryButtonHtml(action) {
 async function refreshList({ keepSelection = false } = {}) {
     // No first-load loader: the list paints as soon as the fetch resolves; the loading
     // animation was more distracting than the brief empty state it replaced.
-    const shelf = await CoreAPI.listWorldInfoFiles({ placeholders: 'all' });
-    if (shelf) {
-        worldsList = shelf;
-        shelfState = 'read';
-        entryCountCache.clear();  // fresh rows carry fresh counts; overrides only bridge between refreshes
-    } else if (shelfState === 'read') {
-        // the rows on screen stay, as the library grid keeps its last good view, and are said to be stale
-        CoreAPI.showToast('Your lorebooks could not be refreshed', 'error');
-    } else {
-        shelfState = 'failed';
-    }
-    await refreshUsage();
-    renderWorldList();
-    if (keepSelection && currentWorld && worldsList.some(w => w.file_id === currentWorld)) {
+    await readOpenReach();
+    await readShelf();
+    if (keepSelection && currentWorld && usageMap.has(currentWorld)) {
         // working copy already in memory; keep the editor, re-assert mobile editing view
         setEditingMode(true);
     } else if (!currentWorld) {
@@ -369,40 +379,136 @@ async function refreshList({ keepSelection = false } = {}) {
     }
 }
 
-// per-book counts and the open book's reach, re-read after a binding verb; a failed counts read keeps the old (unknown isnt none)
+// the open book's reach and the list as asked, re-read after a binding verb; the reach first (an open placeholder is the list's to keep)
 async function refreshUsage() {
-    try {
-        const rows = await CoreAPI.fetchAllPages('/worlds', { counts: 'true', count: 'false' });
-        countsMap = new Map(rows.map(r => [r.name, r]));
-    } catch (e) {
-        console.warn('[Lorebooks] counts read failed', e);
-    }
     await readOpenReach();
-    // a standing search is asked again: who a book binds may have moved, or a close dropped the hits
-    const q = worldSearch.trim().toLowerCase();
-    if (q) await searchCarriers(q);
+    // the verb says its own outcome: a list that could not follow it keeps its rows and adds no second toast
+    shelfQuiet = true;
+    await readShelf().finally(() => { shelfQuiet = false; });
 }
 
-// the open book's whole reach; a null charName is an orphan link, skipped for display but seen by the sweeps
+const SORT_ASK = {
+    name: { sort: 'name' }, name_desc: { sort: 'name', order: 'desc' }, entries: { sort: 'entries' }, linked: { sort: 'linked' },
+    created_desc: { sort: 'created' }, created_asc: { sort: 'created', order: 'asc' },
+    modified_desc: { sort: 'modified' }, modified_asc: { sort: 'modified', order: 'asc' },
+};
+const FACET_ASK = { chars: 'chars', chats: 'chats', global: 'global', personas: 'personas', unbound: 'none' };
+
+// the list's question to the server; an open placeholder stays listed (`keep`) while the chip hides the others
+function shelfAsk({ placeholders = showPlaceholders() } = {}) {
+    const ask = { ...(SORT_ASK[worldSort] || SORT_ASK.name) };
+    if (FACET_ASK[worldFacet]) ask.bound = FACET_ASK[worldFacet];
+    const q = worldSearch.trim();
+    if (q) Object.assign(ask, { q, carriers: 'true' });
+    if (!placeholders) {
+        ask.placeholders = 'false';
+        if (currentWorld && openFlaggedPlaceholder()) ask.keep = currentWorld;
+    }
+    return ask;
+}
+
+const shelfKey = () => new URLSearchParams(shelfAsk()).toString();
+
+// the list read again as asked now; the rows on screen stay until the answer is held, and the reader's place in them with it
+const readShelf = oneAtATime(async () => {
+    shelfAsked = shelfKey();
+    try {
+        await shelf.ask({ ...shelfAsk(), counts: 'true' }, { around: shelfList?.range() });
+    } catch (e) {
+        console.warn('[Lorebooks] shelf read failed', e);
+        // the rows on screen stay, as the library grid keeps its last good view, and are said to be stale
+        if (shelfState !== 'read') shelfState = 'failed';
+        else if (!shelfQuiet) CoreAPI.showToast('Your lorebooks could not be refreshed', 'error');
+        paintShelf();
+        return;
+    }
+    shelfState = 'read';
+    entryCountCache.clear();  // fresh rows carry fresh counts; overrides only bridge between refreshes
+    shelfEmpty = shelf.view.total ? '' : await whyShelfEmpty();
+    paintShelf();
+});
+
+async function whyShelfEmpty() {
+    const counted = async (ask) => (await CoreAPI.readListPage('/worlds', new URLSearchParams({ ...ask, limit: '1' }))).total;
+    try {
+        if (!showPlaceholders() && await counted(shelfAsk({ placeholders: true }))) return 'hidden';
+        return await counted({}) ? 'none' : 'bare';
+    } catch {
+        return 'none';
+    }
+}
+
+// whether the open name is a placeholder: its reach says so, and while that is unread the book's own read does
+function openFlaggedPlaceholder() {
+    const u = usageMap.get(currentWorld);
+    return !!(u && !u.unread ? u.placeholder : openPlaceholder);
+}
+
+// the open book's whole reach; a null charName is an orphan link, skipped for display. Answers true when it let go of the book
 async function readOpenReach() {
     const name = currentWorld;
+    const wasPlaceholder = openFlaggedPlaceholder();
+    let u = null;
+    let gone = false;
+    if (name) {
+        try {
+            const resp = await CoreAPI.apiRequest(`/worlds/${encodeURIComponent(name)}/usage`, 'GET');
+            if (resp.ok) u = await resp.json();
+            else gone = resp.status === 404;
+        } catch (e) {
+            console.warn('[Lorebooks] reach read failed', e);
+        }
+    }
+    // swapped once answered: the list's question reads the open book's placeholder flag off it meanwhile
+    if (name !== currentWorld) return;
+    // a placeholder goes with its last binding, and the pane lets go of it; a book deleted elsewhere keeps the edits it holds
+    if (gone && wasPlaceholder && !dirty) {
+        leaveOpenBook();
+        renderEmptyContent();
+        wentPlaceholder = name;
+        CoreAPI.showToast(`The placeholder "${name}" is gone: nothing links it any more.`, 'info', 5000);
+        return true;
+    }
     usageMap = new Map();
     linkedMap = new Map();
     chatBoundMap = new Map();
-    if (!name) return;
-    let u = null;
-    try {
-        const resp = await CoreAPI.apiRequest(`/worlds/${encodeURIComponent(name)}/usage`, 'GET');
-        if (resp.ok) u = await resp.json();
-    } catch (e) {
-        console.warn('[Lorebooks] reach read failed', e);
-    }
-    if (!u || name !== currentWorld) return;
+    // a reach that could not be read keeps the one fact the pane and the list turn on: a placeholder is still drawn as one
+    if (!u && wasPlaceholder && !gone) usageMap.set(name, { placeholder: true, unread: true });
+    if (!u) return false;
     usageMap.set(name, u);
     const chars = (u.chars || []).filter(c => c.name != null).map(c => ({ id: c.id, name: c.name, char: null }));
     if (chars.length) linkedMap.set(name, chars);
     const chats = (u.chats || []).map(c => ({ id: c.id, charId: c.charId, charName: c.charName, char: null, name: c.name }));
     if (chats.length) chatBoundMap.set(name, chats);
+    return false;
+}
+
+// the reach read again on the strip's Retry: the strip alone is drawn again, so a field being typed in is never rebuilt
+async function retryOpenReach() {
+    await refreshUsage();
+    if (!currentWorld) return;
+    // a placeholder's body lists its sources off the reach, and holds no field
+    if (openIsPlaceholder()) { renderEditor(); return; }
+    const strip = document.querySelector('#lbContent .lb-bindings');
+    if (strip) strip.outerHTML = renderBindingsStrip();
+}
+
+// the editor lets go of the open book: deleted, or a placeholder that went with its last binding
+function leaveOpenBook() {
+    entryCountCache.delete(currentWorld);
+    currentWorld = null;
+    workingWorld = null;
+    dirty = false;
+    openPlaceholder = false;
+    usageMap = new Map();
+    linkedMap = new Map();
+    chatBoundMap = new Map();
+}
+
+// what an unbind leaves: a book stays, a placeholder goes with the last binding it has
+function unbindTail(kept, taking = 1) {
+    const last = openFlaggedPlaceholder() && openReachTotal() === taking;
+    return last ? 'It is a placeholder with no book, so it goes with its last link.' : kept;
 }
 
 // a character deleted while open leaves the reach and the picker: picks drop it and its chats, each list re-reads
@@ -443,16 +549,16 @@ function entryCountOf(world) {
     return Number.isFinite(world.entryCount) ? world.entryCount : null;
 }
 
-// A book's reach per kind, off the shelf's counts.
-function reachOf(fileId) {
-    const c = countsMap.get(fileId);
-    const chars = c?.chars || 0, chats = c?.chats || 0, personas = c?.personas || 0, global = !!c?.global;
-    return { chars, chats, global, personas, total: chars + chats + personas + (global ? 1 : 0) };
+// The open book's bindings counted, off its reach; its list row's counts when the reach is unread.
+function openReachTotal() {
+    const u = usageMap.get(currentWorld);
+    if (u && !u.unread) return (u.chars || []).length + (u.chats || []).length + (u.personas || []).length + (u.global ? 1 : 0);
+    const row = shelf.rowOf(currentWorld);
+    return row ? row.chars + row.chats + row.personas + (row.global ? 1 : 0) : 0;
 }
 
-// The per-kind chip run, shared by the sidebar rows and the mobile details toggle.
-function reachChipsHtml(fileId) {
-    const r = reachOf(fileId);
+// A list row's per-kind chip run, off the counts the row carries.
+function reachChipsHtml(r) {
     const chips = [];
     if (r.chars) chips.push(`<span class="lb-reach-chip" title="${r.chars} linked character${r.chars === 1 ? '' : 's'}"><i class="fa-solid fa-user"></i>${r.chars}</span>`);
     if (r.chats) chips.push(`<span class="lb-reach-chip" title="${r.chats} bound chat${r.chats === 1 ? '' : 's'}"><i class="fa-solid fa-comment"></i>${r.chats}</span>`);
@@ -472,56 +578,6 @@ function setWorldFacet(facet) {
 // WORLD LIST (SIDEBAR)
 // ========================================
 
-// The search's carrier hits, for the query they were asked with: world name -> the names that matched
-let carrierHits = { q: '', byWorld: new Map() };
-let _carrierTimer = null;
-let _carrierSeq = 0;
-
-// who a book binds is the server's answer (name prefix via the indexes), asked once typing settles
-function scheduleCarrierSearch() {
-    clearTimeout(_carrierTimer);
-    const q = worldSearch.trim().toLowerCase();
-    if (!q) { _carrierSeq++; carrierHits = { q: '', byWorld: new Map() }; return; }
-    _carrierTimer = setTimeout(() => searchCarriers(q), 250);
-}
-
-async function searchCarriers(q) {
-    const seq = ++_carrierSeq;
-    let rows = null;
-    try {
-        const resp = await CoreAPI.apiRequest(`/world-carriers?prefix=${encodeURIComponent(q)}`, 'GET');
-        if (resp.ok) rows = await resp.json();
-    } catch { /* the book-name match alone stands */ }
-    if (seq !== _carrierSeq || q !== worldSearch.trim().toLowerCase()) return;
-    carrierHits = { q, byWorld: new Map((Array.isArray(rows) ? rows : []).map(r => [r.name, r.matches || []])) };
-    renderWorldList();
-}
-
-// carrier names of ANY kind matching the query, for "I know the character, chat or persona, not the book"
-function matchedNamesFor(fileId, q) {
-    if (!q || carrierHits.q !== q) return [];
-    return carrierHits.byWorld.get(fileId) || [];
-}
-
-function worldMatchesQuery(w, q) {
-    if (!q) return true;
-    // Match on file_id only: ST identifies + displays world files by filename, not the (often stale)
-    // internal JSON "name" field, so we mirror that everywhere.
-    if (w.file_id.toLowerCase().includes(q)) return true;
-    return matchedNamesFor(w.file_id, q).length > 0;
-}
-
-function worldMatchesFacet(w) {
-    if (worldFacet === 'all') return true;
-    const r = reachOf(w.file_id);
-    if (worldFacet === 'chars') return r.chars > 0;
-    if (worldFacet === 'chats') return r.chats > 0;
-    if (worldFacet === 'global') return r.global;
-    if (worldFacet === 'personas') return r.personas > 0;
-    if (worldFacet === 'unbound') return r.total === 0;
-    return true;
-}
-
 // placeholders hide behind the ghost chip (the lore panel's switch too, so read at every use); name checks still see them
 function showPlaceholders() {
     return CoreAPI.getSetting('loreShowPlaceholders') === true;
@@ -540,100 +596,104 @@ function togglePlaceholders() {
     renderWorldList();
 }
 
-function filteredSortedWorlds() {
-    const q = worldSearch.trim().toLowerCase();
-    // The open book stays listed even when it is a placeholder being hidden: the shelf
-    // must never lose the row the editor is standing on.
-    const placeholders = showPlaceholders();
-    let list = worldsList.filter(w => (placeholders || !w.placeholder || w.file_id === currentWorld) && worldMatchesFacet(w) && worldMatchesQuery(w, q));
-    switch (worldSort) {
-        case 'name_desc':
-            list.sort((a, b) => b.file_id.localeCompare(a.file_id)); break;
-        case 'entries':
-            list.sort((a, b) => (entryCountOf(b) ?? -1) - (entryCountOf(a) ?? -1)); break;
-        case 'linked':
-            list.sort((a, b) => reachOf(b.file_id).total - reachOf(a.file_id).total || a.file_id.localeCompare(b.file_id)); break;
-        case 'created_desc':
-            list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.file_id.localeCompare(b.file_id)); break;
-        case 'created_asc':
-            list.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.file_id.localeCompare(b.file_id)); break;
-        case 'modified_desc':
-            list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.file_id.localeCompare(b.file_id)); break;
-        case 'modified_asc':
-            list.sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0) || a.file_id.localeCompare(b.file_id)); break;
-        default:
-            list.sort((a, b) => a.file_id.localeCompare(b.file_id));
-    }
-    return list;
-}
-
-function renderWorldList() {
-    const listEl = document.getElementById('lbWorldList');
-    if (!listEl) return;
-    // the chip says what the list it governs is painted under, whichever surface last set it
-    syncPlaceholderChip();
-
-    const list = filteredSortedWorlds();
-    let html = '';
-
+// what leads the rows and is none: the new book's name box, a shelf unread, why a list is empty
+function shelfLeadHtml() {
     if (creatingNew) {
-        html += `
+        return `
             <div class="lb-newbook-row">
                 <i class="fa-solid fa-book"></i>
                 <input type="search" id="lbNewNameInput" class="lb-newbook-input" placeholder="Lorebook name..." autocomplete="one-time-code" data-escape-own>
             </div>`;
     }
+    if (shelfState === 'failed') return `<div class="lb-list-empty">Could not load your lorebooks.<br>${retryButtonHtml('shelf-retry')}</div>`;
+    if (shelfState !== 'read' || shelf.view.total) return '';
+    const FACET_EMPTY = {
+        chars: 'No books bound to a character yet.',
+        chats: 'No books bound to a chat yet.',
+        global: 'No global books yet.',
+        personas: 'No books bound to a persona yet.',
+        unbound: 'Every book is bound somewhere.',
+    };
+    if (shelfEmpty === 'bare') return `<div class="lb-list-empty">No lorebooks yet.<br>Create or import one to start.</div>`;
+    // the chip only explains an empty shelf when it is what emptied it
+    if (shelfEmpty === 'hidden') return `<div class="lb-list-empty">Only placeholder books here.<br>The ghost chip shows them.</div>`;
+    return worldSearch.trim()
+        ? `<div class="lb-list-empty">No matches for "${esc(worldSearch)}".</div>`
+        : `<div class="lb-list-empty">${FACET_EMPTY[worldFacet] || 'No lorebooks here.'}</div>`;
+}
 
+// a row not read yet, in a row's own box: the list never changes height under its reader
+const HOLE_ROW_HTML = `
+    <button class="lb-world-row lorebook-link-row is-hole" disabled aria-label="Loading">
+        <i class="fa-solid fa-book lb-world-icon"></i>
+        <span class="lb-world-info">
+            <span class="lb-world-name"><span class="cl-skeleton-line"></span></span>
+            <span class="lb-world-meta"><span class="cl-skeleton-line"></span></span>
+        </span>
+    </button>`;
+
+function worldRowHtml(w) {
     const q = worldSearch.trim().toLowerCase();
-    if (shelfState === 'failed' && !creatingNew) {
-        html += `<div class="lb-list-empty">Could not load your lorebooks.<br>${retryButtonHtml('shelf-retry')}</div>`;
-    } else if (list.length === 0 && !creatingNew) {
-        const FACET_EMPTY = {
-            chars: 'No books bound to a character yet.',
-            chats: 'No books bound to a chat yet.',
-            global: 'No global books yet.',
-            personas: 'No books bound to a persona yet.',
-            unbound: 'Every book is bound somewhere.',
-        };
-        // the chip only explains an empty shelf when it is what emptied it
-        const hiddenByChip = !showPlaceholders() && worldsList.some(w => w.placeholder && w.file_id !== currentWorld && worldMatchesFacet(w) && worldMatchesQuery(w, q));
-        html += worldsList.length === 0
-            ? `<div class="lb-list-empty">No lorebooks yet.<br>Create or import one to start.</div>`
-            : hiddenByChip
-                ? `<div class="lb-list-empty">Only placeholder books here.<br>The ghost chip shows them.</div>`
-                : q
-                    ? `<div class="lb-list-empty">No matches for "${esc(worldSearch)}".</div>`
-                    : `<div class="lb-list-empty">${FACET_EMPTY[worldFacet] || 'No lorebooks here.'}</div>`;
+    const count = entryCountOf(w);
+    const active = w.file_id === currentWorld ? ' active current' : '';
+    // who carried a book into the search is said only when its own name did not (file_id: the name, never the doc's title)
+    const who = q && !w.file_id.toLowerCase().includes(q) ? esc(w.matches.join(', ')) : '';
+    const meta = w.placeholder ? 'placeholder, no book yet' : count === null ? '...' : `${count} ${count === 1 ? 'entry' : 'entries'}`;
+    const chips = reachChipsHtml(w);
+    return `
+        <button class="lb-world-row lorebook-link-row${active}${who ? ' char-match' : ''}" data-action="select-world" data-world="${esc(w.file_id)}" title="${esc(w.file_id)}">
+            ${bookIconHtml(rowLook(w), 'lb-world-icon')}
+            <span class="lb-world-info">
+                <span class="lb-world-name">${esc(w.file_id)}</span>
+                <span class="lb-world-meta"${who ? ` title="${who}"` : ''}>${esc(meta)}${who ? `<span class="lb-world-via"> · via ${who}</span>` : ''}</span>
+            </span>
+            ${chips ? `<span class="lb-world-reach">${chips}</span>` : ''}
+        </button>`;
+}
+
+function worldRowEl(w) {
+    const t = document.createElement('template');
+    t.innerHTML = w ? worldRowHtml(w) : HOLE_ROW_HTML;
+    return t.content.firstElementChild;
+}
+
+// a phone scrolls the sidebar (its tools bar hides and returns), a desktop the list
+const shelfScroller = () => (CoreAPI.isMobileMode() ? document.querySelector('#lorebookModal .lb-sidebar') : document.getElementById('lbWorldList'));
+
+// the list drawn from the rows held, each built again: the open book, a count or a look may have moved
+function paintShelf() {
+    const lead = document.getElementById('lbWorldLead');
+    const rowsEl = document.getElementById('lbWorldRows');
+    if (!lead || !rowsEl) return;
+    // the chip says what the list it governs is painted under, whichever surface last set it
+    syncPlaceholderChip();
+    // a name being typed is never drawn over
+    if (!(creatingNew && document.getElementById('lbNewNameInput'))) {
+        lead.innerHTML = shelfLeadHtml();
+        if (creatingNew) document.getElementById('lbNewNameInput')?.focus();
     }
+    shelfList ||= CoreAPI.makeVirtualList(rowsEl, worldRowEl, { scroller: shelfScroller, onWindow: (start, end) => shelf.need(start, end) });
+    shelfList.update(shelf.view.rows, true);
+}
 
-    for (const w of list) {
-        const count = entryCountOf(w);
-        const active = w.file_id === currentWorld ? ' active current' : '';
-        // Only flag a carrier match when the query didn't already hit the book name (file_id).
-        const nameHit = q && w.file_id.toLowerCase().includes(q);
-        const nameHits = nameHit ? [] : matchedNamesFor(w.file_id, q);
-        const meta = w.placeholder ? 'placeholder, no book yet' : count === null ? '...' : `${count} ${count === 1 ? 'entry' : 'entries'}`;
-        const viaLine = nameHits.length
-            ? `<span class="lb-world-via" title="${esc(nameHits.join(', '))}">via ${esc(nameHits.join(', '))}</span>`
-            : '';
-        const chips = reachChipsHtml(w.file_id);
-        html += `
-            <button class="lb-world-row lorebook-link-row${active}${nameHits.length ? ' char-match' : ''}" data-action="select-world" data-world="${esc(w.file_id)}" title="${esc(w.file_id)}">
-                <i class="fa-solid fa-book lb-world-icon"></i>
-                <span class="lb-world-info">
-                    <span class="lb-world-name">${esc(w.file_id)}</span>
-                    <span class="lb-world-meta">${esc(meta)}</span>
-                    ${viaLine}
-                </span>
-                ${chips ? `<span class="lb-world-reach">${chips}</span>` : ''}
-            </button>`;
-    }
+function renderWorldList() {
+    if (!document.getElementById('lbWorldList')) return;
+    // a question the rows on screen were not asked under is asked; they stay until its answer lands
+    if (shelfKey() !== shelfAsked) void readShelf();
+    paintShelf();
+}
 
-    listEl.innerHTML = html;
-
-    if (creatingNew) {
-        const input = document.getElementById('lbNewNameInput');
-        input?.focus();
+// the open book's row brought into view on a desktop; a phone's list stays where its reader left it
+async function revealOpenWorld() {
+    const name = currentWorld;
+    if (!name || CoreAPI.isMobileMode()) return;
+    try {
+        const at = await shelf.placeOf(name);
+        if (at === null || !(await shelf.rowAt(at)) || name !== currentWorld) return;
+        shelfList?.update(shelf.view.rows);
+        shelfList?.reveal(at, 'center');
+    } catch (e) {
+        console.warn('[Lorebooks] the open book was not found in the list', e);
     }
 }
 
@@ -658,7 +718,7 @@ function renderEmptyContent() {
            </div>`;
         return;
     }
-    el.innerHTML = worldsList.length === 0
+    el.innerHTML = shelfEmpty === 'bare'
         ? `<div class="lb-empty">
                 <i class="fa-solid fa-book-atlas"></i>
                 <p>You don't have any lorebooks yet.</p>
@@ -685,15 +745,17 @@ function adoptWorldData(fileId, data) {
     }
     originalSnapshot = JSON.stringify(workingWorld);
     dirty = false;
+    wentPlaceholder = null;
 }
 
 // the open book written elsewhere re-reads in place, keeping the view (expanded, search, sort, scroll)
 async function reloadOpenWorld() {
     const fileId = currentWorld;
-    const data = await CoreAPI.getWorldInfoData(fileId);
+    const book = await CoreAPI.getWorldInfoData(fileId, { whole: true });
     // the read was out while the reader could type: the house rule is asked again on its answer
-    if (!data || currentWorld !== fileId || heldByEdits()) return;
-    adoptWorldData(fileId, data);
+    if (!book || currentWorld !== fileId || heldByEdits()) return;
+    adoptWorldData(fileId, book.data);
+    openPlaceholder = book.placeholder;
     const el = document.getElementById('lbContent');
     const top = el?.scrollTop ?? 0;
     renderEditor();
@@ -742,14 +804,15 @@ async function selectWorld(fileId) {
 
     // No loader on switch: the load is sub-second, so the previous content simply stays until
     // the editor re-renders, which is smoother than flashing a spinner.
-    const data = await CoreAPI.getWorldInfoData(fileId);
-    if (!data) {
+    const book = await CoreAPI.getWorldInfoData(fileId, { whole: true });
+    if (!book) {
         CoreAPI.showToast('Failed to load lorebook', 'error');
         renderEmptyContent();
         return;
     }
-    adoptWorldData(fileId, data);
-    await readOpenReach();
+    adoptWorldData(fileId, book.data);
+    openPlaceholder = book.placeholder;
+    if (await readOpenReach()) return;
     expandedUids.clear();
     advancedUids.clear();
     entrySearch = '';
@@ -775,24 +838,31 @@ async function selectWorld(fileId) {
 function lbNavAllowed() {
     const modal = document.getElementById('lorebookModal');
     if (!modal || modal.classList.contains('hidden')) return false;
-    if (document.querySelector('.cl-modal.visible, .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), #clContextMenu.visible')) return false;
+    if (document.querySelector('.cl-modal.visible, .confirm-modal:not(.hidden), .cl-confirm-overlay:not(.hidden), #clContextMenu.visible, #clIconPicker')) return false;
     const cm = document.getElementById('charModal');
     if (cm && !cm.classList.contains('hidden')) return false;
     return true;
 }
 
-// up/down load the prev/next book (clamped); selectWorld owns the unsaved-edits guard
-function moveActiveWorld(dir) {
-    const worlds = filteredSortedWorlds();
-    if (!worlds.length) return;
-    let idx = worlds.findIndex(w => w.file_id === currentWorld);
-    if (idx === -1) idx = dir > 0 ? 0 : worlds.length - 1;
-    else idx = Math.max(0, Math.min(worlds.length - 1, idx + dir));
-    const target = worlds[idx];
-    if (!target || target.file_id === currentWorld) return;
-    Promise.resolve(selectWorld(target.file_id)).then(() => {
-        document.querySelector('#lbWorldList .lb-world-row.active')?.scrollIntoView({ block: 'nearest' });
-    });
+let worldMoving = false;
+
+// up/down load the prev/next book of the list as asked (clamped), its window read first; selectWorld owns the unsaved-edits guard
+async function moveActiveWorld(dir) {
+    const total = shelf.view.total;
+    if (!total || worldMoving) return;
+    worldMoving = true;
+    try {
+        const at = currentWorld ? await shelf.placeOf(currentWorld) : null;
+        const to = at === null ? (dir > 0 ? 0 : total - 1) : Math.max(0, Math.min(total - 1, at + dir));
+        const target = await shelf.rowAt(to);
+        if (!target || target.file_id === currentWorld) return;
+        await selectWorld(target.file_id);
+        if (currentWorld === target.file_id) shelfList?.reveal(to, 'nearest');
+    } catch (e) {
+        console.warn('[Lorebooks] the next book could not be read', e);
+    } finally {
+        worldMoving = false;
+    }
 }
 
 // ========================================
@@ -827,32 +897,40 @@ function sortedEntries() {
 function renderEditor() {
     const el = document.getElementById('lbContent');
     if (!el || !workingWorld) return;
+    // the redraw takes the picker's anchor away, and the book under it may be another
+    const picking = !!document.getElementById('clIconPicker');
+    iconApi()?.closeIconPicker();
 
+    // a placeholder is no book yet, and nothing of a book is offered on it: a look or a note saved would make it one
+    const placeholder = openIsPlaceholder();
     const entries = sortedEntries();
     const total = Object.keys(workingWorld.entries).length;
-    const displayName = currentWorld; // the filename (file_id) is the canonical name, matching ST
+    const displayName = currentWorld; // the book's name is its key, never the doc's own "name"
 
     el.innerHTML = `
         <div class="lb-editor">
             <div class="lb-editor-head">
                 <div class="lb-editor-title-row">
+                    ${placeholder
+                        ? `<span class="lb-icon-btn lb-book-icon-btn lb-book-icon-ghost" aria-hidden="true"><i class="fa-solid fa-ghost"></i></span>`
+                        : `<button class="lb-icon-btn lb-book-icon-btn" data-action="pick-icon" title="Change icon" aria-label="Change icon">${bookIconHtml(bookLook())}</button>`}
                     <h3 class="lb-editor-title" id="lbWorldTitle" title="${esc(displayName)}">${esc(displayName)}</h3>
                     <div class="lb-editor-actions">
                         <button class="lb-icon-btn lb-action-desktop" data-action="rename-world" title="Rename"><i class="fa-solid fa-pen"></i></button>
-                        <button class="lb-icon-btn lb-action-desktop" data-action="duplicate-world" title="Duplicate"><i class="fa-solid fa-clone"></i></button>
-                        <button class="lb-icon-btn lb-action-desktop" data-action="export-world" title="Export JSON"><i class="fa-solid fa-file-export"></i></button>
+                        ${placeholder ? '' : `<button class="lb-icon-btn lb-action-desktop" data-action="duplicate-world" title="Duplicate"><i class="fa-solid fa-clone"></i></button>
+                        <button class="lb-icon-btn lb-action-desktop" data-action="export-world" title="Export JSON"><i class="fa-solid fa-file-export"></i></button>`}
                         <button class="lb-icon-btn danger lb-action-desktop" data-action="delete-world" title="Delete"><i class="fa-solid fa-trash"></i></button>
                         <button class="lb-icon-btn lb-action-mobile" data-action="editor-overflow" aria-label="More actions" title="More"><i class="fa-solid fa-ellipsis-vertical"></i></button>
                     </div>
                 </div>
                 <div class="lb-editor-meta">
-                    <span class="lb-meta-pill"><i class="fa-solid fa-list"></i> ${total} ${total === 1 ? 'entry' : 'entries'}</span>
+                    <span class="lb-meta-pill">${placeholder ? '<i class="fa-solid fa-ghost"></i> Placeholder, no book yet' : `<i class="fa-solid fa-list"></i> ${total} ${total === 1 ? 'entry' : 'entries'}`}</span>
                 </div>
                 ${renderBindingsStrip()}
-                ${renderBookNote()}
+                ${placeholder ? '' : renderBookNote()}
             </div>
 
-            <div class="lb-entries-toolbar">
+            ${placeholder ? placeholderBodyHtml() : `<div class="lb-entries-toolbar">
                 <div class="lb-search-wrap">
                     <i class="fa-solid fa-magnifying-glass"></i>
                     <input type="search" id="lbEntrySearch" class="cl-input" placeholder="Search entries..." value="${esc(entrySearch)}" autocomplete="off">
@@ -877,12 +955,55 @@ function renderEditor() {
 
             <div class="lb-entries" id="lbEntries">
                 ${entries.length ? entries.map(e => renderEntryRow(e)).join('') : renderNoEntries(total)}
-            </div>
+            </div>`}
         </div>`;
 
     const sortSel = document.getElementById('lbEntrySort');
     if (sortSel) CoreAPI.initCustomSelect(sortSel);
     growVisibleContentFields(); // fit each open entry's content field to its text
+    // a closed picker's focus goes to its icon, never to the page
+    if (picking) el.querySelector('[data-action="pick-icon"]')?.focus({ preventScroll: true });
+}
+
+// the open name is drawn as a placeholder while it is one and holds nothing a book would
+function openIsPlaceholder() {
+    return openFlaggedPlaceholder() && !dirty && !Object.keys(workingWorld?.entries || {}).length;
+}
+
+// a placeholder's body: the book a linked character carries first, then a file or an empty start
+function placeholderBodyHtml() {
+    const u = usageMap.get(currentWorld);
+    const sources = Array.isArray(u?.sources) ? u.sources : [];
+    const rows = sources.map(s => {
+        const other = s.book && s.book.toLowerCase() !== currentWorld.toLowerCase() ? `, named "${esc(s.book)}"` : '';
+        return `
+                    <div class="lb-placeholder-source">
+                        <img class="lb-link-avatar" src="${esc(CoreAPI.getCharacterAvatarSmallThumbUrl(s.id))}" alt="" loading="lazy">
+                        <span class="lb-placeholder-source-text">
+                            <span class="lb-link-name">${esc(s.name || 'A character')}</span>
+                            <span class="lb-placeholder-source-meta"${other ? ` title="${esc(s.book)}"` : ''}>${s.entries} ${s.entries === 1 ? 'entry' : 'entries'}${other}</span>
+                        </span>
+                        <button class="lb-add-entry-btn" data-action="fill-from-char" data-char-id="${esc(s.id)}"><i class="fa-solid fa-file-import"></i> Import</button>
+                    </div>`;
+    }).join('');
+    const lead = sources.length > 1 ? 'These linked characters carry a book of their own. Import one to fill this name.'
+        : sources.length ? 'A linked character carries a book of its own. Import it to fill this name.'
+        : u?.unread ? 'What links it could not be read just now.'
+        : 'Nothing linked to it carries a book to import.';
+    return `
+            <div class="lb-entries" id="lbEntries">
+                <div class="lb-placeholder">
+                    <i class="fa-solid fa-ghost"></i>
+                    <p class="lb-placeholder-lead">No lorebook of this name yet.</p>
+                    <p>${lead}</p>
+                    ${rows ? `<div class="lb-placeholder-sources">${rows}</div>` : ''}
+                    ${u?.moreSources ? '<p>More linked characters carry one. Open a character to import its own.</p>' : ''}
+                    <div class="lb-empty-actions">
+                        <button class="lb-import-btn" data-action="fill-from-file"><i class="fa-solid fa-file-import"></i> Import a File</button>
+                        <button class="lb-import-btn" data-action="fill-empty"><i class="fa-solid fa-feather"></i> Start It Empty</button>
+                    </div>
+                </div>
+            </div>`;
 }
 
 function renderNoEntries(total) {
@@ -926,6 +1047,44 @@ function commitBookNote(cancel = false) {
     renderEditor();
 }
 
+// The book's own icon and colour: the app's values in the doc (extensions.cl), saved with the book as the note is
+
+const iconApi = () => CoreAPI.getModule('context-menu');
+// a doc and a list row come from anywhere: only an icon name and a hex are drawn
+const lookOf = (v) => ({ icon: iconApi()?.iconName(v?.icon) || '', color: iconApi()?.iconColor(v?.color) || '' });
+const bookLook = () => lookOf(workingWorld?.extensions?.cl);
+// the open book's row shows what the editor holds, saved or not
+const rowLook = (w) => (w.file_id === currentWorld && workingWorld ? bookLook() : lookOf(w));
+const bookIconHtml = (look, cls = '') => `<i class="fa-solid ${look.icon || 'fa-book'}${cls ? ` ${cls}` : ''}"${look.color ? ` style="color:${look.color}"` : ''}></i>`;
+
+function pickBookIcon(btn) {
+    const api = iconApi();
+    const look = bookLook();
+    api?.pickIcon({
+        anchor: btn, icon: look.icon, none: 'The plain book', colors: api.ICON_COLORS, color: look.color, search: true, label: 'Lorebook icon',
+        onIcon: (icon) => setBookLook({ icon }),
+        onColor: (color) => setBookLook({ color }),
+    });
+}
+
+function setBookLook(patch) {
+    if (!workingWorld) return;
+    const had = 'extensions' in workingWorld;
+    const cl = { ...(workingWorld.extensions?.cl || {}), ...patch };
+    for (const key of ['icon', 'color']) if (!cl[key]) delete cl[key];
+    // a look given up leaves no empty key behind, as a blank note leaves none
+    const extensions = { ...(workingWorld.extensions || {}) };
+    if (Object.keys(cl).length) extensions.cl = cl; else delete extensions.cl;
+    if (had || Object.keys(extensions).length) workingWorld.extensions = extensions; else delete workingWorld.extensions;
+    markDirty();
+    // painted in place: a redraw of the editor would take the open picker's anchor away
+    const look = bookLook();
+    const btn = document.querySelector('#lbContent [data-action="pick-icon"]');
+    if (btn) btn.innerHTML = bookIconHtml(look);
+    const rowIcon = [...document.querySelectorAll('#lbWorldList [data-action="select-world"]')].find(r => r.dataset.world === currentWorld)?.querySelector('.lb-world-icon');
+    if (rowIcon) rowIcon.outerHTML = bookIconHtml(look, 'lb-world-icon');
+}
+
 // The bindings strip: the book's whole reach, every kind editable in place
 
 function bindGroupHtml(icon, label, chipsHtml, addHtml) {
@@ -940,6 +1099,12 @@ function renderBindingsStrip() {
     // One row's worth per group; the +N more chip opens the manage view for the rest.
     const BIND_CHIP_CAP = 4;
     const u = usageMap.get(currentWorld);
+    // a reach that could not be read says nothing of the bindings: drawn as none, the global switch read Off and every tap added
+    if (!u || u.unread) return `
+        <div class="lb-bindings lb-bindings-unread">
+            <span>What this lorebook is bound to could not be read.</span>
+            ${retryButtonHtml('reach-retry')}
+        </div>`;
     const links = linkedMap.get(currentWorld) || [];
     const charChips = links.slice(0, BIND_CHIP_CAP).map(l => `
         <span class="lb-linked-chip" title="Linked to ${esc(l.name)}">
@@ -1437,9 +1602,8 @@ async function confirmDiskDivergence(name) {
     const diskStr = stableStringify(disk);
     if (diskStr === diskSnapshot) return true;
     if (diskStr === '{"entries":{}}') {
-        // fresh list, not the cached worldsList: that still holds the deleted book; an unread list is unknown, so it asks
-        const files = await CoreAPI.listWorldInfoFiles({ placeholders: 'all' }).catch(() => null);
-        if (files && !files.some(w => String(w.file_id || '').toLowerCase() === name.toLowerCase())) return true;
+        // asked of the server, not the rows held: those may still show a deleted book; an unread answer is unknown, so it asks
+        if (await shelfNameTaken(name) === null) return true;
     }
     return CoreAPI.showConfirm({
         title: 'Lorebook changed on disk',
@@ -1456,6 +1620,9 @@ async function putWorkingCopy(name) {
     const sent = JSON.stringify(working);
     const body = JSON.parse(sent);
     if (!(await CoreAPI.saveWorldInfoData(name, body, 'lorebook-manager'))) return null;
+    // the list's row keeps the saved look once another book is opened
+    const row = shelf.rowOf(name);
+    if (row) Object.assign(row, lookOf(body.extensions?.cl));
     // a book closed or switched while the write was out keeps its own snapshots
     if (workingWorld === working) {
         originalSnapshot = sent;
@@ -1486,6 +1653,8 @@ async function saveWorld() {
         entryCountCache.set(world, Object.keys(sent.entries || {}).length);
         updateSaveButton();
         renderWorldList();
+        // the order the list is asked in may hold the book elsewhere now (its count, its last change)
+        void readShelf();
         CoreAPI.showToast('Lorebook saved.', 'success');
     } else {
         if (btn) btn.disabled = false;
@@ -1519,7 +1688,8 @@ async function commitCreate(name) {
         renderWorldList();
         return;
     }
-    if ((await takenWorldIds()).has(fileId.toLowerCase())) {
+    // asked first for the wording alone: the create is refused by the server whatever this answers
+    if (await shelfNameTaken(fileId)) {
         CoreAPI.showToast('A lorebook with that name already exists', 'warning');
         renderWorldList();
         return;
@@ -1529,6 +1699,7 @@ async function commitCreate(name) {
     if (made !== 'created') { CoreAPI.showToast('Failed to create lorebook', 'error'); renderWorldList(); return; }
     await refreshList();
     await selectWorld(fileId);
+    void revealOpenWorld();
     CoreAPI.showToast(`Created "${fileId}"`, 'success');
 }
 
@@ -1547,7 +1718,7 @@ function startRename() {
         done = true;
         const newName = sanitizeWorldName(input.value);
         if (!newName || newName === current) { renderEditor(); return; }
-        if (worldsList.some(w => w.file_id.toLowerCase() === newName.toLowerCase())) {
+        if (await shelfNameTaken(newName)) {
             CoreAPI.showToast('A lorebook with that name already exists', 'warning');
             renderEditor();
             return;
@@ -1563,19 +1734,24 @@ function startRename() {
 
 async function doRename(oldName, newName) {
     // Persist any pending edits into the new file as part of the rename copy.
-    if (dirty) {
+    if (dirty && currentWorld === oldName) {
         if (!(await confirmDiskDivergence(oldName))) { renderEditor(); return; }
         await putWorkingCopy(oldName);
     }
     // one server transaction moves the row, entries and every binding; a taken name is refused there
     const renamed = await CoreAPI.renameWorldInfo(oldName, newName, 'lorebook-manager');
     if (!renamed) { CoreAPI.showToast('Rename failed (is the name already taken?)', 'error'); renderEditor(); return; }
-    currentWorld = newName;
+    // the reader may have opened another book while the rename was out: that one stays the open book
+    const open = currentWorld === oldName;
+    if (open) currentWorld = newName;
     const swept = renamed.touched;
     const sweptNote = swept > 0 ? ` Re-pointed ${swept} binding${swept === 1 ? '' : 's'}.` : '';
 
     await refreshList({ keepSelection: true });
-    renderEditor();
+    if (open) {
+        renderEditor();
+        void revealOpenWorld();
+    }
     CoreAPI.showToast(`Renamed to "${newName}".${sweptNote}`, 'success', sweptNote ? 5000 : 3000);
 }
 
@@ -1584,9 +1760,8 @@ async function duplicateWorld() {
     // a no-op safety net: currentWorld is already sanitized and " (copy)" adds nothing illegal
     let name = sanitizeWorldName(`${currentWorld} (copy)`);
     let n = 2;
-    const taken = await takenWorldIds();
     const nextName = () => { name = sanitizeWorldName(`${currentWorld} (copy ${n++})`); };
-    while (taken.has(name.toLowerCase())) nextName();
+    while (await shelfNameTaken(name)) nextName();
     const data = await CoreAPI.getWorldInfoData(currentWorld);
     if (!data) { CoreAPI.showToast('Could not read source lorebook', 'error'); return; }
     // the server refuses a taken name; the next copy name is tried, a few times at most
@@ -1595,6 +1770,7 @@ async function duplicateWorld() {
     if (made !== 'created') { CoreAPI.showToast('Duplicate failed', 'error'); return; }
     await refreshList();
     await selectWorld(name);
+    void revealOpenWorld();
     CoreAPI.showToast(`Duplicated as "${name}"`, 'success');
 }
 
@@ -1607,10 +1783,14 @@ function exportWorld() {
 // the book's verbs a phone folds under the editor's kebab, on the context menu's list
 function openEditorOverflow(e, btn) {
     const r = btn.getBoundingClientRect();
-    CoreAPI.getModule('context-menu')?.showItems?.(e, [
-        { icon: 'fa-solid fa-pen', label: 'Rename', action: () => startRename() },
+    // a placeholder has nothing to copy or to export
+    const ofBook = openIsPlaceholder() ? [] : [
         { icon: 'fa-solid fa-clone', label: 'Duplicate', action: () => duplicateWorld() },
         { icon: 'fa-solid fa-file-export', label: 'Export JSON', action: () => exportWorld() },
+    ];
+    CoreAPI.getModule('context-menu')?.showItems?.(e, [
+        { icon: 'fa-solid fa-pen', label: 'Rename', action: () => startRename() },
+        ...ofBook,
         { icon: 'fa-solid fa-trash', label: 'Delete', className: 'danger', action: () => deleteWorld() },
     ], { x: r.left, y: r.bottom });
 }
@@ -1618,7 +1798,7 @@ function openEditorOverflow(e, btn) {
 async function deleteWorld() {
     if (!currentWorld) return;
     const deletedName = currentWorld;
-    const reach = reachOf(currentWorld).total;
+    const reach = openReachTotal();
 
     const ok = await CoreAPI.showConfirm({
         title: 'Delete lorebook?',
@@ -1639,10 +1819,7 @@ async function deleteWorld() {
     const swept = done.unbound || 0;
     const sweptNote = swept > 0 ? ` Removed ${swept} binding${swept === 1 ? '' : 's'}.` : '';
 
-    entryCountCache.delete(deletedName);
-    currentWorld = null;
-    workingWorld = null;
-    dirty = false;
+    leaveOpenBook();
     await refreshList();
     renderEmptyContent();
     CoreAPI.showToast(`Deleted "${deletedName}".${sweptNote}`, 'success', sweptNote ? 5000 : 3000);
@@ -1653,20 +1830,23 @@ async function deleteWorld() {
  * linked-lorebook list. The world file is untouched.
  */
 async function unlinkCharFromCurrentWorld(charId) {
-    if (!currentWorld || !charId) return;
-    const entry = (linkedMap.get(currentWorld) || []).find(l => l.id === charId);
+    const book = currentWorld;
+    if (!book || !charId) return;
+    const entry = (linkedMap.get(book) || []).find(l => l.id === charId);
     const charName = entry?.name || charId;
     const ok = await CoreAPI.showConfirm({
         title: 'Unlink character?',
-        message: `Unlink "${currentWorld}" from ${charName}? The lorebook is kept; only this character's link is removed.`,
+        message: `Unlink "${currentWorld}" from ${charName}? ${unbindTail("The lorebook is kept; only this character's link is removed.")}`,
         confirmLabel: 'Unlink',
         cancelLabel: 'Cancel',
         danger: true,
     });
     if (!ok) return;
-    const success = await CoreAPI.applyCharWorlds(charId, { remove: [currentWorld] });
+    const success = await CoreAPI.applyCharWorlds(charId, { remove: [book] });
     if (!success) { CoreAPI.showToast('Failed to unlink', 'error'); return; }
     await refreshUsage();
+    // a placeholder that went with this link was said by the pane, whichever read saw it go: one toast
+    if (wentPlaceholder === book) return;
     renderEditor();
     renderWorldList();
     CoreAPI.showToast(`Unlinked from ${charName}.`, 'success', 5000);
@@ -1677,19 +1857,21 @@ async function unlinkCharFromCurrentWorld(charId) {
  * @param {{id, charId, charName, char, name}} c - a bound-chat entry from chatBoundMap
  */
 async function unbindChatFromCurrentWorld(c) {
-    if (!currentWorld || !c?.id) return;
+    const book = currentWorld;
+    if (!book || !c?.id) return;
     const chatName = c.name || '';
     const ok = await CoreAPI.showConfirm({
         title: 'Unbind chat?',
-        message: `Unbind "${currentWorld}" from ${c.charName}'s chat "${chatName}"? The lorebook is kept; only this chat's binding is removed.`,
+        message: `Unbind "${currentWorld}" from ${c.charName}'s chat "${chatName}"? ${unbindTail("The lorebook is kept; only this chat's binding is removed.")}`,
         confirmLabel: 'Unbind',
         cancelLabel: 'Cancel',
         danger: true,
     });
     if (!ok) return;
-    const success = await CoreAPI.applyChatWorlds(c.id, { remove: [currentWorld], source: 'lorebook-manager' });
+    const success = await CoreAPI.applyChatWorlds(c.id, { remove: [book], source: 'lorebook-manager' });
     if (!success) { CoreAPI.showToast('Failed to unbind the lorebook from this chat', 'error'); return; }
     await refreshUsage();
+    if (wentPlaceholder === book) return;
     renderEditor();
     renderWorldList();
     CoreAPI.showToast(`Unbound from "${chatName}".`, 'success', 5000);
@@ -1697,14 +1879,16 @@ async function unbindChatFromCurrentWorld(c) {
 
 // the standing scopes; persona binds may be created here since it is picked by NAME (the chat panel refuses)
 async function toggleGlobalBinding() {
-    if (!currentWorld) return;
-    const on = !!usageMap.get(currentWorld)?.global;
-    const ok = await CoreAPI.applyGlobalWorlds(on ? { remove: [currentWorld] } : { add: [currentWorld] });
+    const name = currentWorld;
+    if (!name) return;
+    const on = !!usageMap.get(name)?.global;
+    const ok = await CoreAPI.applyGlobalWorlds(on ? { remove: [name] } : { add: [name] });
     if (!ok) { CoreAPI.showToast('Failed to change the global binding', 'error'); return; }
     await refreshUsage();
+    if (wentPlaceholder === name) return;
     renderEditor();
     renderWorldList();
-    CoreAPI.showToast(on ? `"${currentWorld}" is no longer global.` : `"${currentWorld}" is now active in every chat.`, 'success');
+    CoreAPI.showToast(on ? `"${name}" is no longer global.` : `"${name}" is now active in every chat.`, 'success');
 }
 
 // the personas not carrying the book, read at open, on the context menu's list under the +
@@ -1738,19 +1922,21 @@ async function bindPersona(personaId) {
 }
 
 async function unbindPersona(personaId) {
-    if (!currentWorld || !personaId) return;
-    const name = (usageMap.get(currentWorld)?.personas || []).find(p => p.id === personaId)?.name || 'this persona';
+    const book = currentWorld;
+    if (!book || !personaId) return;
+    const name = (usageMap.get(book)?.personas || []).find(p => p.id === personaId)?.name || 'this persona';
     const ok = await CoreAPI.showConfirm({
         title: 'Unbind persona?',
-        message: `Unbind "${currentWorld}" from ${name}? The lorebook is kept; only the persona binding is removed.`,
+        message: `Unbind "${currentWorld}" from ${name}? ${unbindTail('The lorebook is kept; only the persona binding is removed.')}`,
         confirmLabel: 'Unbind',
         cancelLabel: 'Cancel',
         danger: true,
     });
     if (!ok) return;
-    const success = await CoreAPI.applyPersonaWorlds(personaId, { remove: [currentWorld] });
+    const success = await CoreAPI.applyPersonaWorlds(personaId, { remove: [book] });
     if (!success) { CoreAPI.showToast('Failed to unbind', 'error'); return; }
     await refreshUsage();
+    if (wentPlaceholder === book) return;
     renderEditor();
     renderWorldList();
     CoreAPI.showToast(`Unbound from ${name}.`, 'success');
@@ -1760,43 +1946,40 @@ async function unbindPersona(personaId) {
 // IMPORT
 // ========================================
 
+// a parsed file's book as a native document, and the name it goes by; null when the file holds none
+function bookOfFile(json, baseName) {
+    // Native ST world file (entries object)
+    if (json && json.entries && !Array.isArray(json.entries) && typeof json.entries === 'object') return { native: json, name: json.name || baseName };
+    // Embedded character_book (entries array)
+    if (json && Array.isArray(json.entries)) return { native: convertCharacterBookToNative(json), name: json.name || baseName };
+    // Full V2/V3 card JSON: pull the embedded book
+    if (json?.data?.character_book?.entries) return { native: convertCharacterBookToNative(json.data.character_book), name: json.data.character_book.name || json.data?.name || baseName };
+    return null;
+}
+
 async function importFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     let imported = 0;
-    // one fresh fetch per batch; names created below join the set so the loop stays honest
-    const taken = await takenWorldIds();
     for (const file of files) {
         try {
             const text = await file.text();
             const json = JSON.parse(text);
             const baseName = file.name.replace(/\.json$/i, '').trim();
 
-            let native;
-            let name = baseName;
-            if (json && json.entries && !Array.isArray(json.entries) && typeof json.entries === 'object') {
-                // Native ST world file (entries object)
-                native = json;
-                name = json.name || baseName;
-            } else if (json && Array.isArray(json.entries)) {
-                // Embedded character_book (entries array)
-                native = convertCharacterBookToNative(json);
-                name = json.name || baseName;
-            } else if (json?.data?.character_book?.entries) {
-                // Full V2/V3 card JSON: pull the embedded book
-                native = convertCharacterBookToNative(json.data.character_book);
-                name = json.data.character_book.name || json.data?.name || baseName;
-            } else {
+            const read = bookOfFile(json, baseName);
+            if (!read) {
                 CoreAPI.showToast(`"${file.name}" is not a recognized lorebook`, 'warning');
                 continue;
             }
+            const { native, name } = read;
 
             // Use the name the server will store; fall back if it sanitizes to empty.
             const baseId = sanitizeWorldName(name) || sanitizeWorldName(baseName) || 'Imported Lorebook';
-            // Avoid clobbering an existing world silently (compare sanitized ids).
+            // A taken name steps to the next numbered one (the sanitized ids compared, by the server).
             let finalName = baseId;
             let n = 2;
-            while (taken.has(finalName.toLowerCase())) {
+            while (await shelfNameTaken(finalName)) {
                 finalName = sanitizeWorldName(`${baseId} (${n++})`);
             }
             // the server refuses a taken name the read missed; the next numbered name is tried
@@ -1805,11 +1988,7 @@ async function importFiles(fileList) {
                 finalName = sanitizeWorldName(`${baseId} (${n++})`);
                 made = await CoreAPI.createWorldInfoData(finalName, native);
             }
-            if (made === 'created') {
-                taken.add(finalName.toLowerCase());
-                imported++;
-                worldsList.push({ file_id: finalName, name: finalName, extensions: {} });
-            }
+            if (made === 'created') imported++;
         } catch (err) {
             console.error('[Lorebooks] Import failed for', file.name, err);
             CoreAPI.showToast(`Failed to import "${file.name}"`, 'error');
@@ -1843,7 +2022,8 @@ export async function promoteEmbeddedLorebook(charId, preferredName = '') {
     const wanted = String(preferredName || '').trim()
         || String(book.name || '').trim()
         || `${char.name || 'Character'}'s Lorebook`;
-    const placed = await importBookToShelf({ name: wanted, book, existingLabel: 'Link the Existing One', eventSource: 'promote-embedded', ownerCharId: charId });
+    // the server looks for the book under this very name, so no character of it is stripped
+    const placed = await importBookToShelf({ name: wanted, book, existingLabel: 'Link the Existing One', eventSource: 'promote-embedded', ownerCharId: charId, exactName: true });
     if (!placed) return null;
     const world = placed.world;
     const linkedExisting = placed.usedExisting;
@@ -1855,14 +2035,59 @@ export async function promoteEmbeddedLorebook(charId, preferredName = '') {
         return null;
     }
 
-    if (worldsList.length && !worldsList.some(w => w.file_id === world)) {
-        worldsList.push({ file_id: world, name: world, extensions: {} });
-    }
     document.dispatchEvent(new CustomEvent('cl-embedded-lore-resolved', { detail: { charId } }));
     CoreAPI.showToast(linkedExisting
         ? `Linked "${world}" to this character`
         : `Imported ${list.length} entr${list.length === 1 ? 'y' : 'ies'} into "${world}"`, 'success');
     return { world, entries: list.length, linkedExisting };
+}
+
+// ========================================
+// A PLACEHOLDER FILLED (a linked character's own book, a file, or an empty start)
+// ========================================
+
+// the open placeholder written as a book; the server refuses if it stopped being one, and the editor opens what is there
+async function fillOpenPlaceholder(doc, said) {
+    const name = currentWorld;
+    const made = await CoreAPI.createWorldInfoData(name, doc, { expect: 'placeholder', source: 'lorebook-manager' });
+    if (made === null) { CoreAPI.showToast('Could not write the lorebook', 'error'); return; }
+    if (currentWorld !== name) return;
+    await refreshUsage();
+    await reloadOpenWorld();
+    if (made === 'created') CoreAPI.showToast(said, 'success');
+    else CoreAPI.showToast(`"${name}" stopped being a placeholder meanwhile, so nothing was written.`, 'warning');
+}
+
+// the shelf's own import, under the placeholders name: it asks first when others link the name too
+async function fillFromCharacter(charId) {
+    const name = currentWorld;
+    if (!name || !charId) return;
+    await promoteEmbeddedLorebook(charId, name);
+    if (currentWorld !== name) return;
+    await refreshUsage();
+    await reloadOpenWorld();
+}
+
+function fillFromFile() {
+    const name = currentWorld;
+    if (!name) return;
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+    input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        if (!file || currentWorld !== name) return;
+        try {
+            const read = bookOfFile(JSON.parse(await file.text()), name);
+            const count = Object.keys(read?.native?.entries || {}).length;
+            if (!read) CoreAPI.showToast(`"${file.name}" is not a recognized lorebook`, 'warning');
+            else if (!count) CoreAPI.showToast('This lorebook has no entries to import', 'warning');
+            // a name the files own document holds follows the name it is written under
+            else await fillOpenPlaceholder(typeof read.native.name === 'string' ? { ...read.native, name } : read.native, `Imported ${count} entr${count === 1 ? 'y' : 'ies'} into "${name}"`);
+        } catch (err) {
+            console.error('[Lorebooks] Import failed for', file.name, err);
+            CoreAPI.showToast(`Failed to import "${file.name}"`, 'error');
+        }
+    });
+    input.click();
 }
 
 // ========================================
@@ -2404,7 +2629,7 @@ async function applyUnlinks() {
     const n = linkSelection.size;
     const ok = await CoreAPI.showConfirm({
         title: isChat ? 'Unbind selected chats?' : 'Unlink selected characters?',
-        message: `Remove "${esc(book)}" from ${n} ${isChat ? `chat${n === 1 ? '' : 's'}` : `character${n === 1 ? '' : 's'}`}?`,
+        message: `Remove "${book}" from ${n} ${isChat ? `chat${n === 1 ? '' : 's'}` : `character${n === 1 ? '' : 's'}`}?${book === currentWorld ? ` ${unbindTail('', n)}`.trimEnd() : ''}`,
         confirmLabel: isChat ? 'Unbind' : 'Unlink',
         cancelLabel: 'Cancel',
         danger: true,
@@ -2437,6 +2662,7 @@ async function applyUnlinks() {
 
     if (linkBook === book) closeLinkPicker();
     await refreshUsage();
+    if (wentPlaceholder === book) return;
     if (currentWorld) renderEditor();
     renderWorldList();
     bulkOutcomeToast(isChat
@@ -2448,47 +2674,6 @@ async function applyUnlinks() {
 // EVENTS
 // ========================================
 
-// app-bar float, never scroll-linked: scroll events lag the compositor, so pixel-tracking jitters
-function createToolbarAutoHide(getToolbar, getHeadH) {
-    let lastY = null, lastEl = null, downRun = 0, upRun = 0, hideTimer = 0;
-    const showFloat = (el) => {
-        clearTimeout(hideTimer); hideTimer = 0;
-        el.classList.remove('lb-toolbar-hidden');
-        el.classList.add('lb-pinned');
-    };
-    const hideFloat = (el, instant) => {
-        if (!el.classList.contains('lb-pinned')) return;
-        if (instant) { clearTimeout(hideTimer); hideTimer = 0; el.classList.remove('lb-pinned', 'lb-toolbar-hidden'); return; }
-        if (hideTimer) return;
-        el.classList.add('lb-toolbar-hidden');
-        hideTimer = setTimeout(() => { hideTimer = 0; el.classList.remove('lb-pinned', 'lb-toolbar-hidden'); }, 220);
-    };
-    return (y) => {
-        const toolbar = getToolbar();
-        if (!toolbar) return;
-        // A re-rendered toolbar node starts fresh (inline, runs reset).
-        if (toolbar !== lastEl) { lastEl = toolbar; lastY = null; downRun = 0; upRun = 0; clearTimeout(hideTimer); hideTimer = 0; }
-        const dy = lastY === null ? 0 : y - lastY;
-        lastY = y;
-        if (dy > 0) { downRun += dy; upRun = 0; } else if (dy < 0) { upRun -= dy; downRun = 0; }
-        const slotTop = getHeadH();
-        if (y <= slotTop) { hideFloat(toolbar, true); return; }  // natural slot at/below the top edge: pure inline
-        const floating = toolbar.classList.contains('lb-pinned');
-        if (!floating && y < slotTop + toolbar.offsetHeight) return;  // partially scrolled into view: let it move naturally
-        if (!floating && upRun > 8) showFloat(toolbar);
-        else if (floating && downRun > 16) hideFloat(toolbar, false);
-    };
-}
-
-function attachAutoHideToolbar(scrollEl, toolbarSel, headSel) {
-    if (!scrollEl) return;
-    const autoHide = createToolbarAutoHide(
-        () => scrollEl.querySelector(toolbarSel),
-        () => { const h = scrollEl.querySelector(headSel); return h ? h.offsetHeight : 48; },
-    );
-    scrollEl.addEventListener('scroll', () => autoHide(scrollEl.scrollTop), { passive: true });
-}
-
 function attachEvents() {
     const modal = document.getElementById('lorebookModal');
     if (!modal) return;
@@ -2497,8 +2682,8 @@ function attachEvents() {
     modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
     // Mobile: both the entries toolbar and the world-list tools bar auto-hide on scroll (sticky bars).
-    attachAutoHideToolbar(document.getElementById('lbContent'), '.lb-entries-toolbar', '.lb-editor-head');
-    attachAutoHideToolbar(modal.querySelector('.lb-sidebar'), '.lb-sidebar-tools', '.lb-sidebar-actions');
+    CoreAPI.attachAutoHideToolbar(document.getElementById('lbContent'), '.lb-entries-toolbar', '.lb-editor-head', { pinned: 'lb-pinned', leaving: 'lb-toolbar-hidden' });
+    CoreAPI.attachAutoHideToolbar(modal.querySelector('.lb-sidebar'), '.lb-sidebar-tools', '.lb-sidebar-actions', { pinned: 'lb-pinned', leaving: 'lb-toolbar-hidden' });
 
     // up/down walk the sidebar list; bails while typing or under a sub-modal (attachEvents runs once)
     document.addEventListener('keydown', (e) => {
@@ -2522,7 +2707,6 @@ function attachEvents() {
     document.getElementById('lbWorldSearch')?.addEventListener('input', (e) => {
         worldSearch = e.target.value;
         renderWorldList();
-        scheduleCarrierSearch();
     });
     document.getElementById('lbWorldSort')?.addEventListener('change', (e) => {
         worldSort = e.target.value;
@@ -2587,9 +2771,10 @@ function attachEvents() {
         renderLinkList();
     });
     // in-view rows repaint on scroll (one rAF); attach to both scrollers, only the active one fires
-    const linkAutoHide = createToolbarAutoHide(
+    const linkAutoHide = CoreAPI.createToolbarAutoHide(
         () => document.getElementById('lbLinkHead'),
         () => document.querySelector('#lbLinkModal .lb-link-body .lb-link-mode-hint')?.offsetHeight || 0,
+        { pinned: 'lb-pinned', leaving: 'lb-toolbar-hidden' },
     );
     const onLinkScroll = (e) => {
         const scroller = e.currentTarget;
@@ -2678,6 +2863,7 @@ function onContentClick(e) {
     switch (action) {
         case 'save': saveWorld(); break;
         case 'rename-world': startRename(); break;
+        case 'pick-icon': pickBookIcon(actionEl); break;
         case 'link-chars': openLinkPicker('characters'); break;
         case 'bind-chats': openLinkPicker('chats'); break;
         case 'manage-links': openLinkPicker(actionEl.dataset.kind === 'chats' ? 'chats' : 'characters', { manage: true }); break;
@@ -2757,9 +2943,13 @@ function onContentClick(e) {
             if (c) unbindChatFromCurrentWorld(c);
             break;
         }
+        case 'fill-from-char': void fillFromCharacter(actionEl.dataset.charId); break;
+        case 'fill-from-file': fillFromFile(); break;
+        case 'fill-empty': void fillOpenPlaceholder({ entries: {} }, `"${currentWorld}" is a lorebook now, with no entries yet.`); break;
         case 'empty-new': startCreate(); break;
         case 'empty-import': document.getElementById('lbImportInput')?.click(); break;
         case 'shelf-retry': void refreshList({ keepSelection: true }); break;
+        case 'reach-retry': void retryOpenReach(); break;
     }
 }
 
@@ -3885,7 +4075,12 @@ async function aiDoGenerate() {
     if (stagingTarget === 'new') {
         newName = sanitizeWorldName(document.getElementById('lbAiNewName')?.value || '');
         if (!newName) { CoreAPI.showToast('Enter a name for the new lorebook', 'warning'); document.getElementById('lbAiNewName')?.focus(); return; }
-        if (worldsList.some(w => w.file_id.toLowerCase() === newName.toLowerCase())) { CoreAPI.showToast('A lorebook with that name already exists', 'warning'); return; }
+        // the button waits out the ask: a second press would start a second run beside this one
+        const ask = document.getElementById('lbAiGenerateBtn');
+        if (ask) ask.disabled = true;
+        const taken = await shelfNameTaken(newName);
+        if (ask) ask.disabled = false;
+        if (taken) { CoreAPI.showToast('A lorebook with that name already exists', 'warning'); return; }
     } else if (!currentWorld) {
         CoreAPI.showToast('No lorebook open to add to; choose "New lorebook"', 'warning'); return;
     }
@@ -4223,7 +4418,7 @@ async function aiCommitStaging() {
 
     if (stagingTarget === 'new') {
         const name = stagingNewName;
-        if ((await takenWorldIds()).has(name.toLowerCase())) { CoreAPI.showToast('That name now exists; rename and retry', 'warning'); return; }
+        if (await shelfNameTaken(name)) { CoreAPI.showToast('That name now exists; rename and retry', 'warning'); return; }
         const made = await CoreAPI.createWorldInfoData(name, { entries: {} });
         if (made === 'exists') { CoreAPI.showToast('That name now exists; rename and retry', 'warning'); return; }
         if (made !== 'created') { CoreAPI.showToast('Could not create the lorebook', 'error'); return; }
@@ -4231,6 +4426,7 @@ async function aiCommitStaging() {
         // selectWorld's unsaved-edits guard can cancel the switch: then abort, never append to the wrong copy
         await selectWorld(name);
         if (currentWorld !== name) { CoreAPI.showToast('Switch cancelled; entries not added', 'info'); return; }
+        void revealOpenWorld();
     } else if (!currentWorld || !workingWorld) {
         CoreAPI.showToast('No lorebook open to add to', 'error'); return;
     }

@@ -29,6 +29,10 @@ export function init() {
         close: () => hide(),
         visible: isOpen,
     });
+    // the icon picker is on the page only while it is open, over the dialog it was opened from
+    window.registerOverlay?.({ id: 'clIconPicker', tier: 1, close: () => closeIconPicker({ focusAnchor: true }), visible: (el) => !!el });
+    // a layout switched live moves what it hung from
+    document.addEventListener('cl-mobile-mode-change', () => closeIconPicker());
 
     isInitialized = true;
     CoreAPI.debugLog('[ContextMenu] Module initialized');
@@ -79,6 +83,8 @@ function toFront() {
 
 // the one way the menu opens: its rows drawn, laid out unseen so its size can place it, then shown
 function open(items, x, y) {
+    // one popover at a time: a menu opened by a key leaves no picker beside it
+    closeIconPicker();
     toFront();
     renderMenu(items);
     menuElement.style.visibility = 'hidden';
@@ -348,11 +354,12 @@ function renderMenu(items) {
     });
 }
 
-/** Place a menu-shaped popover at a viewport point, kept on screen (opening upward when there is more room above). */
-export function placeMenu(el, x, y) {
+/** Place a popover at a viewport point, kept on screen, upward when above has more room; above: where an upward one ends (an anchor's top). */
+export function placeMenu(el, x, y, above = y) {
     const zoom = CoreAPI.uiZoom();
     x /= zoom;
     y /= zoom;
+    above /= zoom;
 
     el.style.left = '0';
     el.style.top = '0';
@@ -374,7 +381,7 @@ export function placeMenu(el, x, y) {
     
     let finalY;
     if (openUpward) {
-        finalY = Math.max(pad, y - menuHeight);
+        finalY = Math.max(pad, above - menuHeight);
         el.style.transformOrigin = 'bottom left';
     } else {
         finalY = y;
@@ -385,6 +392,195 @@ export function placeMenu(el, x, y) {
 
     el.style.left = `${finalX}px`;
     el.style.top = `${finalY}px`;
+}
+
+// ========================================
+// THE ICON PICKER
+// ========================================
+// one picker wherever a reader chooses an icon: a grid in the menu's look, a search over it when asked, a colour row when given
+
+// the colours a picker offers beside its icons; '' is no colour
+export const ICON_COLORS = Object.freeze(['', '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899']);
+const ICON_NAME_RE = /^fa-[a-z0-9-]+$/;
+const ICON_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+let _iconPick = null;    // the open picker: { el, anchor, onClose, toggle, place, watch }
+let _sheetIcons = null;  // every icon of the bundled sheet, read once
+const _iconAlso = new Map(); // an icon's every name on the sheet, where it has more than one: the search reads them
+
+/** An icon's bare name as the picker stores it ("fa-book"), or '' when the value is no icon name. */
+export function iconName(value) {
+    const name = String(value || '').split(/\s+/).filter(c => c && !/^fa-(solid|regular|brands)$|^fa[srb]?$/.test(c)).pop() || '';
+    return ICON_NAME_RE.test(name) ? name : '';
+}
+
+/** A colour as the picker stores it (a hex), or '' when the value is none. */
+export function iconColor(value) {
+    return ICON_COLOR_RE.test(String(value || '')) ? String(value) : '';
+}
+
+/** Every icon the bundled icon sheet draws, one bare name per glyph, in name order. */
+function sheetIcons() {
+    if (_sheetIcons) return _sheetIcons;
+    const names = new Set();
+    for (const sheet of document.styleSheets) {
+        if (!/fontawesome(\.min)?\.css/i.test(sheet.href || '')) continue;
+        let rules = [];
+        try { rules = sheet.cssRules; } catch { /* a sheet the page may not read */ }
+        for (const rule of rules) {
+            // a glyph's rule lists its aliases after its own name
+            const own = /^\.(fa-[a-z0-9-]+)::?before/.exec(rule.selectorText || '');
+            if (!own || !rule.style?.content) continue;
+            names.add(own[1]);
+            const all = rule.selectorText.match(/fa-[a-z0-9-]+(?=::?before)/g);
+            if (all.length > 1) _iconAlso.set(own[1], all.join(' '));
+        }
+    }
+    const list = [...names].sort();
+    // an unread sheet is not remembered: the next open reads again
+    if (list.length) _sheetIcons = list;
+    return list;
+}
+
+const iconWords = (name) => name.slice(3).replace(/-/g, ' ');
+
+/**
+ * Open the icon picker under an anchor; a pick of an icon closes it, a pick of a colour leaves it open.
+ * @param {{ anchor: HTMLElement, icons?: string[]|null, icon?: string, none?: string, colors?: string[]|null, color?: string, search?: boolean, label?: string, onIcon?: (name: string) => void, onColor?: (hex: string) => void, onClose?: () => void, toggle?: boolean }} opts icons: bare names, or none given for every icon of the sheet; none: the label of a "no icon" cell; colors: hexes, '' among them for no colour; toggle: false when the anchor is not the control that opens it
+ * @returns {HTMLElement|null} the picker, or null when there is nothing to pick from
+ */
+export function pickIcon({ anchor, icons = null, icon = '', none = '', colors = null, color = '', search = false, label = 'Icon', onIcon = null, onColor = null, onClose = null, toggle = true }) {
+    // a press on the control that opened it closes it
+    if (_iconPick?.toggle && _iconPick.anchor === anchor) { closeIconPicker({ focusAnchor: true }); return null; }
+    closeIconPicker();
+    const names = (icons || sheetIcons()).map(iconName).filter(Boolean);
+    if (!anchor || !names.length) return null;
+    const esc = CoreAPI.escapeHtml;
+    const current = iconName(icon);
+    let tint = iconColor(color);
+    const el = document.createElement('div');
+    el.className = 'cl-icon-picker';
+    el.id = 'clIconPicker';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', label);
+    // what the search reads beside the name: the sheet's other names for the icon, the label of the cell for none
+    const also = (name, words) => (name ? _iconAlso.get(name) : words.toLowerCase().replace(/\s+/g, '-')) || '';
+    // the current icon by any name the sheet gives it: a doc from elsewhere may hold another of them
+    const lit = (name) => name === current || (!!name && !!current && (_iconAlso.get(name) || '').split(' ').includes(current));
+    const cell = (name, words, glyph) => `<button type="button" role="option" tabindex="-1" aria-selected="${lit(name)}" class="cl-icon-picker-cell${lit(name) ? ' is-current' : ''}" data-icon="${name}"${also(name, words) ? ` data-also="${esc(also(name, words))}"` : ''} title="${esc(words)}" aria-label="${esc(words)}">${glyph}</button>`;
+    el.innerHTML = `${search ? '<input type="search" class="cl-input cl-icon-picker-search" placeholder="Search icons..." aria-label="Search icons" autocomplete="off" data-escape-own>' : ''}
+        <div class="cl-icon-picker-grid" role="listbox" aria-label="${esc(label)}">${none ? cell('', none, '<i class="fa-solid fa-xmark u-dim-30"></i>') : ''}${names.map(n => cell(n, iconWords(n), `<i class="fa-solid ${n}"></i>`)).join('')}</div>
+        <div class="cl-icon-picker-empty" hidden>No icon by that name</div>
+        ${colors ? `<div class="cl-icon-picker-colors" role="listbox" aria-label="Colour">${colors.map(c => { const hex = iconColor(c); const words = hex || 'No colour'; return `<button type="button" role="option" tabindex="-1" aria-selected="${hex === tint}" class="cl-icon-picker-swatch${hex ? '' : ' is-none'}${hex === tint ? ' is-current' : ''}" data-color="${hex}" title="${words}" aria-label="${words}"${hex ? ` style="--swatch: ${hex}"` : ''}></button>`; }).join('')}</div>` : ''}`;
+    document.body.appendChild(el);
+    const grid = el.querySelector('.cl-icon-picker-grid');
+    const hues = el.querySelector('.cl-icon-picker-colors');
+    const field = el.querySelector('.cl-icon-picker-search');
+    const paint = () => { if (tint) grid.style.setProperty('color', tint); else grid.style.removeProperty('color'); };
+    paint();
+    // one Tab stop a part (the search, the icons, the colours): the arrows walk inside a part and cross between them
+    const stops = new Map();
+    const stopAt = (cell) => {
+        if (!cell) return null;
+        const was = stops.get(cell.parentElement);
+        if (was && was !== cell) was.tabIndex = -1;
+        cell.tabIndex = 0;
+        stops.set(cell.parentElement, cell);
+        return cell;
+    };
+    const firstShown = (list) => [...list.children].find(c => !c.hidden) || null;
+    const stopOf = (list) => (stops.get(list) && !stops.get(list).hidden ? stops.get(list) : stopAt(firstShown(list)));
+    stopAt(grid.querySelector('.is-current') || grid.children[0]);
+    if (hues) stopAt(hues.querySelector('.is-current') || hues.children[0]);
+    // under its anchor or, with no room there, above it, never over it; placed again when the window changes size
+    const place = () => { const r = anchor.getBoundingClientRect(); placeMenu(el, r.left, r.bottom + 2, r.top - 2); };
+    // it lives while its anchor has a box: one folded away or drawn again leaves nothing to hang from
+    const watch = new ResizeObserver(() => { if (!anchor.getClientRects().length) closeIconPicker(); });
+    watch.observe(anchor);
+    _iconPick = { el, anchor, onClose, toggle, place, watch };
+    place();
+    window.addEventListener('resize', place);
+
+    el.addEventListener('click', (e) => {
+        const picked = e.target.closest('[data-icon]');
+        if (picked) {
+            closeIconPicker({ focusAnchor: true });
+            onIcon?.(picked.dataset.icon);
+            return;
+        }
+        const swatch = e.target.closest('[data-color]');
+        if (!swatch) return;
+        tint = swatch.dataset.color;
+        stopAt(swatch);
+        for (const s of el.querySelectorAll('[data-color]')) {
+            s.classList.toggle('is-current', s === swatch);
+            s.setAttribute('aria-selected', String(s === swatch));
+        }
+        paint();
+        onColor?.(tint);
+    });
+    field?.addEventListener('input', (e) => {
+        const q = e.target.value.trim().toLowerCase().replace(/\s+/g, '-');
+        let shown = 0;
+        for (const c of grid.children) {
+            c.hidden = !!q && !(c.dataset.also || c.dataset.icon).includes(q);
+            if (!c.hidden) shown++;
+        }
+        el.querySelector('.cl-icon-picker-empty').hidden = shown > 0;
+        // the grid's Tab stop is a cell the search still shows, and the current icon again once the search is cleared
+        if (q) stopOf(grid); else stopAt(grid.querySelector('.is-current') || grid.children[0]);
+    });
+    el.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeIconPicker({ focusAnchor: true }); return; }
+        const list = e.target.closest('[role="listbox"]');
+        // an arrow the picker takes is its own: the page under it walks lists on the same keys
+        const own = () => { e.preventDefault(); e.stopPropagation(); };
+        // the search's Down steps into the grid
+        if (!list) { if (e.key === 'ArrowDown') { own(); stopOf(grid)?.focus(); } return; }
+        // a page key scrolls the picker's own list, not the page under it
+        if (e.key === 'PageUp' || e.key === 'PageDown') { e.stopPropagation(); return; }
+        const cells = [...list.children].filter(c => !c.hidden);
+        const at = cells.indexOf(document.activeElement);
+        if (at < 0) return;
+        const go = (cell) => { own(); stopAt(cell)?.focus(); };
+        if (e.key === 'Home') return go(cells[0]);
+        if (e.key === 'End') return go(cells[cells.length - 1]);
+        // a row is the cells that share the first one's top
+        const perRow = Math.max(1, cells.filter(c => c.offsetTop === cells[0].offsetTop).length);
+        const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: perRow, ArrowUp: -perRow }[e.key];
+        if (!step) return;
+        // up from the first row and down from the last leave for the part above or below; with none there, the focus stays
+        const above = list === hues ? (stopOf(grid) || field) : field;
+        const below = list === grid && hues ? stopOf(hues) : null;
+        if (e.key === 'ArrowUp' && at + step < 0) { own(); above?.focus(); return; }
+        if (e.key === 'ArrowDown' && cells[at].offsetTop === cells[cells.length - 1].offsetTop) { own(); below?.focus(); return; }
+        go(cells[Math.min(cells.length - 1, Math.max(0, at + step))]);
+    });
+    document.addEventListener('pointerdown', onOutsideIconPicker, true);
+    // a phone opens on the grid: a focused field would raise the keyboard over the icons
+    ((CoreAPI.isMobileMode() ? null : field) || stops.get(grid))?.focus({ preventScroll: true });
+    grid.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' });
+    return el;
+}
+
+/** Close the icon picker if one is open; focusAnchor gives the focus back to what opened it. */
+export function closeIconPicker({ focusAnchor = false } = {}) {
+    if (!_iconPick) return;
+    const { el, anchor, onClose, place, watch } = _iconPick;
+    _iconPick = null;
+    document.removeEventListener('pointerdown', onOutsideIconPicker, true);
+    window.removeEventListener('resize', place);
+    watch.disconnect();
+    el.remove();
+    // a control drawn again since is off the page, and focusing it is nothing
+    if (focusAnchor) anchor.focus({ preventScroll: true });
+    onClose?.();
+}
+
+function onOutsideIconPicker(e) {
+    if (!_iconPick || _iconPick.el.contains(e.target)) return;
+    // a press on the control that opens it is that control's own toggle
+    if (_iconPick.toggle && _iconPick.anchor.contains(e.target)) return;
+    closeIconPicker();
 }
 
 async function toggleFavorite(char) {
@@ -660,6 +856,11 @@ export default {
     hide,
     placeMenu,
     menuKeys,
+    pickIcon,
+    closeIconPicker,
+    iconName,
+    iconColor,
+    ICON_COLORS,
     // Bulk actions - exposed for multi-select toolbar + batch-transfer chooser
     bulkToggleFavorites,
     bulkExport,

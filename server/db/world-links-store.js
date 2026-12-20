@@ -1,5 +1,5 @@
 // the four lore-binding scopes as one shape: an ordered list of world names, each an FK to worlds; every writer comes through here
-import { emitChange, reportCharactersUpdated, RECORD_IDS_MAX } from './changes.js';
+import { emitChange, reportCharactersUpdated, runWithRequest, RECORD_IDS_MAX } from './changes.js';
 import { httpError } from '../lib/http-error.js';
 import { rewritePresetRules, PRESET_LOREBOOK_FIELDS } from './documents-store.js';
 
@@ -41,12 +41,66 @@ export function worldExists(db, name) {
 /** The one place a world row is born without a book: an empty placeholder, filled in place when a book of that name arrives. */
 export function ensureWorld(db, name) {
     return db.transaction(() => {
-        const now = Date.now();
-        const minted = db.prepare(`INSERT OR IGNORE INTO worlds (name, data, entry_count, imported_at, created_at, updated_at, placeholder)
-            VALUES (?, '{}', 0, NULL, ?, ?, 1)`).run(name, now, now).changes > 0;
-        if (minted) emitChange(db, { entity: 'world', op: 'created', ids: [name], placeholder: true });
-        return minted;
+        if (worldExists(db, name)) return false;
+        // the insert births the facts row, stamped; the mint flags it a placeholder
+        db.prepare("INSERT INTO worlds (name, data) VALUES (?, '{}')").run(name);
+        db.prepare('UPDATE world_facts SET placeholder = 1 WHERE world_name = ?').run(name);
+        emitChange(db, { entity: 'world', op: 'created', ids: [name], placeholder: true });
+        return true;
     })();
+}
+
+// a foreign key's refusal: the plain one, and RESTRICT's, which SQLite raises as a trigger's
+const heldByForeignKey = (e) => e?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || (e?.code === 'SQLITE_CONSTRAINT_TRIGGER' && /FOREIGN KEY/.test(e.message || ''));
+
+const UNBOUND_SQL = Object.values(SCOPES).map(s => `NOT EXISTS (SELECT 1 FROM ${s.table} b WHERE b.world_name = worlds.name)`).join(' AND ');
+
+/**
+ * A placeholder is a name something binds: these names' placeholders that nothing binds any more go, read off the binding rows.
+ * @returns {string[]} the names that went
+ */
+export function dropLonePlaceholders(db, names) {
+    if (!db.inTransaction) throw new Error('dropLonePlaceholders runs inside the transaction of the write it follows');
+    const gone = [];
+    let flagged = null;
+    let drop = null;
+    for (const name of new Set(names)) {
+        // a book is told apart on its facts row first: the delete compiles every cascade of the table, and few names need it
+        flagged ??= db.prepare('SELECT 1 FROM world_facts WHERE world_name = ? AND placeholder = 1');
+        if (!flagged.get(name)) continue;
+        drop ??= db.prepare(`DELETE FROM worlds WHERE name = ? AND (SELECT placeholder FROM world_facts WHERE world_name = worlds.name) = 1
+            AND NOT EXISTS (SELECT 1 FROM world_entries e WHERE e.world_name = worlds.name) AND ${UNBOUND_SQL}`);
+        let went = 0;
+        // an extension's table may hold the name by a foreign key that refuses at once: the placeholder stays, and the write it follows stands
+        try { went = drop.run(name).changes; } catch (e) { if (!heldByForeignKey(e)) throw e; }
+        if (!went) continue;
+        forgetBookRules(db, name);
+        // no tab asked for this, the one whose write it follows included: reported with no origin, every tab hears it
+        runWithRequest({ clientId: null }, () => emitChange(db, { entity: 'world', op: 'deleted', ids: [name] }));
+        gone.push(name);
+    }
+    return gone;
+}
+
+/** A gone book's saved filter rules go too, unless a book of that name in another case still answers them. */
+export function forgetBookRules(db, name) {
+    if (db.prepare('SELECT 1 FROM world_facts WHERE world_name = ? COLLATE NOCASE').get(name)) return 0;
+    return rewritePresetRules(db, PRESET_LOREBOOK_FIELDS, name, null);
+}
+
+// what a carrier's delete unbinds by cascade; a character takes its chats' bindings with its own
+const CASCADED_SQL = {
+    char: ['SELECT world_name FROM char_worlds WHERE char_id IN (SELECT value FROM json_each(@ids))',
+        'SELECT b.world_name FROM chats c CROSS JOIN chat_worlds b ON b.chat_id = c.id WHERE c.char_id IN (SELECT value FROM json_each(@ids))'],
+    chat: ['SELECT world_name FROM chat_worlds WHERE chat_id IN (SELECT value FROM json_each(@ids))'],
+    persona: ['SELECT world_name FROM persona_worlds WHERE persona_id IN (SELECT value FROM json_each(@ids))'],
+};
+
+/** The placeholders a set of carriers binds, read before their delete: its cascade takes the rows that named them. */
+export function placeholdersBoundBy(db, scope, ids) {
+    if (!ids.length) return [];
+    return db.prepare(`SELECT DISTINCT f.world_name FROM (${CASCADED_SQL[scope].join(' UNION ')}) b
+        CROSS JOIN world_facts f ON f.world_name = b.world_name WHERE f.placeholder = 1`).pluck().all({ ids: JSON.stringify(ids) });
 }
 
 // import paths mint placeholders for names with no book; API verbs only see names the pickers offered, so an unknown one is refused
@@ -124,15 +178,21 @@ export function replaceWorldsFor(db, scope, id, names, { ensure = false } = {}) 
     db.transaction(() => {
         resolveNames(db, list, ensure);
         const before = scope === 'char' ? headOfChar(db, id) : null;
-        if (s.key) db.prepare(`DELETE FROM ${s.table} WHERE ${s.key} = ?`).run(id);
-        else db.prepare(`DELETE FROM ${s.table}`).run();
-        const ins = s.key
-            ? db.prepare(`INSERT OR IGNORE INTO ${s.table} (${s.key}, world_name, pos) VALUES (?, ?, ?)`)
-            : db.prepare(`INSERT OR IGNORE INTO ${s.table} (world_name, pos) VALUES (?, ?)`);
-        list.forEach((w, i) => (s.key ? ins.run(id, w, i) : ins.run(w, i)));
+        // the list's difference alone is written: a name that left goes, one that stays keeps its row, a moved one takes its place
+        const kept = JSON.stringify(list);
+        const left = (s.key
+            ? db.prepare(`DELETE FROM ${s.table} WHERE ${s.key} = ? AND world_name NOT IN (SELECT value FROM json_each(?)) RETURNING world_name`).all(id, kept)
+            : db.prepare(`DELETE FROM ${s.table} WHERE world_name NOT IN (SELECT value FROM json_each(?)) RETURNING world_name`).all(kept)).map(r => r.world_name);
+        const put = s.key
+            ? db.prepare(`INSERT INTO ${s.table} (${s.key}, world_name, pos) VALUES (?, ?, ?)
+                ON CONFLICT(${s.key}, world_name) DO UPDATE SET pos = excluded.pos WHERE pos IS NOT excluded.pos`)
+            : db.prepare(`INSERT INTO ${s.table} (world_name, pos) VALUES (?, ?)
+                ON CONFLICT(world_name) DO UPDATE SET pos = excluded.pos WHERE pos IS NOT excluded.pos`);
+        list.forEach((w, i) => (s.key ? put.run(id, w, i) : put.run(w, i)));
         touch(db, s, id, Date.now());
         emitChange(db, { entity: 'worldLink', op: 'updated', scope, ids: s.key ? [id] : [] });
         reportHeadMoved(db, scope, id, before);
+        dropLonePlaceholders(db, left);
     })();
     return list;
 }
@@ -153,30 +213,34 @@ export function applyWorldsFor(db, scope, id, { add = [], remove = [], ensure = 
         if (out.added.length || out.removed.length) {
             emitChange(db, { entity: 'worldLink', op: 'updated', scope, ids: s.key ? [id] : [] });
             reportHeadMoved(db, scope, id, before);
+            dropLonePlaceholders(db, out.removed);
         }
     })();
     return out;
 }
 
+// each is prepared when it first runs: a statement on a binding table compiles its count trigger with it
 function linkStatements(db, s) {
+    let ins = null;
+    let del = null;
     return {
-        ins: s.key
+        ins: () => (ins ??= s.key
             ? db.prepare(`INSERT OR IGNORE INTO ${s.table} (${s.key}, world_name, pos)
                 VALUES (?, ?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM ${s.table} WHERE ${s.key} = ?))`)
             : db.prepare(`INSERT OR IGNORE INTO ${s.table} (world_name, pos)
-                VALUES (?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM ${s.table}))`),
-        del: s.key
+                VALUES (?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM ${s.table}))`)),
+        del: () => (del ??= s.key
             ? db.prepare(`DELETE FROM ${s.table} WHERE ${s.key} = ? AND world_name = ?`)
-            : db.prepare(`DELETE FROM ${s.table} WHERE world_name = ?`),
+            : db.prepare(`DELETE FROM ${s.table} WHERE world_name = ?`)),
     };
 }
 
 // one carrier's appends and removes with its stamp, reported by the caller (once a carrier, or once a batch)
-function linkRows(db, s, { ins, del }, id, addNames, removeNames) {
+function linkRows(db, s, stmts, id, addNames, removeNames) {
     const added = [];
     const removed = [];
-    for (const w of addNames) { if ((s.key ? ins.run(id, w, id) : ins.run(w)).changes) added.push(w); }
-    for (const w of removeNames) { if ((s.key ? del.run(id, w) : del.run(w)).changes) removed.push(w); }
+    for (const w of addNames) { if ((s.key ? stmts.ins().run(id, w, id) : stmts.ins().run(w)).changes) added.push(w); }
+    for (const w of removeNames) { if ((s.key ? stmts.del().run(id, w) : stmts.del().run(w)).changes) removed.push(w); }
     if (added.length || removed.length) touch(db, s, id, Date.now());
     return { added, removed };
 }
@@ -226,6 +290,7 @@ export function applyWorldsBatch(db, scope, ids, { add = [], remove = [], ensure
         }
         reportLinksUpdated(db, scope, moved);
         if (headsMoved.length) reportCharactersUpdated(db, headsMoved, ['extensions.world']);
+        if (deltas.some(d => d.removed.length)) dropLonePlaceholders(db, removeNames);
     })();
     return { touched: touched.length, affected: touched, skipped, deltas };
 }
@@ -247,6 +312,7 @@ export function setHeadWorldFor(db, scope, id, name, { ensure = true } = {}) {
             touch(db, s, id, Date.now());
             emitChange(db, { entity: 'worldLink', op: 'updated', scope, ids: [id] });
             reportHeadMoved(db, scope, id, head.world_name);
+            dropLonePlaceholders(db, [head.world_name]);
             return true;
         }
         if (head?.world_name === target) return false;
@@ -300,10 +366,13 @@ function settleSweep(db, carriers) {
 export function sweepWorldName(db, { rename, remove } = {}) {
     if (rename && typeof rename.from === 'string' && typeof rename.to === 'string') {
         if (!worldExists(db, rename.to)) throw httpError(400, `no lorebook named "${rename.to}"`);
+        // onto itself there is nothing to point anywhere, and the collision delete would take every binding
+        if (rename.from === rename.to) return 0;
         return db.transaction(() => {
             const { n, carriers } = sweepRename(db, rename.from, rename.to);
             if (n) emitChange(db, { entity: 'worldLink', op: 'updated', all: true, world: rename.from, to: rename.to });
             settleSweep(db, carriers);
+            dropLonePlaceholders(db, [rename.from]);
             return n;
         })();
     }
@@ -312,6 +381,7 @@ export function sweepWorldName(db, { rename, remove } = {}) {
             const { n, carriers } = sweepRemove(db, remove);
             if (n) emitChange(db, { entity: 'worldLink', op: 'updated', all: true, world: remove });
             settleSweep(db, carriers);
+            dropLonePlaceholders(db, [remove]);
             return n;
         })();
     }
@@ -334,9 +404,9 @@ export function renameWorld(db, from, to) {
         const touched = countBindings(db, from);
         const heads = headCarriersOf(db, from);
         // an ST-shaped world may carry its own name inside the meta blob; it follows the row
-        db.prepare(`UPDATE worlds SET name = ?, updated_at = ?,
+        db.prepare(`UPDATE worlds SET name = ?,
             data = CASE WHEN json_type(data, '$.name') IS NOT NULL THEN json_set(data, '$.name', ?) ELSE data END
-            WHERE name = ?`).run(target, Date.now(), target, from);
+            WHERE name = ?`).run(target, target, from);
         rewritePresetRules(db, PRESET_LOREBOOK_FIELDS, from, target);
         emitChange(db, { entity: 'world', op: 'updated', ids: [from], to: target });
         if (heads.length) reportCharactersUpdated(db, heads, ['extensions.world']);

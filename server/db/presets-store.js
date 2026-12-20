@@ -81,11 +81,15 @@ function writeBlocks(db, presetId, blocks) {
     db.prepare('DELETE FROM preset_blocks WHERE preset_id = ?').run(presetId);
     const stmt = db.prepare(insertBlockSql);
     const used = new Set();
+    const keyed = new Set();
     blocks.forEach((b, i) => {
         let id = typeof b.id === 'string' && known.has(b.id) && !used.has(b.id) ? b.id : crypto.randomUUID();
         used.add(id);
+        // a key names one block: a copy sent with its original's keeps none, so the build reads one Main
+        const key = typeof b.key === 'string' && b.key && !keyed.has(b.key) ? b.key : null;
+        if (key) keyed.add(key);
         stmt.run(
-        id, presetId, b.key ?? null,
+        id, presetId, key,
         typeof b.name === 'string' && b.name.trim() ? b.name.trim() : null,
         b.kind === 'marker' ? 'marker' : 'text',
         b.kind === 'marker' ? b.marker : null,

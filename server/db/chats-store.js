@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { resolvePersona, PRONOUN_COLUMNS } from './personas-store.js';
-import { setHeadWorldFor } from './world-links-store.js';
+import { setHeadWorldFor, placeholdersBoundBy, dropLonePlaceholders } from './world-links-store.js';
 import { buildChatRuleClauses, rulesGiven, textMatch, ftsWordsQuery } from './rule-filters.js';
 import { emitChange } from './changes.js';
 import { runHook } from './hook-seat.js';
@@ -269,10 +269,12 @@ export function chatListQuery(db, { charId, world, q, rules, notIds, sort, order
         conds.push(`(${own.sql} OR EXISTS (SELECT 1 FROM characters INDEXED BY idx_characters_id_name WHERE id = ch.char_id AND ${its.sql}))`);
         params.push(...own.params, ...its.params);
     }
+    let onCharacter = false;
     if (rulesGiven(rules)) {
         const built = buildChatRuleClauses(db, rules);
         conds.push(...built.clauses);
         params.push(...built.params);
+        onCharacter = built.onCharacter;
     }
     // the chats a reader left out of a set
     if (notIds?.length) { conds.push('ch.id NOT IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(notIds)); }
@@ -280,6 +282,9 @@ export function chatListQuery(db, { charId, world, q, rules, notIds, sort, order
 
     const sortName = CHAT_SORTS[sort] ? sort : 'recent';
     const { fromChars, keys } = orderKeys(sortName, order, !!grouped);
+    // a character-led walk meets only characters that have a chat; a rule on the character finds them by itself
+    const led = fromChars && !onCharacter ? [sortName === 'chats' ? 'c.chat_count > 0' : 'c.last_chat_at IS NOT NULL', ...conds] : conds;
+    const pageWhere = led.length ? ` WHERE ${led.join(' AND ')}` : '';
     const lim = Number.isInteger(limit) && limit > 0 ? limit : null;
     let cursorSql = '';
     const cursorParams = [];
@@ -287,11 +292,11 @@ export function chatListQuery(db, { charId, world, q, rules, notIds, sort, order
         const vals = decodeCursor(after, keys.length);
         if (!vals) throw httpError(400, 'invalid after cursor');
         const k = keysetAfter(keys, vals);
-        cursorSql = `${where ? ' AND ' : ' WHERE '}${k.sql}`;
+        cursorSql = `${pageWhere ? ' AND ' : ' WHERE '}${k.sql}`;
         cursorParams.push(...k.params);
     }
     const off = lim && !cursorSql && Number.isInteger(offset) && offset > 0 ? offset : 0;
-    let sql = `${LIST_COLUMNS}${fromChars ? FROM_CHARS : FROM_CHATS}${where}${cursorSql} ORDER BY ${keys.map(k => `${k.expr} ${k.dir}`).join(', ')}`;
+    let sql = `${LIST_COLUMNS}${fromChars ? FROM_CHARS : FROM_CHATS}${pageWhere}${cursorSql} ORDER BY ${keys.map(k => `${k.expr} ${k.dir}`).join(', ')}`;
     const pageParams = [...params, ...cursorParams];
     if (lim) { sql += ' LIMIT ? OFFSET ?'; pageParams.push(lim, off); }
     return { sql, params: pageParams, keys, where, whereParams: params, limit: lim, offset: off };
@@ -324,7 +329,7 @@ function embeddedLorebookFor(db, charId, chatId) {
     // Extract the count and the name, never the book itself: a 140 entry book is a big blob
     // to move for what is ultimately a boolean.
     const row = db.prepare(`
-        SELECT json_array_length(json_extract(card, '$.data.character_book.entries')) AS entries,
+        SELECT json_array_length(card, '$.data.character_book.entries') AS entries,
                json_extract(card, '$.data.character_book.name') AS book_name,
                name AS char_name
         FROM characters WHERE id = ?`).get(charId);
@@ -335,16 +340,16 @@ function embeddedLorebookFor(db, charId, chatId) {
 
     // reachable through any of the four scopes to a real book; a placeholder of the name is no book (ph is MIN(placeholder) per scope)
     const scopes = [
-        db.prepare(`SELECT MIN(w.placeholder) AS ph FROM char_worlds b JOIN worlds w ON w.name = b.world_name
+        db.prepare(`SELECT MIN(w.placeholder) AS ph FROM char_worlds b JOIN world_facts w ON w.world_name = b.world_name
             WHERE b.char_id = ? AND b.world_name = ? COLLATE NOCASE`).get(charId, name),
-        chatId ? db.prepare(`SELECT MIN(w.placeholder) AS ph FROM chat_worlds b JOIN worlds w ON w.name = b.world_name
+        chatId ? db.prepare(`SELECT MIN(w.placeholder) AS ph FROM chat_worlds b JOIN world_facts w ON w.world_name = b.world_name
             WHERE b.chat_id = ? AND b.world_name = ? COLLATE NOCASE`).get(chatId, name) : null,
-        db.prepare(`SELECT MIN(w.placeholder) AS ph FROM global_worlds b JOIN worlds w ON w.name = b.world_name
+        db.prepare(`SELECT MIN(w.placeholder) AS ph FROM global_worlds b JOIN world_facts w ON w.world_name = b.world_name
             WHERE b.world_name = ? COLLATE NOCASE`).get(name),
     ];
     const persona = resolvePersona(db, chatId || null).persona;
     if (persona) {
-        scopes.push(db.prepare(`SELECT MIN(w.placeholder) AS ph FROM persona_worlds b JOIN worlds w ON w.name = b.world_name
+        scopes.push(db.prepare(`SELECT MIN(w.placeholder) AS ph FROM persona_worlds b JOIN world_facts w ON w.world_name = b.world_name
             WHERE b.persona_id = ? AND b.world_name = ? COLLATE NOCASE`).get(persona.id, name));
     }
     const linked = scopes.filter(s => s && s.ph !== null);
@@ -1056,7 +1061,9 @@ export function deleteChats(db, paths, ids) {
         const rows = db.prepare('SELECT id, char_id FROM chats WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids));
         const found = rows.map(r => r.id);
         const held = attachmentsHeldBy(db, { chatIds: found });
+        const waiting = placeholdersBoundBy(db, 'chat', found);
         if (found.length) db.prepare('DELETE FROM chats WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(found));
+        dropLonePlaceholders(db, waiting);
         const byChar = new Map();
         for (const r of rows) {
             if (!byChar.has(r.char_id)) byChar.set(r.char_id, []);
@@ -1120,18 +1127,20 @@ export function searchChatMessages(db, { match, q, charId, limit = SEARCH_PAGE_D
         : db.prepare(`SELECT COUNT(*) n FROM (${matched('1')} LIMIT @more)`).get({ ...args, more: CHAT_SEARCH_RANKED + 1 }).n > CHAT_SEARCH_RANKED;
     const lim = Number.isInteger(limit) && limit > 0 ? Math.min(limit, SEARCH_PAGE_MAX) : SEARCH_PAGE_DEFAULT;
     const off = Number.isInteger(offset) && offset > 0 ? offset : 0;
-    // the rank is read for the newest hits alone and the snippet for the page's
+    // the rank is read for the newest hits alone, the page's snippets in one pass of the match
     const items = db.prepare(`
         WITH hit AS (${matched('fts.rowid AS rid, fts.rank AS rk')} ORDER BY fts.rowid DESC LIMIT @ranked),
-             page AS (SELECT rid, rk FROM hit ORDER BY rk, rid LIMIT @lim OFFSET @off)
+             page AS MATERIALIZED (SELECT rid, rk FROM hit ORDER BY rk, rid LIMIT @lim OFFSET @off),
+             marked AS MATERIALIZED (SELECT rowid AS rid, snippet(chat_messages_fts, 0, '<mark>', '</mark>', '…', 16) AS snip FROM chat_messages_fts
+                WHERE chat_messages_fts MATCH @match AND rowid BETWEEN (SELECT MIN(rid) FROM page) AND (SELECT MAX(rid) FROM page)
+                  AND +rowid IN (SELECT rid FROM page))
         SELECT c.id AS chat_id, c.char_id, c.name AS chat_name, cm.id AS message_id, cm.seq, cm.is_user,
-               ch.name AS char_name,
-               (SELECT snippet(chat_messages_fts, 0, '<mark>', '</mark>', '…', 16) FROM chat_messages_fts
-                WHERE chat_messages_fts MATCH @match AND rowid = page.rid) AS snip
+               ch.name AS char_name, marked.snip
         FROM page
         JOIN chat_messages cm ON cm.rowid = page.rid
         JOIN chats c ON c.id = cm.chat_id
         LEFT JOIN characters ch ON ch.id = c.char_id
+        LEFT JOIN marked ON marked.rid = page.rid
         ORDER BY page.rk, page.rid
     `).all({ ...args, ranked: CHAT_SEARCH_RANKED, lim, off }).map(r => ({
         chatId: r.chat_id,

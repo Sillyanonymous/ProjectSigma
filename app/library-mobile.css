@@ -2355,6 +2355,10 @@ html.cl-mobile .char-dup-card-label {
 /* --- Pre-import duplicate warning --- */
 html.cl-mobile .pre-import-info { font-size: var(--font-md); }
 html.cl-mobile .pre-import-matches { gap: var(--space-sm); max-height: 40vh; }
+/* Replace's confirm: the two cards stack, the arrow between them pointing down */
+html.cl-mobile .replace-confirm-pair { flex-direction: column; gap: var(--space-sm-md); }
+html.cl-mobile .replace-confirm-arrow { flex-direction: row; }
+html.cl-mobile .replace-confirm-arrow i { transform: rotate(90deg); }
 
 /* --- DataCat -> JanitorAI re-link modal --- */
 /* Body becomes the flex column and only the list scrolls, so summary/options/toolbar stay pinned. */
@@ -2558,17 +2562,23 @@ html.cl-mobile .provider-order-item {
 html.cl-mobile .provider-order-item:hover {
     background: var(--cl-ghost-mid);
 }
-/* the card keeps its own border while dragged over, so the desktop's drop line stays off here */
+/* the drop line on a card is its own edge, on the side the row lands: the desktop's line under it stays off */
 html.cl-mobile .provider-order-item.drag-over.drag-after::after {
     content: none;
+}
+html.cl-mobile .provider-order-item.drag-over:not(.drag-after) {
+    border-top: 2px solid var(--accent) !important;
+}
+html.cl-mobile .provider-order-item.drag-over.drag-after {
+    border-bottom: 2px solid var(--accent) !important;
 }
 html.cl-mobile .provider-order-item .drag-handle {
     grid-area: handle;
     opacity: 0.55;
     font-size: var(--font-md-lg);
     padding: var(--space-sm) var(--space-xs);
-    min-width: 24px;
-    min-height: 32px;
+    min-width: var(--touch-target-slim);
+    min-height: var(--touch-target-slim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2595,6 +2605,10 @@ html.cl-mobile .provider-order-item .provider-order-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+/* View Order's extension name, a line of its own under the view's name */
+html.cl-mobile .provider-order-item > .view-order-ext {
+    grid-area: body;
 }
 html.cl-mobile .provider-order-item .provider-beta-badge {
     grid-area: beta;
@@ -2889,6 +2903,13 @@ html.cl-mobile .mobile-sheet-item.has-notif::after { top: 50%; right: var(--spac
 html.cl-mobile .has-notif.has-notif-warning .mobile-bottom-nav-icon::after,
 html.cl-mobile .mobile-sheet-item.has-notif.has-notif-warning::after { background: var(--cl-warning-bright); }
 html.cl-mobile .mobile-bottom-nav-label { font-size: var(--font-3xs); font-weight: 500; letter-spacing: 0.02em; }
+/* a view an extension adds can be named longer than its third of the bar */
+html.cl-mobile .mobile-bottom-nav-tab .mobile-bottom-nav-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 html.cl-mobile .topbar {
     display: none !important;

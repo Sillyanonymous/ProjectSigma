@@ -32,6 +32,11 @@
 /* Expand-all / collapse-all: verbs, not modes, and icon-only so the toolbar stays one row. */
 .clp-chip-icon { padding-inline: var(--space-xs-sm); }
 
+/* a phone's own pieces (the gear in the title bar, the expand verb's word, the bar at the foot): not drawn here */
+.clp-head-settings,
+.clp-chip-word,
+.clp-foot { display: none; }
+
 /* ========================================
    BOOKS AND ENTRIES
    ======================================== */
@@ -211,6 +216,8 @@
     max-height: 40vh;
     overflow-y: auto;
     margin-top: var(--space-xs);
+    /* scroll anchoring latches onto rows a windowed list swaps and loops its repaint */
+    overflow-anchor: none;
 }
 
 .clp-pick-row {
@@ -218,6 +225,18 @@
     align-items: center;
     gap: var(--space-xs);
     padding: var(--space-2xs) 0;
+}
+
+/* a book not read yet: the row's own box, its name a quiet bar and its verbs kept for their room */
+.clp-pick-row.is-hole .clp-pick-btn {
+    visibility: hidden;
+}
+
+.clp-pick-row.is-hole .cl-skeleton-line {
+    display: inline-block;
+    vertical-align: middle;
+    width: 45%;
+    margin: 0;
 }
 
 .clp-pick-name {
@@ -253,6 +272,9 @@
 }
 
 .clp-pick-btn > i { font-size: var(--font-4xs); opacity: 0.8; }
+
+/* a phone's key to its three icon buttons; here each button carries its own word */
+.clp-pick-legend { display: none; }
 
 .clp-pick-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .clp-pick-btn:disabled { opacity: var(--op-disabled); cursor: default; }
@@ -865,6 +887,68 @@ html.cl-mobile .clp-nh-row .clp-input { min-height: 0; }
 
 html.cl-mobile .clp-body { padding-bottom: max(var(--space-md), var(--safe-bottom)); }
 
+/* A phone's window: two filters in the search field's shape, the settings gear in the title bar, the one add at the foot */
+html.cl-mobile .clp-head-settings { display: inline-flex; margin-left: auto; flex-shrink: 0; }
+
+html.cl-mobile .clp-toolbar [data-lore-act="pick"],
+html.cl-mobile .clp-toolbar [data-lore-act="settings"] { display: none; }
+
+html.cl-mobile .clp-chip-word { display: inline; }
+
+html.cl-mobile .clp-toolbar .clp-chip {
+    gap: var(--space-xs-sm);
+    padding-inline: var(--space-sm);
+    border-radius: var(--radius-md);
+    font-size: var(--font-xs);
+    white-space: nowrap;
+}
+
+html.cl-mobile .clp-toolbar .clp-chip:not(.is-on) {
+    border-color: var(--cl-ghost-mid);
+    background: var(--cl-ghost-faint);
+}
+
+html.cl-mobile .clp-foot {
+    display: flex;
+    flex-shrink: 0;
+    padding: var(--space-sm) var(--space-md) max(var(--space-sm), var(--safe-bottom));
+    border-top: 1px solid var(--glass-border);
+}
+
+html.cl-mobile .clp-foot .cl-cwin-btn-text {
+    flex: 1;
+    min-height: var(--touch-target-min);
+    font-size: var(--font-sm);
+    touch-action: manipulation;
+}
+
+/* the bar holds the add and keeps the home bar's room, so the list under it needs neither */
+html.cl-mobile .clp-sheet:not(.clp-mode-edit):not(.clp-mode-settings) .clp-body { padding-bottom: var(--space-md); }
+html.cl-mobile .clp-empty [data-lore-act="pick"] { display: none; }
+
+html.cl-mobile .clp-mode-settings .clp-toolbar,
+html.cl-mobile .clp-mode-settings .clp-foot,
+html.cl-mobile .clp-mode-edit .clp-foot,
+html.cl-mobile .clp-mode-edit .clp-head-settings { display: none; }
+
+/* A phone's picker, in the app's bottom sheet: the search, the legend and the rows at the sheet's own inset */
+html.cl-mobile .clp-pick-sheet-body { padding: 0 var(--space-xl); }
+html.cl-mobile .clp-pick-sheet .clp-pick-list { max-height: 56vh; }
+html.cl-mobile .clp-pick-sheet .clp-pick-row { padding: var(--space-xs) 0; }
+html.cl-mobile .clp-pick-sheet .clp-pick-name { font-size: var(--font-sm); }
+
+/* an entry's tags stand on its keys' line, so a firing entry is no taller than a quiet one */
+html.cl-mobile .clp-entry-main {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--space-2xs) var(--space-xs);
+}
+html.cl-mobile .clp-entry-line1 { flex: 1 1 100%; }
+html.cl-mobile .clp-tags,
+html.cl-mobile .clp-entry-keys { display: contents; }
+
 /* the source chips take the slim tier the row's icon verbs get from .cl-cwin-act */
 html.cl-mobile .clp-src {
     min-width: var(--touch-target-slim);
@@ -899,11 +983,24 @@ html.cl-mobile .clp-src:not(.clp-src-none):not(.clp-src-ext) {
 
 html.cl-mobile .clp-book-count { font-size: var(--font-3xs); padding: var(--space-2xs) var(--space-xs-sm); }
 
-/* Three scope pills per picker row now: they take real tap height and wrap under the
-   name on narrow phones rather than crushing it. */
-html.cl-mobile .clp-pick-row { flex-wrap: wrap; }
-
+/* A picker row's three reaches are icons at tap size here, so the book's name keeps the row; the legend names them once */
 html.cl-mobile .clp-pick-btn {
+    width: var(--touch-target-slim);
     min-height: var(--touch-target-slim);
-    padding-inline: var(--space-sm);
+    padding: 0;
+    justify-content: center;
 }
+
+html.cl-mobile .clp-pick-btn > i { font-size: var(--font-xs); opacity: 1; }
+html.cl-mobile .clp-pick-label { display: none; }
+
+html.cl-mobile .clp-pick-legend {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-sm);
+    padding-top: var(--space-xs);
+    font-size: var(--font-4xs);
+    color: var(--text-muted);
+}
+
+html.cl-mobile .clp-pick-legend i { margin-right: var(--space-2xs); opacity: 0.8; }

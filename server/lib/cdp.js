@@ -45,7 +45,8 @@ export function withTimeout(promise, ms, label) {
     let timer;
     return Promise.race([
         promise,
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${label} timed out after ${ms}ms`)), ms); }),
+        // timedOut names the call that ran out, for a caller telling a slow site from a browser gone
+        new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error(`${label} timed out after ${ms}ms`), { timedOut: label })), ms); }),
     ]).finally(() => clearTimeout(timer));
 }
 
@@ -117,13 +118,13 @@ export class CdpClient {
         if (msg.method) for (const fn of this._listeners) { try { fn(msg); } catch { /* a listener throwing is not our failure */ } }
     }
 
-    send(method, params = {}, sessionId) {
+    send(method, params = {}, sessionId, timeout = CDP_COMMAND_TIMEOUT) {
         if (this._closed) return Promise.reject(new Error('Browser connection closed'));
         const id = ++this._id;
         const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
         const p = new Promise((resolve, reject) => this._pending.set(id, { resolve, reject }));
         try { this.ws.send(JSON.stringify(payload)); } catch (e) { this._pending.delete(id); return Promise.reject(e); }
-        return withTimeout(p, CDP_COMMAND_TIMEOUT, method);
+        return withTimeout(p, timeout, method);
     }
 
     on(fn) { this._listeners.add(fn); return () => this._listeners.delete(fn); }
@@ -166,14 +167,15 @@ export class CdpPage {
         return page;
     }
 
-    send(method, params) { return this.client.send(method, params, this.sessionId); }
+    send(method, params, timeout) { return this.client.send(method, params, this.sessionId, timeout); }
 
     async goto(url, { timeout = CDP_NAV_TIMEOUT } = {}) {
         const loaded = this.client.waitFor('Page.loadEventFired', this.sessionId, timeout);
         try {
             // a browser still starting cancels a navigation and says so in its answer; asked again, it loads
             for (let asks = 1; ; asks++) {
-                const answer = await this.send('Page.navigate', { url });
+                // the browser answers once the site has: the navigation's own budget, not a command's
+                const answer = await this.send('Page.navigate', { url }, timeout);
                 if (answer?.errorText !== NAV_CANCELLED) break;
                 if (answer.isDownload || asks === CDP_NAV_ASKS) throw new Error(`The browser cancelled the navigation (${NAV_CANCELLED})`);
             }

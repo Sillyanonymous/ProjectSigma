@@ -349,10 +349,14 @@ function viewDefaultRowHtml(entry) {
     return `<div class="settings-row"><label for="${escapeHtml(entry.id)}">${escapeHtml(entry.label)}:</label><select id="${escapeHtml(entry.id)}" class="glass-select"></select>${hint}</div>`;
 }
 
-/** View Defaults: a tab and a panel for each view that declares defaults, the panels' selects converted. */
+/** View Defaults: a tab and a panel for each view that declares defaults, an extension's included, the panels' selects converted. */
 function renderViewDefaults(tabsEl, panelsEl) {
     if (!tabsEl || !panelsEl) return;
-    const views = VIEW_REGISTRY.filter(v => v.defaults.length);
+    const views = listViews().filter(v => v.defaults.length);
+    // drawn again only when the views or their defaults changed, so an open never rebuilds controls for nothing
+    const drawn = JSON.stringify(views.map(v => [v.id, v.label, v.icon, v.defaults.map(d => [d.key, d.label, d.control, d.icon, d.hint])]));
+    if (panelsEl.dataset.drawn === drawn) return;
+    panelsEl.dataset.drawn = drawn;
     tabsEl.innerHTML = views.map(v => `<button type="button" role="tab" class="cl-cwin-tab" id="settingsViewTab-${escapeHtml(v.id)}" data-view="${escapeHtml(v.id)}" aria-selected="false" aria-controls="settingsViewPanel-${escapeHtml(v.id)}"><i class="${escapeHtml(v.icon)}"></i><span>${escapeHtml(v.label)}</span></button>`).join('');
     // a panel's title names its view during a search, when the tabs are put away
     panelsEl.innerHTML = views.map(v => `<div class="settings-view-panel" id="settingsViewPanel-${escapeHtml(v.id)}" role="tabpanel" aria-labelledby="settingsViewTab-${escapeHtml(v.id)}" data-view="${escapeHtml(v.id)}" hidden>`
@@ -387,40 +391,47 @@ function refreshConvertedSelect(select) {
  */
 async function fillViewDefaultControl(entry, el, stored) {
     if (!el) return stored;
+    // an extension's default ships in its manifest, which DEFAULT_SETTINGS does not hold
+    const extension = entry.fallback !== undefined;
+    const fallback = (extension ? entry.fallback : DEFAULT_SETTINGS[entry.key]) ?? '';
+    // its own settings read '' as unset (ctx.settings.get), so the row shows what that read answers
+    const held = extension && stored === '' ? undefined : stored;
     if (entry.control === 'switch') {
-        el.checked = !!stored;
+        el.checked = !!(held ?? fallback);
         return el.checked;
     }
     const listed = entry.options();
     const choices = listed && typeof listed.then === 'function' ? await listed : listed;
-    const fallback = DEFAULT_SETTINGS[entry.key] ?? '';
-    const value = stored ?? fallback;
+    // a value an extension stored itself may be a number, and its choices are strings
+    const value = String(held ?? fallback);
+    const saved = held != null && held !== '';
     if (!choices) {
-        el.innerHTML = viewChoicesHtml([{ value, label: value ? 'Saved choice (the list could not be loaded)' : 'The list could not be loaded', icon: 'fa-solid fa-triangle-exclamation' }]);
+        el.innerHTML = viewChoicesHtml([{ value, label: saved ? 'Saved choice (the list could not be loaded)' : 'The list could not be loaded', icon: 'fa-solid fa-triangle-exclamation' }]);
+        el.value = value;
+    } else if (extension && saved && !choices.some(c => c.value === value)) {
+        // the extension reads what is stored whatever its list offers, so the row says so rather than show another choice
+        el.innerHTML = viewChoicesHtml([...choices, { value, label: `${value} (saved, not offered now)`, icon: 'fa-solid fa-triangle-exclamation' }]);
         el.value = value;
     } else {
         el.innerHTML = viewChoicesHtml(choices);
-        el.value = choices.some(c => c.value === value) ? value : fallback;
+        el.value = choices.some(c => c.value === value) ? value : String(fallback);
     }
     refreshConvertedSelect(el);
     return el.value;
 }
 
 /**
- * The start page's choices, an extension's views grouped; a saved extension view not registered now
+ * The start page's choices, every view in the view order; a saved extension view not registered now
  * stays chosen, marked, the note saying why.
  * @returns {string} the view the select shows
  */
 function fillStartView(select, note, stored) {
     if (!select) return stored;
     const views = listViews();
-    const choice = (v) => ({ value: v.id, label: v.label, icon: v.icon });
-    const own = views.filter(v => !v.extension).map(choice);
-    const theirs = views.filter(v => v.extension).map(choice);
     const value = stored || DEFAULT_SETTINGS.startView;
     const unavailable = !views.some(v => v.id === value) && String(value).startsWith('ext:');
-    select.innerHTML = viewChoicesHtml(own)
-        + (theirs.length ? `<optgroup label="Extensions">${viewChoicesHtml(theirs)}</optgroup>` : '')
+    // in the view order, the extensions' views among the app's
+    select.innerHTML = viewChoicesHtml(views.map(v => ({ value: v.id, label: v.label, icon: v.icon })))
         + (unavailable ? viewChoicesHtml([{ value, label: 'An extension view that is not available', icon: 'fa-solid fa-triangle-exclamation' }]) : '');
     select.value = views.some(v => v.id === value) || unavailable ? value : DEFAULT_SETTINGS.startView;
     if (note) note.hidden = !(unavailable && _extensionsSettled);
@@ -428,9 +439,43 @@ function fillStartView(select, note, stored) {
     return select.value;
 }
 
-/** What the start page and the view defaults' controls say now, for the Save model. */
+/** View Order: every view, the app's and the extensions', a row each in listViews' order, dragged to reorder. */
+function buildViewOrderUI() {
+    const list = document.getElementById('settingsViewOrderList');
+    if (!list) return;
+    list.innerHTML = listViews().map(v => `<div class="provider-order-item" draggable="true" data-view-id="${escapeHtml(v.id)}">`
+        + '<i class="fa-solid fa-grip-vertical drag-handle" aria-hidden="true"></i>'
+        + `<i class="${escapeHtml(v.icon)} provider-order-icon" aria-hidden="true"></i>`
+        + `<span class="provider-order-name view-order-name" title="${escapeHtml(v.label)}">${escapeHtml(v.label)}</span>`
+        // the extension's name where it says more than the view's own label
+        + (v.extension && v.extName && v.extName.toLowerCase() !== v.label.toLowerCase() ? `<span class="settings-hint view-order-ext" title="${escapeHtml(v.extName)}">${escapeHtml(v.extName)}</span>` : '')
+        + '</div>').join('');
+    // the list element persists across builds; the helper wires it once
+    wireDragReorder(list, { item: '.provider-order-item', handle: '.drag-handle', key: 'viewId' });
+}
+
+// a stored name an order list did not draw (an extension's, off in this tab) goes back after the name it followed
+function keepUndrawn(order, saved) {
+    const stored = (Array.isArray(saved) ? saved : []).filter(id => typeof id === 'string');
+    stored.forEach((id, i) => {
+        if (order.includes(id)) return;
+        const led = stored.slice(0, i).reverse().find(x => order.includes(x));
+        order.splice(led === undefined ? 0 : order.indexOf(led) + 1, 0, id);
+    });
+    return order;
+}
+
+// the rows' order, with the stored names the list did not draw
+function readViewOrderFromUI() {
+    const list = document.getElementById('settingsViewOrderList');
+    if (!list) return getSetting('viewOrder');
+    const order = keepUndrawn([...list.querySelectorAll('.provider-order-item')].map(el => el.dataset.viewId).filter(Boolean), getSetting('viewOrder'));
+    return order.length ? order : null;
+}
+
+/** What the start page, the view order and the view defaults' controls say now, for the Save model. */
 function readViewSettingsFromUI() {
-    const out = { startView: document.getElementById('settingsStartView')?.value || DEFAULT_SETTINGS.startView };
+    const out = { startView: document.getElementById('settingsStartView')?.value || DEFAULT_SETTINGS.startView, viewOrder: readViewOrderFromUI() };
     for (const entry of viewDefaultEntries()) {
         const el = document.getElementById(entry.id);
         if (el) out[entry.key] = entry.control === 'switch' ? el.checked : el.value;
@@ -863,19 +908,9 @@ function setupSettingsModal() {
             return;
         }
 
-        const savedOrder = getSetting('providerOrder');
         const savedDefaults = getSetting('providerDefaults') || {};
         const disabledProviders = new Set(getSetting('disabledProviders') || []);
-
-        let ordered;
-        if (Array.isArray(savedOrder) && savedOrder.length > 0) {
-            const idSet = new Set(viewProviders.map(p => p.id));
-            const sorted = savedOrder.filter(id => idSet.has(id));
-            const rest = viewProviders.filter(p => !sorted.includes(p.id));
-            ordered = [...sorted.map(id => viewProviders.find(p => p.id === id)), ...rest];
-        } else {
-            ordered = viewProviders;
-        }
+        const ordered = orderByIds(viewProviders, getSetting('providerOrder'));
 
         container.innerHTML = '';
         for (const provider of ordered) {
@@ -1000,10 +1035,7 @@ function setupSettingsModal() {
         // a provider the list did not render (an extension's, off in this tab) keeps its stored
         // place, defaults and switch
         const rendered = new Set(order);
-        const savedOrder = getSetting('providerOrder');
-        (Array.isArray(savedOrder) ? savedOrder : []).forEach((pid, i) => {
-            if (!rendered.has(pid)) order.splice(Math.min(i, order.length), 0, pid);
-        });
+        keepUndrawn(order, getSetting('providerOrder'));
         for (const [pid, d] of Object.entries(getSetting('providerDefaults') || {})) if (!rendered.has(pid)) defaults[pid] = d;
         for (const pid of getSetting('disabledProviders') || []) if (!rendered.has(pid) && !disabled.includes(pid)) disabled.push(pid);
 
@@ -3355,12 +3387,17 @@ const EXT_CONTRIBUTION_LABELS = { 'chat.window': 'a chat window', 'chat.action':
 
     // a list filled after the baseline was taken folds what it shows into it, so picking (None) then is a move
     function fillViewDefault(entry) {
-        return fillViewDefaultControl(entry, document.getElementById(entry.id), getSetting(entry.key)).then((shown) => {
-            if (openedSaveModel) openedSaveModel[entry.key] = shown;
+        const el = document.getElementById(entry.id);
+        return fillViewDefaultControl(entry, el, getSetting(entry.key)).then((shown) => {
+            // an earlier open's fill landing on a control drawn again since folds nothing into this open's baseline
+            if (openedSaveModel && el && el === document.getElementById(entry.id)) openedSaveModel[entry.key] = shown;
         });
     }
 
+    // the views are read on each open: an extension's come and go, and its defaults arrive with its code
     function fillViewSettings() {
+        renderViewDefaults(viewTabs, document.getElementById('settingsViewPanels'));
+        buildViewOrderUI();
         showViewDefaultsTab(fillStartView(startViewSelect, startViewNote, getSetting('startView')));
         return Promise.all(viewDefaultEntries().map(fillViewDefault));
     }

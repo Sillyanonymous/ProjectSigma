@@ -6,6 +6,7 @@ import { ensureUserDirs, userPaths } from '../config.js';
 import { openDb, closeDb, isDbOpen } from '../db/database.js';
 import { readCardChunks } from '../lib/png-card.js';
 import { readJsonFile } from '../lib/json-file.js';
+import { travellingId } from '../lib/uuid.js';
 import { extractProviderLinks } from '../lib/provider-namespaces.js';
 import { mergeCharVersionsDoc } from '../db/versions-store.js';
 import { mergePlaylistsDoc } from '../db/playlists-store.js';
@@ -63,7 +64,7 @@ function scanPng(fullPath) {
         file: path.basename(fullPath),
         base: path.basename(fullPath, path.extname(fullPath)),
         name: typeof data.name === 'string' ? data.name : '',
-        clUid: typeof ext.cl?.uid === 'string' && ext.cl.uid ? ext.cl.uid : null,
+        clUid: travellingId(ext.cl?.uid),
         versionUid: typeof ext.version_uid === 'string' && ext.version_uid ? ext.version_uid : null,
         galleryId: typeof ext.gallery_id === 'string' && ext.gallery_id ? ext.gallery_id : null,
         providerLinks: extractProviderLinks(ext),

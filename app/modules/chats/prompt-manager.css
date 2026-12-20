@@ -78,6 +78,9 @@
 
 /* the filter bar is .cl-cwin-filter* (chats.css), shared with the inspector */
 
+/* a computer: no box of its own, so the window lays out what it holds; a phone makes it the scroller */
+.cpm-body { display: contents; }
+
 /* ========================================
    BLOCK LIST
    ======================================== */
@@ -441,6 +444,45 @@
 /* The sheet's own mobile geometry lives with the other window rules at the end of this
    file, not here. */
 html.cl-mobile .cpm-footer { padding-bottom: max(var(--space-sm), var(--safe-bottom)); }
+
+/* A phone: everything under the title scrolls as one, so the preset line and what is in force leave with the list */
+html.cl-mobile .cpm-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+/* the list is laid out whole; the body is what scrolls it */
+html.cl-mobile .cpm-body .cpm-list {
+    flex: 0 0 auto;
+    overflow: visible;
+}
+/* the filter floats back on a scroll up, sliding in and out as the lorebook's toolbar does */
+html.cl-mobile .cpm-body .cl-cwin-filterbar.is-pinned {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--cl-sheet-bg-mobile);
+    animation: cpmBarIn var(--dur-base) ease;
+    transition: transform var(--dur-base) ease;
+}
+html.cl-mobile .cpm-body .cl-cwin-filterbar.is-leaving { transform: translateY(-100%); }
+@keyframes cpmBarIn {
+    from { transform: translateY(-100%); }
+    to { transform: translateY(0); }
+}
+/* the add buttons leave the screen's foot while the list is read and come back with the filter */
+html.cl-mobile .cpm-body .cpm-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    margin-top: auto;
+    background: var(--cl-sheet-bg-mobile);
+    transition: bottom var(--dur-base) ease;
+}
+/* a sticky offset, not a transform: a moved box would add its height to what the body scrolls */
+html.cl-mobile .cpm-body.is-reading .cpm-footer { bottom: -100%; }
 /* the editor hides the footer, so its own last row clears the home bar */
 html.cl-mobile .cpm-drawer { padding-bottom: max(var(--space-md), var(--safe-bottom)); }
 html.cl-mobile .cpm-drawer-close {

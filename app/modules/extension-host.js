@@ -15,7 +15,7 @@ import { browserFetch } from './providers/provider-utils.js';
 export { guardExtensionCall };
 
 // '<major>.<minor>', the server's SERVER_EXT_API_VERSION: the minor moves once per public release, with the doors added since the last
-export const EXT_API_VERSION = '2.14';
+export const EXT_API_VERSION = '2.15';
 
 // id -> { manifest, state: 'loaded'|'failed', error?, module?, styleLink? }
 const _status = new Map();
@@ -620,7 +620,7 @@ function buildCtx(manifest) {
         },
         // a top-level view: render(el) on the first entry, enter(el) on each entry, leave() on each exit
         addView(spec) {
-            registerSpec('view', id, manifest, spec);
+            registerSpec('view', id, manifest, spec, { build: () => ({ defaults: viewDefaultsOf(id, manifest, spec.id, spec.defaults) }) });
         },
         // a row in one site's Features menu (providerId, or '*' for every site); list(context) answers that site's rows
         addList(spec) {
@@ -1602,9 +1602,64 @@ export function renderDetailTab(key, pane, context) {
     return true;
 }
 
-/** The extension views, in registration order: what the nav and the phone's More sheet show. */
+/** The extension views, in registration order, each with its defaults as Settings > General > View Defaults draws them. */
 export function getViews() {
-    return [..._views.values()].map(({ name, label, icon, extName, refresh }) => ({ name, label, icon, extName, refresh: !!refresh }));
+    return [..._views.values()].map(({ name, label, icon, extName, refresh, defaults }) => ({ name, label, icon, extName, refresh: !!refresh, defaults: defaults || [] }));
+}
+
+// a choice as View Defaults draws one, null for no list; an empty value is dropped, as ctx.settings reads '' as unset
+function viewDefaultChoices(list) {
+    if (!Array.isArray(list)) return null;
+    return list.filter(c => c && typeof c === 'object' && c.value != null && String(c.value) !== '').map(c => {
+        const icon = String(c.icon ?? '');
+        return { value: String(c.value), label: String(c.label ?? c.value), icon: ICON_RE.test(icon) ? `fa-solid ${icon}` : '' };
+    });
+}
+
+/** A view's defaults, each one of the extension's own settings with its shipped value in the manifest, as rows to draw. */
+function viewDefaultsOf(extId, manifest, viewId, list) {
+    if (list == null) return [];
+    const at = 'contribute: shell.view defaults';
+    if (!Array.isArray(list)) throw new Error(`${at} must be an array`);
+    const shipped = manifest.settings || {};
+    const seen = new Set();
+    return Object.freeze(list.map((d, i) => {
+        const row = `${at}[${i}]`;
+        if (!d || typeof d !== 'object') throw new Error(`${row} must be an object`);
+        const key = String(d.key ?? '');
+        if (!Object.prototype.hasOwnProperty.call(shipped, key)) throw new Error(`${row} key "${key}" must be one of the manifest's settings, which holds its shipped value`);
+        if (seen.has(key)) throw new Error(`${row} key "${key}" is listed twice`);
+        seen.add(key);
+        // one setting, one control: two views showing the same key would leave the second unread and unsaved
+        const twin = [..._views.values()].find(v => v.extId === extId && v.id !== viewId && v.defaults?.some(r => r.key === `ext:${extId}:${key}`));
+        if (twin) throw new Error(`${row} key "${key}" is already a default of the view "${twin.id}"`);
+        const label = String(d.label || '').trim();
+        if (!label || label.length > 40) throw new Error(`${row} label is required (at most 40 characters)`);
+        if (d.control !== 'select' && d.control !== 'switch') throw new Error(`${row} control must be 'select' or 'switch'`);
+        if (d.control === 'select' && typeof d.options !== 'function') throw new Error(`${row} a select needs options(), answering its choices`);
+        if (d.hint != null && typeof d.hint !== 'string') throw new Error(`${row} hint must be a string`);
+        const icon = d.icon == null ? '' : String(d.icon);
+        if (icon && !ICON_RE.test(icon)) throw new Error(`${row} icon "${icon}" must be a Font Awesome solid name like fa-star`);
+        // the extension's answer is read inside the contained call too, a thenable's then and a choice's getters included
+        const options = () => {
+            const answer = callOwner(extId, `view ${viewId} defaults ${key}`, () => {
+                const listed = d.options();
+                return listed && typeof listed.then === 'function' ? Promise.resolve(listed).then(viewDefaultChoices) : viewDefaultChoices(listed);
+            });
+            return answer instanceof Promise ? answer.catch(() => null) : (answer ?? null);
+        };
+        return Object.freeze({
+            key: `ext:${extId}:${key}`,
+            // a colon is in neither an extension id nor a settings key, so no two rows share an id
+            id: `settingsViewDefault-${extId}:${key}`,
+            label,
+            control: d.control,
+            ...(d.control === 'select' ? { options } : {}),
+            ...(icon ? { icon: `fa-solid ${icon}` } : {}),
+            ...(d.hint ? { hint: d.hint } : {}),
+            fallback: shipped[key],
+        });
+    }));
 }
 
 /**

@@ -1,7 +1,7 @@
 // The lorebook panel, shown inside the conversation.
 
 import CoreAPI from '../core-api.js';
-import { ENTRY_NUMBER_BLANKS, TRIGGER_TYPES, MATCH_SOURCES } from '../lorebook-shelf.js';
+import { ENTRY_NUMBER_BLANKS, TRIGGER_TYPES, MATCH_SOURCES, shelfWindows, oneAtATime } from '../lorebook-shelf.js';
 import { mountChatWindow, openChatWindow, closeChatWindow, registerChatWindow } from './window.js';
 import { EXT_ACTION_EVENT, actionsFor as extActionsFor, hasActions as extHasActions, runAction as extRunAction, loreEntryContext, extensionName } from '../extension-host.js';
 
@@ -35,7 +35,13 @@ let _advOpen = false;       // the one Advanced disclosure, remembered across re
 let _saving = false;
 let _picking = false;       // the add-a-book picker is open over the list
 let _pickFilter = '';
-let _shelf = [];            // every world file on disk, for the picker; null when the read failed
+// the add picker's shelf: the server's list for its search, held a window at a time
+const _pickShelf = shelfWindows({ landed: () => paintPickList(false) });
+let _pickState = 'unread';  // 'unread' | 'read' | 'failed': a read that failed is said, never an empty shelf
+let _pickList = null;       // the windowed list, made again with each picker drawn
+let _pickListEl = null;     // the element it was made over
+let _pickInUse = new Map(); // a book's name -> how it already reaches this chat, for the rows being drawn
+let _pickSheet = null;      // a phone's picker: the app's bottom sheet, while it is up
 
 // the conversation being read, passed in at open: the panel is a view of chat state, not its owner
 let _chatId = null;
@@ -457,41 +463,128 @@ function bookHtml(book, { byExtension = false } = {}) {
     </section>`;
 }
 
-// The add picker: three different reaches, so the verbs are separate buttons rather than one "add".
-function pickerHtml() {
-    if (!_picking) return '';
-    const inUse = new Map((_state?.worlds || []).map(w => [w.name, w.sources]));
-    const rows = (_shelf || [])
-        .filter(n => !_pickFilter || n.toLowerCase().includes(_pickFilter))
-        .map(name => {
-            const src = inUse.get(name) || [];
-            return `<div class="clp-pick-row">
+// what the add picker's list says when it holds no row: the shelf unread, or empty
+function pickListSays() {
+    if (_pickState === 'failed') return '<p class="clp-none">Could not load your lorebooks. <button type="button" class="cl-cwin-btn-text" data-lore-act="retry-pick"><i class="fa-solid fa-rotate-right"></i> Retry</button></p>';
+    return _pickState === 'read' && !_pickShelf.view.total ? '<p class="clp-none">No lorebooks on the shelf yet.</p>' : '';
+}
+
+// the add picker's three reaches: scope, glyph, word, then the tip once the book is there and before it is
+const PICK_ROUTES = [
+    ['character', 'fa-user', 'Character', 'Already linked to this character', 'Link to this character, for every chat'],
+    ['chat', 'fa-comment', 'This Chat', 'Already bound to this chat', 'Bind to THIS chat only'],
+    ['global', 'fa-globe', 'Everywhere', 'Already on the global list', 'Add to the global list, active in EVERY chat'],
+];
+
+// One row of the add picker: three reaches, so three verbs rather than one "add". A book not read yet keeps the row's box.
+function pickRowHtml(name) {
+    const hole = name === undefined;
+    const src = hole ? [] : _pickInUse.get(name) || [];
+    const verb = ([scope, icon, label, on, off]) => `<button type="button" class="clp-pick-btn${src.includes(scope) ? ' is-on' : ''}"
+                    data-lore-act="link" data-scope="${scope}" data-world="${hole ? '' : esc(name)}"
+                    title="${src.includes(scope) ? on : off}" aria-label="${label}"
+                    ${hole || src.includes(scope) ? 'disabled' : ''}><i class="fa-solid ${icon}"></i><span class="clp-pick-label">${label}</span></button>`;
+    return `<div class="clp-pick-row${hole ? ' is-hole' : ''}">
                 <i class="clp-pick-glyph fa-solid fa-book"></i>
-                <span class="clp-pick-name">${esc(name)}</span>
-                <button type="button" class="clp-pick-btn${src.includes('character') ? ' is-on' : ''}"
-                    data-lore-act="link" data-scope="character" data-world="${esc(name)}"
-                    title="${src.includes('character') ? 'Already linked to this character' : 'Link to this character, for every chat'}"
-                    ${src.includes('character') ? 'disabled' : ''}><i class="fa-solid fa-user"></i>Character</button>
-                <button type="button" class="clp-pick-btn${src.includes('chat') ? ' is-on' : ''}"
-                    data-lore-act="link" data-scope="chat" data-world="${esc(name)}"
-                    title="${src.includes('chat') ? 'Already bound to this chat' : 'Bind to THIS chat only'}"
-                    ${src.includes('chat') ? 'disabled' : ''}><i class="fa-solid fa-comment"></i>This Chat</button>
-                <button type="button" class="clp-pick-btn${src.includes('global') ? ' is-on' : ''}"
-                    data-lore-act="link" data-scope="global" data-world="${esc(name)}"
-                    title="${src.includes('global') ? 'Already on the global list' : 'Add to the global list, active in EVERY chat'}"
-                    ${src.includes('global') ? 'disabled' : ''}><i class="fa-solid fa-globe"></i>Everywhere</button>
+                <span class="clp-pick-name">${hole ? '<span class="cl-skeleton-line"></span>' : esc(name)}</span>
+                ${PICK_ROUTES.map(verb).join('')}
             </div>`;
-        }).join('');
+}
+
+function pickRowEl(w) {
+    const t = document.createElement('template');
+    t.innerHTML = pickRowHtml(w?.file_id);
+    return t.content.firstElementChild;
+}
+
+// the rows drawn into the list the last render made: what shows, the rest read as it is scrolled to
+function paintPickList(redraw = true) {
+    const list = document.querySelector('.clp-pick-list');
+    if (!list || !_picking) return;
+    const rows = _pickState === 'read' ? _pickShelf.view.rows : [];
+    if (!rows.length) {
+        if (_pickListEl === list) _pickList?.update([]);
+        list.innerHTML = pickListSays();
+        return;
+    }
+    _pickInUse = new Map((_state?.worlds || []).map(w => [w.name, w.sources]));
+    if (_pickListEl === list) { _pickList.update(rows, redraw); return; }
+    _pickListEl = list;
+    _pickList = CoreAPI.makeVirtualList(list, pickRowEl, { onWindow: (start, end) => _pickShelf.need(start, end) });
+    _pickList.set(rows);
+}
+
+// the picker's search, a phone's legend and its list of rows: the same in a computer's panel and a phone's sheet
+function pickerFieldsHtml() {
+    return `<input type="search" class="cl-cwin-input clp-input" id="clpPickFilter" placeholder="Search the shelf" autocomplete="off" value="${esc(_pickFilter)}">
+        <div class="clp-pick-legend" aria-hidden="true">${PICK_ROUTES.map(([, icon, label]) => `<span><i class="fa-solid ${icon}"></i>${label}</span>`).join('')}</div>
+        <div class="clp-pick-list">${pickListSays()}</div>`;
+}
+
+function pickerHtml() {
+    // a phone's picker is its sheet, never a panel inside the list
+    if (!_picking || pickSheet()) return '';
     return `<div class="clp-picker" id="clpPicker">
         <div class="clp-pick-head">
             <span>Add a lorebook</span>
             <button type="button" class="clp-icon cl-cwin-act" data-lore-act="close-pick" title="Close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <input type="search" class="cl-cwin-input clp-input" id="clpPickFilter" placeholder="Search the shelf" autocomplete="off" value="${esc(_pickFilter)}">
-        <div class="clp-pick-list">${_shelf === null
-            ? '<p class="clp-none">Could not load your lorebooks. <button type="button" class="cl-cwin-btn-text" data-lore-act="retry-pick"><i class="fa-solid fa-rotate-right"></i> Retry</button></p>'
-            : rows || '<p class="clp-none">No lorebooks on the shelf yet.</p>'}</div>
+        ${pickerFieldsHtml()}
     </div>`;
+}
+
+// the sheet a phone's picker is in, while the page still holds it
+function pickSheet() {
+    return _pickSheet?.overlay.isConnected ? _pickSheet : null;
+}
+
+// a phone's picker in the app's bottom sheet: a drag, the dimmed page and Back each close it
+function openPickSheet() {
+    const sheet = CoreAPI.createMobileSheet({ label: 'Add a lorebook' });
+    if (!sheet) return;
+    _pickSheet = sheet;
+    sheet.sheet.classList.add('clp-pick-sheet');
+    // insertAdjacentHTML, never innerHTML: the builder already appended the drag handle
+    sheet.sheet.insertAdjacentHTML('beforeend', `<div class="mobile-sheet-title">Add a lorebook</div><div class="clp-pick-sheet-body">${pickerFieldsHtml()}</div>`);
+    sheet.sheet.addEventListener('click', onPanelClick);
+    sheet.sheet.addEventListener('input', onPickSearch);
+    // the drag and Back close through _closeFn, the dimmed page through its own listener: each ends the pick
+    const close = sheet.overlay._closeFn;
+    sheet.overlay._closeFn = (...a) => { close(...a); pickSheetClosed(sheet); };
+    sheet.overlay.querySelector('.mobile-sheet-backdrop')?.addEventListener('click', () => pickSheetClosed(sheet));
+    sheet.open();
+}
+
+function pickSheetClosed(sheet) {
+    if (_pickSheet !== sheet) return;
+    _pickSheet = null;
+    _pickList?.destroy?.();
+    _pickList = null;
+    _pickListEl = null;
+    _picking = false;
+    _pickFilter = '';
+}
+
+// the picker put away, whichever form it has
+function closePicker() {
+    const sheet = pickSheet();
+    if (sheet) { sheet.close(); pickSheetClosed(sheet); }
+    _picking = false;
+    _pickFilter = '';
+}
+
+// a picker belongs to the layout it opened in: a phone's sheet or a computer's panel never outlives a flip
+function onLayoutFlip() {
+    if (!_picking) return;
+    closePicker();
+    if (panelOpen) renderAll();
+}
+
+// the picker's search asks the shelf again; only the list is redrawn, so the field keeps its focus and caret
+function onPickSearch(e) {
+    if (e.target?.id !== 'clpPickFilter') return;
+    _pickFilter = e.target.value.trim().toLowerCase();
+    void readPickShelf().then(() => paintPickList());
 }
 
 // The four ways secondary keys combine with the primary ones. Mirrors LOGIC in server/llm/lore.js.
@@ -895,6 +988,13 @@ function renderAll() {
     const editingEntry = _editing ? entryOf(_editing.world, _editing.uid) : null;
     if (_editing && !editingEntry) _editing = null;    // deleted, or gone under a refresh
     sheet?.classList.toggle('clp-mode-edit', !!editingEntry);
+    // the settings count as up, and the gears lit, only when they are what the body draws
+    const settingsUp = !editingEntry && !_loadError && !!_state && _view === 'settings';
+    sheet?.classList.toggle('clp-mode-settings', settingsUp);
+    for (const gear of sheet?.querySelectorAll('[data-lore-act="settings"]') || []) {
+        gear.classList.toggle('is-on', settingsUp);
+        gear.setAttribute('aria-pressed', String(settingsUp));
+    }
     if (editingEntry) {
         body.innerHTML = editorHtml();
         if (sub) sub.textContent = 'editing';
@@ -913,9 +1013,6 @@ function renderAll() {
         return;
     }
 
-    const settingsBtn = document.getElementById('clpSettingsBtn');
-    settingsBtn?.classList.toggle('is-on', _view === 'settings');
-    settingsBtn?.setAttribute('aria-pressed', String(_view === 'settings'));
     // The toolbar is static, so the expand toggle's face is synced here: it shows the
     // ACTION it would take, not the state it left behind.
     const expToggle = document.getElementById('clpExpandToggle');
@@ -924,6 +1021,8 @@ function renderAll() {
         expToggle.title = anyOpen ? 'Collapse every entry and every book' : 'Expand every entry the filter shows';
         const icon = expToggle.querySelector('i');
         if (icon) icon.className = `fa-solid ${anyOpen ? 'fa-angles-up' : 'fa-angles-down'}`;
+        const word = expToggle.querySelector('.clp-chip-word');
+        if (word) word.textContent = anyOpen ? 'Collapse' : 'Expand';
     }
     if (_view === 'settings') {
         if (sub) sub.textContent = 'scan settings';
@@ -968,6 +1067,7 @@ function renderAll() {
         + pickerHtml();
 
     body.querySelectorAll('select').forEach(s => CoreAPI.initCustomSelect(s));
+    paintPickList();
 }
 
 // ========================================
@@ -1020,7 +1120,7 @@ function setSubject(ctx) {
     _staleWhileEditing = false;
     _expanded = new Set();
     _view = 'list';
-    _picking = false;
+    closePicker();
     _filter = '';
     const field = document.getElementById('clpFilter');
     if (field) field.value = '';
@@ -1074,7 +1174,7 @@ async function linkBook(world, scope) {
         const ok = await CoreAPI.applyCharWorlds(_char.id, { add: [world] });
         if (!ok) { CoreAPI.showToast('Could not link the lorebook', 'error'); return; }
     }
-    _picking = false;
+    closePicker();
     await refresh();
 }
 
@@ -1149,15 +1249,22 @@ function onEmbeddedResolved(e) {
     if (panelOpen) renderAll();
 }
 
-// the shelf (every world file) is read when the picker opens; a failed read is null, never an empty shelf
+// the shelf as the picker's search asks it, in the server's name order; a failed read is said, never an empty shelf
+const readPickShelf = oneAtATime(async () => {
+    try {
+        await _pickShelf.ask({ ...(_pickFilter ? { q: _pickFilter } : {}), ...(CoreAPI.getSetting('loreShowPlaceholders') === true ? {} : { placeholders: 'false' }) });
+        _pickState = 'read';
+    } catch (e) {
+        console.warn('[LorePanel] shelf read failed', e);
+        _pickState = 'failed';
+    }
+});
+
 async function openPicker() {
     _picking = true;
+    if (CoreAPI.isMobileMode() && !pickSheet()) openPickSheet();
     renderAll();
-    let files = null;
-    try { files = await CoreAPI.listWorldInfoFiles(); } catch { files = null; }
-    _shelf = Array.isArray(files)
-        ? files.map(f => (typeof f === 'string' ? f : f?.name)).filter(Boolean).sort((a, b) => a.localeCompare(b))
-        : null;
+    await readPickShelf();
     renderAll();
 }
 
@@ -1259,6 +1366,10 @@ function buildPanelHTML() {
                     <span class="cl-cwin-sep">·</span>
                     <span class="cl-cwin-meta" id="clpSubhead"></span>
                 </div>
+                <button type="button" class="cl-cwin-btn clp-head-settings" data-lore-act="settings" aria-pressed="false"
+                    title="Scan settings (they govern every chat)" aria-label="Scan settings">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
                 <button type="button" class="cl-cwin-btn is-close" id="clpClose" title="Close" aria-label="Close lorebooks">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
@@ -1273,7 +1384,7 @@ function buildPanelHTML() {
                 </button>
                 <button type="button" class="clp-chip clp-chip-icon" id="clpExpandToggle" data-lore-act="expand-toggle"
                     title="Expand every entry the filter shows" aria-label="Expand or collapse all">
-                    <i class="fa-solid fa-angles-down"></i>
+                    <i class="fa-solid fa-angles-down"></i><span class="clp-chip-word">Expand</span>
                 </button>
                 <button type="button" class="clp-chip" data-lore-act="pick" title="Link or bind a lorebook">
                     <i class="fa-solid fa-plus"></i> Add
@@ -1284,6 +1395,11 @@ function buildPanelHTML() {
                 </button>
             </div>
             <div class="clp-body" id="clpBody"></div>
+            <div class="clp-foot">
+                <button type="button" class="cl-cwin-btn-text" data-lore-act="pick" title="Link or bind a lorebook">
+                    <i class="fa-solid fa-plus"></i> Add a Lorebook
+                </button>
+            </div>
         </aside>
     </div>`;
 }
@@ -1316,14 +1432,7 @@ function onPanelClick(e) {
         case 'edit':
             _editing = { world, uid };
             return renderAll();
-        case 'cancel-edit': {
-            const was = _editing;
-            _editing = null;
-            renderAll();
-            if (was) scrollToEntry(was.world, was.uid);
-            editorClosed();
-            return undefined;
-        }
+        case 'cancel-edit': return cancelEdit();
         case 'save-edit': return saveEditor();
         case 'ext': {
             const en = readableEntryOf(world, uid);
@@ -1345,7 +1454,7 @@ function onPanelClick(e) {
             _view = _view === 'settings' ? 'list' : 'settings';
             return renderAll();
         case 'pick': return void openPicker();
-        case 'close-pick': _picking = false; _pickFilter = ''; return renderAll();
+        case 'close-pick': closePicker(); return renderAll();
         case 'retry-pick': return void openPicker();
         case 'link': return void linkBook(world, btn.dataset.scope);
         case 'unlink': return void unlinkBook(world, btn.dataset.scope);
@@ -1355,6 +1464,23 @@ function onPanelClick(e) {
     }
 }
 
+// out of an entry's editor, back to its row
+function cancelEdit() {
+    const was = _editing;
+    _editing = null;
+    renderAll();
+    if (was) scrollToEntry(was.world, was.uid);
+    editorClosed();
+}
+
+// a phone's back arrow and Back step out of an entry's editor or the scan settings before they close the window
+function closeOrBack() {
+    if (!CoreAPI.isMobileMode()) return closePanel();
+    if (_editing) return cancelEdit();
+    if (_view === 'settings') { _view = 'list'; return renderAll(); }
+    return closePanel();
+}
+
 function injectPanel() {
     if (panelInjected) return;
     const host = document.getElementById('chatsConversation');
@@ -1362,7 +1488,7 @@ function injectPanel() {
     panelInjected = true;
     host.insertAdjacentHTML('beforeend', buildPanelHTML());
 
-    document.getElementById('clpClose')?.addEventListener('click', closePanel);
+    document.getElementById('clpClose')?.addEventListener('click', closeOrBack);
 
     const sheet = document.querySelector('.clp-sheet');
     mountChatWindow(sheet, {
@@ -1385,16 +1511,7 @@ function injectPanel() {
     });
 
     // delegated: the picker's field is rebuilt every render, so an element listener dies on the first redraw
-    sheet?.addEventListener('input', (e) => {
-        if (e.target?.id !== 'clpPickFilter') return;
-        _pickFilter = e.target.value.trim().toLowerCase();
-        const list = document.querySelector('.clp-pick-list');
-        if (!list) return;
-        // Only the list is redrawn, so the field keeps focus and the caret.
-        const tmp = document.createElement('div');
-        tmp.innerHTML = pickerHtml();
-        list.innerHTML = tmp.querySelector('.clp-pick-list')?.innerHTML || '';
-    });
+    sheet?.addEventListener('input', onPickSearch);
 
     // <details> state is remembered here, since every re-render rebuilds it
     sheet?.addEventListener('toggle', (e) => {
@@ -1405,7 +1522,7 @@ function injectPanel() {
 
     sheet?.addEventListener('click', onPanelClick);
 
-    registerChatWindow('chatLorePanel', { close: closePanel });
+    registerChatWindow('chatLorePanel', { close: () => closeOrBack() });
 }
 
 /**
@@ -1433,6 +1550,7 @@ async function openPanel(ctx, draft = null) {
 function closePanel() {
     const panel = document.getElementById('chatLorePanel');
     panelOpen = false;
+    closePicker();
     closeChatWindow(panel, { button: 'chatConvLore' });
 }
 
@@ -1478,6 +1596,7 @@ function init() {
     });
     document.addEventListener('cl-persona-changed', onPersonaChangedElsewhere);
     document.addEventListener('cl-embedded-lore-resolved', onEmbeddedResolved);
+    document.addEventListener('cl-mobile-mode-change', onLayoutFlip);
     // An entry verb registered or removed while entries are being read lands in their strips at once.
     document.addEventListener(EXT_ACTION_EVENT, onEntryActsChanged);
 }

@@ -1,17 +1,44 @@
 import { Router } from 'express';
 import { skipIfGone } from '../lib/request-guard.js';
-import { queryWorlds, worldUsageOf, getWorld, upsertWorld, deleteWorld, createWorldEntry, upsertWorldEntry, deleteWorldEntry, setWorldSource, probeWorldSources, searchWorldCarriers, CARRIERS_DEFAULT, CARRIERS_MAX, searchWorldEntries, ENTRY_SEARCH_DEFAULT, ENTRY_SEARCH_MAX } from '../db/worlds-store.js';
+import { queryWorlds, worldPlace, worldNameTaken, worldUsageOf, getWorld, upsertWorld, deleteWorld, createWorldEntry, upsertWorldEntry, deleteWorldEntry, setWorldSource, probeWorldSources, searchWorldCarriers, CARRIERS_DEFAULT, CARRIERS_MAX, searchWorldEntries, ENTRY_SEARCH_DEFAULT, ENTRY_SEARCH_MAX } from '../db/worlds-store.js';
 import { sweepWorldName, renameWorld } from '../db/world-links-store.js';
 import { boolOf, intOf, pageOf, PROBE_MAX_KEYS } from '../lib/query-params.js';
 
 export const worldsRouter = Router();
 
+// a shelf question beside its window: search, order and filters, read one way by the page and by a book's place
+const shelfAsk = (query) => ({
+    q: query.q === undefined ? undefined : String(query.q) || undefined,
+    carriers: boolOf(query.carriers, 'carriers') === true,
+    sort: query.sort === undefined ? undefined : String(query.sort),
+    order: query.order === undefined ? undefined : String(query.order),
+    bound: query.bound === undefined ? undefined : String(query.bound),
+    placeholders: boolOf(query.placeholders, 'placeholders') !== false,
+    keep: query.keep === undefined ? undefined : String(query.keep) || undefined,
+});
+
 // a page of the shelf
 worldsRouter.get('/', skipIfGone, (req, res) => {
-    const counts = boolOf(req.query.counts, 'counts');
-    const placeholders = boolOf(req.query.placeholders, 'placeholders');
-    const q = req.query.q === undefined ? undefined : String(req.query.q);
-    res.json(queryWorlds(req.db, { ...pageOf(req.query), q: q || undefined, counts: counts === true, placeholders: placeholders !== false, count: boolOf(req.query.count, 'count') }));
+    const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0) return res.status(400).json({ error: 'offset must be a whole number from 0' });
+    res.json(queryWorlds(req.db, { ...pageOf(req.query), ...shelfAsk(req.query), offset, counts: boolOf(req.query.counts, 'counts') === true, count: boolOf(req.query.count, 'count') }));
+});
+
+// beside /worlds for the reason the carriers are: a book named "place" would be unreachable under it
+export const worldPlaceRouter = Router();
+
+worldPlaceRouter.get('/', skipIfGone, (req, res) => {
+    const name = String(req.query.name ?? '');
+    if (!name) return res.status(400).json({ error: 'name required' });
+    res.json(worldPlace(req.db, name, shelfAsk(req.query)));
+});
+
+export const worldNameRouter = Router();
+
+worldNameRouter.get('/', (req, res) => {
+    const name = String(req.query.name ?? '').trim();
+    if (!name) return res.status(400).json({ error: 'name required' });
+    res.json({ taken: worldNameTaken(req.db, name) });
 });
 
 // beside /worlds, not under it: a book named "carriers" would be unreachable

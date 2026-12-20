@@ -24,7 +24,7 @@ export interface ClientExtension {
 /** What init is handed: api 2, the part promised not to break casually. */
 export interface ExtensionContext {
     /** The host's extension api, '<major>.<minor>': the minor counts the batches of doors added within the major. */
-    readonly apiVersion: '2.14';
+    readonly apiVersion: '2.15';
     /** Your row in the server's inventory: its reading of your manifest.json. */
     readonly manifest: ManifestRow;
     /** The facade the app's own modules use, every function it exports; not typed here. What you register through onViewEnter, onViewExit, onCharactersDeleted, storeWatch or onJob answers its removal and is undone when you are switched off; a notifications section from registerNotificationSection answers its node and is taken out then too, or sooner by removeNotificationSection(id); its id is yours alone, held under your extension's name, so it never replaces the app's section or another extension's. */
@@ -432,6 +432,22 @@ export interface ViewSpec {
     leave?(): void | Promise<void>;
     /** A phone's pull-to-refresh re-reads the view through this; a view without it never arms the pull. */
     refresh?(): void | Promise<void>;
+    /** Rows in Settings > General > View Defaults, each one of your manifest's settings; read the value with ctx.settings.get in enter. */
+    defaults?: ViewDefault[];
+}
+
+/** A view default: a select or a switch over one of your settings, its shipped value the manifest's. */
+export interface ViewDefault {
+    /** A key of your manifest's settings, a default of one view only. */
+    key: string;
+    /** Up to 40 characters. */
+    label: string;
+    control: 'select' | 'switch';
+    /** A select's choices, values as strings, an empty one left out; a promise while they load; an answer that is not a list shows "could not be loaded". */
+    options?(): Array<{ value: string; label: string; icon?: string }> | Promise<Array<{ value: string; label: string; icon?: string }>>;
+    /** A switch's glyph, a Font Awesome solid name. */
+    icon?: string;
+    hint?: string;
 }
 
 export interface DialogSpec {

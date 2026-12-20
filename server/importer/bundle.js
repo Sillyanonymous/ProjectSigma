@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseStDate, chatNameTaken, parseStChatJsonl } from '../db/chats-store.js';
 import { addMediaFile, mediaExistsByName, galleryDirFor } from '../db/media-store.js';
 import { importWorld } from '../db/worlds-store.js';
-import { headWorldFor, replaceWorldsFor } from '../db/world-links-store.js';
+import { headWorldFor, listWorldsFor, replaceWorldsFor } from '../db/world-links-store.js';
 import { storeSuppliedChat } from '../llm/prompt.js';
 import { readZipIndex, readZipEntryAsync, checkArchive } from '../lib/zip.js';
 import { importCharacterBuffer } from './card-import.js';
@@ -43,6 +43,8 @@ export async function importBundle(zipPath, { worlds = true, only = null, copyUi
     const summary = { imported: 0, identical: 0, diverged: [], chats: 0, chatLinesDropped: 0, media: 0, worlds: 0, worldsRenamed: [], errors: [] };
     if (signal?.aborted) return summary;
 
+    // a bundled book stored under another name: what the pack links to the old name means this one
+    const renamed = new Map();
     if (worlds) {
         // a partial restore brings the books its entries name
         const wanted = only ? new Set(manifest.characters.filter(c => only.has(String(c.uid))).flatMap(c => c.worlds)) : null;
@@ -51,12 +53,19 @@ export async function importBundle(zipPath, { worlds = true, only = null, copyUi
             try {
                 const entry = byName.get(w.file);
                 if (!entry) continue;
-                const finalName = importWorld(db, w.name, JSON.parse((await read(entry)).toString('utf8')));
+                const data = JSON.parse((await read(entry)).toString('utf8'));
+                const finalName = importWorld(db, w.name, data);
                 summary.worlds++;
-                if (finalName !== w.name) summary.worldsRenamed.push({ from: w.name, to: finalName });
+                if (finalName !== w.name) {
+                    // an empty book is a name that waited for one, as older packs carried a placeholder: its links keep the name
+                    const linked = Object.keys(data?.entries ?? {}).length > 0;
+                    if (linked) renamed.set(w.name, finalName);
+                    summary.worldsRenamed.push({ from: w.name, to: finalName, linked });
+                }
             } catch (err) { summary.errors.push({ world: w.name, error: err.message }); }
         }
     }
+    const worldName = renamed.size ? (name) => renamed.get(name) ?? name : null;
 
     for (const c of manifest.characters) {
         // Selection rides the manifest's uid (the exporting library's char id), not the
@@ -71,7 +80,7 @@ export async function importBundle(zipPath, { worlds = true, only = null, copyUi
         try {
             const member = await readMembers(c, byName, read);
             if (signal?.aborted) break;
-            const t = db.transaction(() => restoreEntry(db, c, { member, worlds, copyUids, paths, written }))();
+            const t = db.transaction(() => restoreEntry(db, c, { member, worlds, worldName, copyUids, paths, written }))();
             if (t.error) summary.errors.push({ character: c.name || c.uid, error: t.error });
             if (t.diverged) summary.diverged.push(t.diverged);
             summary.imported += t.imported;
@@ -136,7 +145,7 @@ function restoreChatPictures(db, paths, chatId, uid, { files, links }, member, w
 }
 
 /** One manifest entry in the caller's transaction (card, chats, gallery); every file written is pushed to written for a rollback's cleanup. */
-function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
+function restoreEntry(db, c, { member, worlds, worldName, copyUids, paths, written }) {
     const tally = { imported: 0, identical: 0, chats: 0, chatLinesDropped: 0, media: 0, diverged: null, error: null };
     const cardBytes = member(`cards/${c.file}`);
     if (cardBytes === null) return { ...tally, error: 'card missing from archive' };
@@ -144,11 +153,17 @@ function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
     const result = importCharacterBuffer(db, cardBytes, {
         force: copyUids?.has(String(c.uid)) ? 'copy' : null, paths, createdAtFallback: parseStDate(c.create_date),
         opState: { fav: c.fav, updateLocked: c.updateLocked, loreDismissed: c.loreDismissed, mediaLocalized: c.mediaLocalized },
+        worldName,
     });
     if (!result) return { ...tally, error: 'no embedded card in PNG' };
 
     let charId;
     let attachOnly = false;
+    // the names a character already here links: a chat added to it reads the version of a book its character reads
+    let kept = null;
+    // a link means the bundle's book as stored, unless the character it joins holds the library's under that name
+    const bookOf = (w) => (kept?.has(w) ? w : worldName?.(w) ?? w);
+    const named = (list) => list.filter(w => typeof w === 'string' && w).map(bookOf);
     if (result.skipped) {
         if (result.reason !== 'identical') return { ...tally, diverged: { uid: c.uid, name: c.name, matchId: result.id, reason: result.reason } };
         // an identical twin exists: nothing to import for the card itself, but the
@@ -156,6 +171,7 @@ function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
         tally.identical = 1;
         charId = result.id;
         attachOnly = true;
+        if (worldName) kept = new Set(listWorldsFor(db, 'char', charId));
     } else {
         charId = result.id;
         tally.imported = 1;
@@ -168,7 +184,7 @@ function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
         // after the head (the head arrived inside the card as extensions.world)
         if (worlds && Array.isArray(c.auxWorlds)) {
             const head = headWorldFor(db, 'char', charId);
-            replaceWorldsFor(db, 'char', charId, [...(head ? [head] : []), ...c.auxWorlds.filter(w => typeof w === 'string' && w)], { ensure: true });
+            replaceWorldsFor(db, 'char', charId, [...(head ? [head] : []), ...named(c.auxWorlds)], { ensure: true });
         }
     }
 
@@ -182,11 +198,15 @@ function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
         const parsed = parseStChatJsonl(member(name).toString('utf8'));
         if (!parsed) continue;
         tally.chatLinesDropped += parsed.dropped;
+        // the header names the chat's first book, lifted by the store: a renamed one is handed over under its stored name
+        const meta = parsed.header.chat_metadata;
+        const first = typeof meta?.world_info === 'string' ? bookOf(meta.world_info) : null;
+        const header = first !== null && first !== meta.world_info ? { ...parsed.header, chat_metadata: { ...meta, world_info: first } } : parsed.header;
         // a greeting stored with its macros is expanded in the write that stores it, as the ST import and the create route do
         const { id: chatRowId } = storeSuppliedChat(db, {
             charId,
             name: chatName,
-            header: parsed.header,
+            header,
             messages: parsed.messages,
             imported: true,
         });
@@ -196,7 +216,7 @@ function restoreEntry(db, c, { member, worlds, copyUids, paths, written }) {
         const aux = c.chatAuxWorlds?.[file];
         if (worlds && Array.isArray(aux)) {
             const head = headWorldFor(db, 'chat', chatRowId);
-            replaceWorldsFor(db, 'chat', chatRowId, [...(head ? [head] : []), ...aux.filter(w => typeof w === 'string' && w)], { ensure: true });
+            replaceWorldsFor(db, 'chat', chatRowId, [...(head ? [head] : []), ...named(aux)], { ensure: true });
         }
         tally.chats++;
     }

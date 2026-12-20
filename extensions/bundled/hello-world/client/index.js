@@ -472,6 +472,8 @@ export default {
             leave: () => tour?.leave(),
             // what a phone's pull runs: the view's reads again, its pull armed only because this is here
             refresh: () => tour?.refresh(),
+            // a row in Settings > General > View Defaults over one of the manifest's settings; enter reads it
+            defaults: [{ key: 'tourDoors', label: 'List the doors', control: 'switch', icon: 'fa-list', hint: 'The tour\'s last panel: every door as the app lists them.' }],
         });
 
         /** @param {HTMLElement} el */
@@ -670,7 +672,9 @@ export default {
                     shown = true;
                     for (const name of MOVES) ctx.events.on(name, onChange);
                     paintPage();
-                    paintDoors();
+                    const doors = ctx.settings.get('tourDoors') !== false;
+                    /** @type {HTMLElement} */ ($('[data-hw-doors]').closest('.hw-panel')).hidden = !doors;
+                    if (doors) paintDoors();
                     void readLead();
                     void readServer();
                     void readNote();

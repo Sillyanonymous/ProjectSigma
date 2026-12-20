@@ -80,7 +80,7 @@
     gap: var(--space-sm);
 }
 
-/* Row holding the Used-by toggle (left, grows) + the sort dropdown (right, compact). */
+/* Row holding the filter chips and the sort: the sort beside the chips where its widest label fits, else on its own line */
 .lb-tools-row {
     display: flex;
     align-items: stretch;
@@ -88,10 +88,10 @@
     gap: var(--space-xs) var(--space-sm);
 }
 
-/* The select wraps to its own line rather than crushing into the facet chips. */
+/* sized by its button, held at its widest label: it wraps rather than crush the chips, clip a label or run past the row */
 .lb-tools-row .lb-sort-select {
-    flex: 1 1 130px;
-    min-width: 130px;
+    flex: 1 1 auto;
+    width: auto;
 }
 
 /* the sort trigger fills its flex:1 container so its edge lines up with the search bar above */
@@ -167,6 +167,40 @@
     gap: var(--space-2xs);
     margin: 0 calc(-1 * var(--space-2xs));
     padding: 0 var(--space-2xs);
+    /* scroll anchoring latches onto rows a windowed list swaps and loops its repaint */
+    overflow-anchor: none;
+}
+
+/* what is no row (the new book's name box, an empty shelf), then the rows, drawn a window at a time */
+.lb-world-lead,
+.lb-world-rows {
+    flex-shrink: 0;
+}
+
+.lb-world-lead:empty {
+    display: none;
+}
+
+.lb-world-rows > .cl-vlist-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+}
+
+/* a row not read yet: the row's own box, its two lines as quiet bars */
+.lb-world-row.is-hole {
+    pointer-events: none;
+}
+
+.lb-world-row.is-hole .cl-skeleton-line {
+    display: inline-block;
+    vertical-align: middle;
+    width: 55%;
+    margin: 0;
+}
+
+.lb-world-row.is-hole .lb-world-meta .cl-skeleton-line {
+    width: 30%;
 }
 
 .lb-list-empty {
@@ -208,20 +242,9 @@
     text-overflow: ellipsis;
 }
 
+/* who carried a book into a search, after its count on the one line */
 .lb-world-via {
-    display: flex;
-    align-items: center;
-    gap: var(--space-xs);
-    font-size: var(--font-2xs);
     color: var(--accent);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.lb-world-via i {
-    font-size: var(--font-3xs);
-    opacity: 0.8;
 }
 
 .lb-world-row.char-match {
@@ -296,7 +319,8 @@
 }
 
 .lb-empty,
-.lb-entries-empty {
+.lb-entries-empty,
+.lb-placeholder {
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -426,6 +450,14 @@ html:not(.cl-mobile) .lb-action-mobile { display: none; }
 .lb-icon-btn:hover {
     background: var(--cl-veil-2);
     color: var(--text-primary);
+}
+
+/* the book's own icon beside its name: read as the book's, so no plate until it is pointed at */
+.lb-book-icon-btn {
+    flex-shrink: 0;
+    border-color: transparent;
+    background: none;
+    font-size: var(--font-lg);
 }
 
 .lb-icon-btn.danger:hover {
@@ -766,14 +798,89 @@ html:not(.cl-mobile) .lb-entries-toolbar {
 }
 
 
-.lb-entries-empty i {
+.lb-entries-empty > i,
+.lb-placeholder > i {
     font-size: 2.2rem;
     opacity: 0.25;
 }
 
-.lb-entries-empty p {
+.lb-entries-empty p,
+.lb-placeholder p {
     margin: 0;
     font-size: var(--font-xs);
+}
+
+/* A placeholder (a name something links, with no book yet): the ways to fill it stand where a book's entries would */
+.lb-placeholder {
+    gap: var(--space-sm);
+}
+
+.lb-placeholder .lb-placeholder-lead {
+    font-size: var(--font-sm);
+    color: var(--text-secondary);
+}
+
+.lb-placeholder-sources {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    width: 100%;
+    max-width: 440px;
+    margin-top: var(--space-xs);
+}
+
+.lb-placeholder-source {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    padding: var(--space-sm);
+    border-radius: var(--radius-lg);
+    background: var(--cl-ghost-soft);
+    text-align: left;
+}
+
+.lb-placeholder-source-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.lb-placeholder-source-text .lb-link-name {
+    flex: none;
+}
+
+.lb-placeholder-source-meta {
+    font-size: var(--font-2xs);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lb-placeholder .lb-empty-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+/* bindings that could not be read: one line and its retry, where the four rows would stand */
+.lb-bindings-unread {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    color: var(--text-muted);
+    font-size: var(--font-xs);
+}
+
+.lb-bindings-unread .cl-btn {
+    margin-top: 0;
+}
+
+/* the ghost stands where a book's icon would, and is no button */
+.lb-book-icon-ghost {
+    pointer-events: none;
+    color: var(--text-muted);
 }
 
 .lb-entry {
@@ -1454,6 +1561,7 @@ html.cl-mobile .lb-sidebar {
     border-right: none;
     background: transparent;
     overflow-y: auto;
+    overflow-anchor: none;
     padding-top: 0;
     padding-bottom: 0;
 }
@@ -1558,6 +1666,10 @@ html.cl-mobile .lb-ai-entry-label,
 html.cl-mobile .lb-add-full { display: none; }
 html.cl-mobile .lb-add-short { display: inline; }
 html.cl-mobile .lb-ai-entry-btn { min-height: var(--touch-target-slim); }
+html.cl-mobile .lb-placeholder .lb-add-entry-btn,
+html.cl-mobile .lb-placeholder .lb-import-btn { min-height: var(--touch-target-slim); }
+/* no hover on a phone to read a cut name by: the source's line wraps and says the book's name whole */
+html.cl-mobile .lb-placeholder-source-meta { white-space: normal; overflow-wrap: anywhere; }
 html.cl-mobile .lb-entries-toolbar .lb-add-entry-btn {
     min-height: var(--touch-target-slim);
     padding-left: var(--space-md);
@@ -1578,9 +1690,11 @@ html.cl-mobile .lb-state-seg {
     width: 100%;
 }
 
+/* the three share the row by what each label needs; equal shares pushed the longest past the control on a narrow phone */
 html.cl-mobile .lb-state-opt {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: var(--touch-target-min);
+    padding-inline: var(--space-xs);
 }
 
 html.cl-mobile .lb-facet {

@@ -1352,6 +1352,19 @@ export async function connectionSight(profile) {
     }
 }
 
+// what a paperclip says on a connection not marked as seeing pictures
+export const SIGHT_HINT = 'Run Check on this connection to send pictures';
+
+/** The paperclip under its connection's sight: live when it sees pictures, greyed and saying the way there when it does not. */
+export function paintAttach(btn, sees) {
+    if (!btn) return;
+    const off = sees !== true;
+    btn.dataset.liveTitle ??= btn.title;
+    btn.classList.toggle('is-off', off);
+    btn.setAttribute('aria-disabled', String(off));
+    btn.title = off ? SIGHT_HINT : btn.dataset.liveTitle;
+}
+
 /** A stored picture's thumbnail on the ladder, by its reference ({ kind: avatar | media | attachment, id }). */
 export function pictureThumbUrl(ref, size) {
     if (ref?.kind === 'attachment') return CoreAPI.thumbUrl('attachment', ref.id, size);

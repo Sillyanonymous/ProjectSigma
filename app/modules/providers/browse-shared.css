@@ -1354,6 +1354,9 @@ h2.browse-title-scroll-end {
 
 .browse-login-body {
     padding: var(--space-xl);
+    /* a window dragged shorter than its contents scrolls them */
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .browse-login-info {

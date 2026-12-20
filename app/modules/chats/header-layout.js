@@ -28,7 +28,7 @@ let _header = null;         // #chatConvHeader, which takes the right-click
 let _coreDefaults = [];     // the page's own order of core openers and dividers, read once
 let _drawn = [];            // the last resolved list, what the row shows
 let _menu = null;           // the open group's list: { el, groupId, button, byDrag }
-let _picker = null;         // the open icon grid
+let _picker = null;         // the group button whose icon picker is open: { button }
 let _press = null;          // a press that may become a drag
 let _drag = null;           // the drag under way
 let _applyOwed = false;     // a repaint held for the drag's end
@@ -205,9 +205,13 @@ function refocus(target) {
 
 function drawnGroup(id) { return _drawn.find(n => n.kind === 'group' && n.id === id) || null; }
 
+// a group behind More hangs its list and its picker from More's place
+function anchorEl(button) {
+    return button.getClientRects().length ? button : (_row?.querySelector('.chat-conv-more') || button);
+}
+
 function anchorOf(button) {
-    const box = button.getClientRects().length ? button : _row?.querySelector('.chat-conv-more');
-    const r = (box || button).getBoundingClientRect();
+    const r = anchorEl(button).getBoundingClientRect();
     return { x: r.left, y: r.bottom + 2 };
 }
 
@@ -294,53 +298,31 @@ function onGroupKey(e) {
 }
 
 // ========================================
-// THE ICON GRID
+// A GROUP'S ICON
 // ========================================
 
+// the app's one icon picker over a group's own icons
 function openPicker(groupId) {
     closePicker();
     const button = _row?.querySelector(`.chat-conv-group[data-arr-id="${CSS.escape(groupId)}"]`);
     const node = drawnGroup(groupId);
     if (!button || !node) return;
-    const el = document.createElement('div');
-    el.className = 'cl-context-menu chat-conv-icon-grid visible';
-    el.id = 'chatConvIconGrid';
-    el.setAttribute('role', 'listbox');
-    el.setAttribute('aria-label', 'Group icon');
-    const current = node.icon || GROUP_ICONS[0];
-    el.innerHTML = GROUP_ICONS.map(icon => `<button type="button" role="option" aria-selected="${icon === current}" class="chat-conv-icon-cell${icon === current ? ' is-current' : ''}" data-icon="${icon}" title="${esc(icon.slice(3).replace(/-/g, ' '))}" aria-label="${esc(icon.slice(3).replace(/-/g, ' '))}"><i class="fa-solid ${icon}"></i></button>`).join('');
-    document.body.appendChild(el);
-    _picker = { el, groupId, button };
-    const at = anchorOf(button);
-    menuApi()?.placeMenu?.(el, at.x, at.y);
-    el.addEventListener('click', (e) => {
-        const cell = e.target.closest('[data-icon]');
-        if (!cell) return;
-        const { groupId: gid, button: b } = _picker;
-        closePicker();
-        change((a, d, l) => A.setGroupLook(a, d, l, gid, { icon: cell.dataset.icon }), { focus: b.dataset.arrId });
+    const el = menuApi()?.pickIcon?.({
+        // the group's button and More open lists of their own, so a press on either closes the picker
+        anchor: anchorEl(button), toggle: false, icons: GROUP_ICONS, icon: node.icon || GROUP_ICONS[0], label: 'Group icon',
+        onIcon: (icon) => change((a, d, l) => A.setGroupLook(a, d, l, groupId, { icon }), { focus: groupId }),
+        // closed by its own Escape (the focus back on what opened it) or by a press outside (the focus left where it went)
+        onClose: () => { _picker = null; },
     });
-    el.addEventListener('keydown', (e) => {
-        const cells = [...el.querySelectorAll('[data-icon]')];
-        const at = cells.indexOf(document.activeElement);
-        const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 8, ArrowUp: -8 }[e.key];
-        if (step) { e.preventDefault(); cells[Math.min(cells.length - 1, Math.max(0, at + step))]?.focus(); }
-    });
-    document.addEventListener('pointerdown', onOutsidePicker, true);
-    (el.querySelector('.is-current') || el.querySelector('[data-icon]'))?.focus();
+    if (el) _picker = { button };
 }
 
 function closePicker({ focusButton = false } = {}) {
     if (!_picker) return;
-    const { el, button } = _picker;
-    document.removeEventListener('pointerdown', onOutsidePicker, true);
-    el.remove();
+    const { button } = _picker;
     _picker = null;
+    menuApi()?.closeIconPicker?.();
     if (focusButton) refocus(button);
-}
-
-function onOutsidePicker(e) {
-    if (_picker && !_picker.el.contains(e.target)) closePicker();
 }
 
 // ========================================
@@ -796,8 +778,6 @@ export function init({ header, row } = {}) {
     document.addEventListener('cl-chat-changed', () => { closeGroup(); closePicker(); });
     const closeFromStack = () => closeGroup({ focusButton: true });
     window.registerOverlay?.({ id: 'chatConvGroupMenu', tier: 7, close: closeFromStack, visible: (el) => !!el && document.documentElement.classList.contains('cl-chat-open') });
-    const closePickerFromStack = () => closePicker({ focusButton: true });
-    window.registerOverlay?.({ id: 'chatConvIconGrid', tier: 7, close: closePickerFromStack, visible: (el) => !!el && document.documentElement.classList.contains('cl-chat-open') });
     apply();
 }
 

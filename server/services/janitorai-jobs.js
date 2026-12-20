@@ -17,8 +17,14 @@ const isAbandoned = (job) => { try { return !!job.abandoned?.(); } catch { retur
 
 const view = (job, status, position) => ({
     id: job.id, characterId: job.characterId, kind: job.kind, status, position,
-    queuedAt: job.queuedAt, startedAt: job.startedAt,
+    queuedAt: job.queuedAt, startedAt: job.startedAt, wait: job.wait || null,
 });
+
+/** What the running job on a lane waits on (the site's own queue: its estimate and since when), or null once it is through. */
+export function setLaneWait(key, wait) {
+    const job = lanes.get(key)?.running;
+    if (job) job.wait = wait;
+}
 
 /**
  * Run fn once the lane is free; a caller that hung up while waiting never runs (the account is not touched for nobody).

@@ -4,7 +4,7 @@ import CoreAPI from './core-api.js';
 import { CHAT_PURIFY_CONFIG } from './providers/provider-utils.js';
 import { cardValuesEqual } from './card-fields.js';
 import { syncRangeFill, syncFieldAvailability } from './chats/window.js';
-import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, personalityFieldHtml, paintPersonality, personalityContextHtml, choosePersonality, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, readerState, restoreReaderState, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldCardLabel, canRetry, retryAskText, retryChoice, fieldEditKey, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, placeProposals, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, wirePanelComposer, composePanelText, followConnectionWrites, drawExtBlocks, followBlocks } from './ai-panel.js';
+import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, personalityFieldHtml, paintPersonality, personalityContextHtml, choosePersonality, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, readerState, restoreReaderState, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldCardLabel, canRetry, retryAskText, retryChoice, fieldEditKey, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, placeProposals, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, paintAttach, SIGHT_HINT, wirePanelComposer, composePanelText, followConnectionWrites, drawExtBlocks, followBlocks } from './ai-panel.js';
 
 const esc = (s) => CoreAPI.escapeHtml(s);
 const nf = (n) => Number(n || 0).toLocaleString();
@@ -32,7 +32,7 @@ let _scope = null;              // Set of field keys, or null for the whole card
 let _selection = null;          // { field, text }, rides the next ask only
 let _editing = null;
 let _rereadOnCancel = false;    // an edit was refused over a changed transcript; Cancel reads it again
-let aiConn = null;             // the canonical connection block, mounted in the settings view
+let aiConn = null;             // the canonical connection block, mounted once at the first open; the settings view borrows it
 let _sees = null;               // its sight: only true offers attaching
 // pictures for the next turn, stored with the session (a reference, or the draft's portrait)
 const _tray = createPictureTray({ strip: () => document.getElementById('ccsPics'), removeTitle: 'Not with this message' });
@@ -1216,8 +1216,7 @@ async function syncSight() {
     const sees = await connectionSight(profile);
     if ((aiConn?.getProfile?.() || null) !== profile) return;
     _sees = sees;
-    const btn = document.getElementById('ccsAttach');
-    if (btn) btn.hidden = _sees !== true;
+    paintAttach(document.getElementById('ccsAttach'), _sees);
 }
 
 // a connection written anywhere reads again while the studio is open: the block's list is a snapshot of its last read
@@ -1246,6 +1245,7 @@ function attachPortrait() {
 }
 
 function openAttachMenu(e) {
+    if (_sees !== true) return void CoreAPI.showToast(SIGHT_HINT, 'info', undefined, { group: 'attach-sight' });
     const r = e.target.closest('[data-cas-act]').getBoundingClientRect();
     CoreAPI.getModule('context-menu')?.showItems?.(e, [
         { icon: 'fa-solid fa-upload', label: 'Pictures from this device', action: () => document.getElementById('ccsAttachInput')?.click() },
@@ -1686,7 +1686,8 @@ export async function openStudio({ field = null, selection = null } = {}) {
     document.getElementById(deps.button || '')?.classList.add('active');
     panel.closest('.modal-glass')?.classList.add('creator-studio-open');
     open = true;
-    void mountConnection();
+    // the block outlives a close, and a closed studio follows no write: a reopen reads the connections again
+    void (aiConn ? followConnections() : mountConnection());
     requestAnimationFrame(_fitInput);
     render();
     _livePainter?.flush();

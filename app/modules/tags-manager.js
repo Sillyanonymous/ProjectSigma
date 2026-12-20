@@ -633,6 +633,9 @@ function renderLibraryTab() {
         updateUndoButton();
         const content = document.getElementById('tgmTagList');
         if (!content) return;
+        // the list this pane held goes with it: left alone, its resize watch would put its scroll handler back
+        content._virtualList?.destroy();
+        content._virtualList = null;
         content.onscroll = null;
         content.innerHTML = emptyStateHtml('fa-triangle-exclamation', 'Could not read your tags', CoreAPI.escapeHtml(tagIndexError),
             '<i class="fa-solid fa-rotate-right"></i> Retry');
@@ -808,6 +811,9 @@ function startInlineRename(row, tag) {
 function renderDupeGroups(groups, filterText = '') {
     const content = document.getElementById('tgmTagList');
     if (!content) return;
+    // the list this pane held goes with it: left alone, its resize watch would put its scroll handler back
+    content._virtualList?.destroy();
+    content._virtualList = null;
     content.onscroll = null;
     content.innerHTML = '';
 

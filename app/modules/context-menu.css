@@ -137,11 +137,124 @@
 }
 
 /* ========================================
+   The icon picker
+   ======================================== */
+/* the menu's surface on a popover of its own, so a phone shows it too (the menu itself turns into a sheet there) */
+.cl-icon-picker {
+    position: fixed;
+    z-index: var(--z-modal);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs-sm);
+    max-height: calc(100vh - 20px);
+    overflow-y: auto;
+    padding: var(--space-xs-sm);
+    background: var(--cl-menu-bg);
+    backdrop-filter: blur(var(--cl-blur-panel));
+    border: 1px solid var(--cl-menu-border);
+    border-radius: var(--cl-menu-radius);
+    box-shadow: var(--cl-shadow-menu);
+    /* it opens as the menu does */
+    opacity: 0;
+    transform: scale(0.97);
+    transform-origin: top left;
+    animation: clContextMenuSlide var(--dur-fast) ease forwards;
+}
+
+/* eight to a row, eight rows before it scrolls; a picked colour tints the whole grid */
+.cl-icon-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(8, var(--touch-target-slim));
+    gap: var(--space-2xs);
+    max-height: calc(8 * var(--touch-target-slim));
+    overflow-y: auto;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+}
+
+.cl-icon-picker-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch-target-slim);
+    height: var(--touch-target-slim);
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: var(--radius-md);
+    color: inherit;
+    cursor: pointer;
+    font-size: var(--font-md);
+    transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
+    /* the whole sheet is some 1,400 cells: one scrolled out of sight is not drawn */
+    content-visibility: auto;
+    contain-intrinsic-size: var(--touch-target-slim);
+}
+
+.cl-icon-picker-cell:hover {
+    color: var(--text-primary);
+    background: rgba(var(--accent-rgb), 0.12);
+}
+
+.cl-icon-picker-cell.is-current {
+    color: var(--accent);
+    background: rgba(var(--accent-rgb), 0.16);
+}
+
+.cl-icon-picker-cell:focus-visible,
+.cl-icon-picker-swatch:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+.cl-icon-picker-empty {
+    padding: var(--space-sm);
+    font-size: var(--font-sm);
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.cl-icon-picker-colors {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+    padding-top: var(--space-xs-sm);
+    border-top: 1px solid var(--cl-menu-border);
+}
+
+/* a swatch is its colour; the one for no colour is an empty ring */
+.cl-icon-picker-swatch {
+    width: calc(var(--touch-target-slim) - var(--space-sm));
+    height: calc(var(--touch-target-slim) - var(--space-sm));
+    padding: 0;
+    background: var(--swatch, none);
+    border: 1px solid transparent;
+    border-radius: var(--radius-circle);
+    cursor: pointer;
+}
+
+.cl-icon-picker-swatch.is-none {
+    border: 1px dashed var(--text-faint);
+}
+
+.cl-icon-picker-swatch.is-current {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* ========================================
    Mobile Overrides
    ======================================== */
 /* Desktop context menu hidden on mobile (replaced by bottom sheet) */
 html.cl-mobile .cl-context-menu {
     display: none !important;
+}
+
+/* the icon picker stays a popover on a phone, on the material every surface wears there */
+html.cl-mobile .cl-icon-picker {
+    background: var(--cl-sheet-bg-mobile);
+    backdrop-filter: var(--cl-blur-mobile);
 }
 
 /* Context-menu items cloned into the canonical .mobile-sheet bottom drawer

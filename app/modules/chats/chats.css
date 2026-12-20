@@ -957,11 +957,10 @@ html:not(.cl-mobile) body.multi-select-mode :is(.chat-card, .chat-group-item):is
     min-width: 0;
 }
 
-/* ONE rule for every cluster button and the icon grid's cells; a panel keeps only its active colour (per-panel styling drifted) */
+/* ONE rule for every cluster button; a panel keeps only its active colour (per-panel styling drifted) */
 /* the inline-flex outranks the global .hidden, so host-toggled buttons need the counter-rule at this scope */
 .chat-conv-header-right button.hidden { display: none; }
-.chat-conv-header-right button,
-.chat-conv-icon-cell {
+.chat-conv-header-right button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -978,17 +977,15 @@ html:not(.cl-mobile) body.multi-select-mode :is(.chat-card, .chat-group-item):is
     transition: color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
 }
 
-.chat-conv-header-right button:hover,
-.chat-conv-icon-cell:hover {
+.chat-conv-header-right button:hover {
     color: var(--text-primary);
     background: rgba(var(--accent-rgb), 0.12);
 }
 
-/* lit: the open panel's button, More over a collapsed open one, a group while its list is open, the grid's current icon */
+/* lit: the open panel's button, More over a collapsed open one, a group while its list is open */
 .chat-conv-header-right button.is-panel-open,
 .chat-conv-header-right button.is-current,
-.chat-conv-header-right button[aria-expanded="true"],
-.chat-conv-icon-cell.is-current {
+.chat-conv-header-right button[aria-expanded="true"] {
     color: var(--accent);
     background: rgba(var(--accent-rgb), 0.16);
 }
@@ -1077,15 +1074,6 @@ html.cl-header-dragging .chat-conv-header-right button { cursor: grabbing; }
     background-clip: content-box;
     cursor: grab;
 }
-
-/* a group's icon grid: its cells ride the cluster button rule above, only the focus ring is theirs (the menu's display yields) */
-.cl-context-menu.chat-conv-icon-grid.visible {
-    display: grid;
-    grid-template-columns: repeat(8, var(--cl-chat-bar-h));
-    gap: var(--space-2xs);
-    min-width: 0;
-}
-.chat-conv-icon-cell:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
 /* the name opens the character, so a hover-only underline says so while the resting header stays quiet */
 .chat-conv-title {
@@ -2840,6 +2828,37 @@ html.cl-chat-open.cl-mobile .app-container {
     flex-direction: column;
     gap: var(--space-2xs);
     min-height: 0;
+    /* scroll anchoring latches onto rows a windowed list swaps and loops its repaint */
+    overflow-anchor: none;
+}
+
+/* the rows, drawn a window at a time, then what is said beneath them (a shelf unread, nothing matching) */
+.chat-lore-rows,
+.chat-lore-tail {
+    flex-shrink: 0;
+}
+
+.chat-lore-rows:empty,
+.chat-lore-tail:empty {
+    display: none;
+}
+
+.chat-lore-rows > .cl-vlist-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+}
+
+/* a row not read yet: the row's own box, its name a quiet bar */
+.chat-lore-row.is-hole {
+    pointer-events: none;
+}
+
+.chat-lore-row.is-hole .cl-skeleton-line {
+    display: inline-block;
+    vertical-align: middle;
+    width: 45%;
+    margin: 0;
 }
 
 .chat-lore-empty {
@@ -3376,6 +3395,14 @@ html.cl-mobile .cl-cwin-btn-text {
 .cl-cwin-input-row.has-end-tool { grid-template-columns: auto 1fr auto auto; }
 .cl-cwin-input-row > button.cl-cwin-tool-end { grid-column: 3; }
 .cl-cwin-input-row.has-end-tool > button.cl-cwin-send { grid-column: 4; }
+/* an end tool its connection cannot use yet: greyed and unmoved by a pointer, still there to say why */
+.cl-cwin-input-row > button.cl-cwin-tool-end.is-off,
+.cl-cwin-input-row > button.cl-cwin-tool-end.is-off:hover {
+    opacity: var(--op-disabled);
+    background: transparent;
+    border-color: var(--cl-ghost-mid);
+    color: var(--text-secondary);
+}
 
 /* the composer's own text size; the rest height meets the controls, one row of aligned circles round a centred line */
 .cl-cwin-input-row > textarea {

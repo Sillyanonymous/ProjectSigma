@@ -255,6 +255,12 @@ chatsRouter.get('/:id/prompt', (req, res) => {
     });
 });
 
+/** What each marker weighs in this chat as a dry build fills it, in tokens, placed by the preset or not. */
+chatsRouter.get('/:id/prompt/markers', (req, res) => {
+    if (!chatExists(req.db, req.params.id)) return res.status(404).json({ error: 'chat not found' });
+    res.json({ markers: buildChatPrompt(req.db, req.params.id).markerTokens() });
+});
+
 // the chat's Author's Note as the next build reads it; written through the metadata PATCH
 chatsRouter.get('/:id/authors-note', (req, res) => {
     const chatRow = getChatRow(req.db, req.params.id);

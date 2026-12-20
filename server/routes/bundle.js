@@ -5,7 +5,7 @@ import { queryCharacters, getCharacter, buildExportCard } from '../db/characters
 import { listChatsForChar, composeChatJsonl } from '../db/chats-store.js';
 import { listAttachments, attachmentDirFor, chatPictureLinks } from '../db/attachments-store.js';
 import { listMedia, galleryDirFor } from '../db/media-store.js';
-import { listWorlds, getWorld } from '../db/worlds-store.js';
+import { getWorld } from '../db/worlds-store.js';
 import { listWorldsFor } from '../db/world-links-store.js';
 import { writeCardChunks } from '../lib/png-card.js';
 import { importBundle } from '../importer/bundle.js';
@@ -148,12 +148,13 @@ bundleRouter.post('/export', async (req, res) => {
         }
 
         if (withWorlds) {
-            const present = new Set(listWorlds(db).map(w => w.name));
             let n = 0;
             for (const name of worldNames) {
-                if (!present.has(name)) continue; // dangling ref: ships as name-only, documented tolerance
+                // a name with no book behind it, a placeholder or gone, ships as the name on its carriers alone
+                const world = getWorld(db, name);
+                if (!world || world.placeholder) continue;
                 const file = `worlds/${n++}.json`;
-                writer.add(file, Buffer.from(JSON.stringify(getWorld(db, name).data), 'utf8'));
+                writer.add(file, Buffer.from(JSON.stringify(world.data), 'utf8'));
                 manifest.worlds.push({ name, file });
             }
         }

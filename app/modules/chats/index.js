@@ -24,6 +24,7 @@ import { registerFeedPatcher, movesChatPick } from '../feed.js';
 import Keymap from '../keymap.js';
 import { createLivePainter, createLiveReveal, repaintLive, readerState, restoreReaderState, scrollPin, createPictureTray, picturesHtml, openPictures, wirePictureInputs, attachToChat, followPictureRemovals } from '../ai-panel.js';
 import { readinessOf, seesPictures, PARAM_FIELDS } from '../connection-editor.js';
+import { shelfWindows, oneAtATime } from '../lorebook-shelf.js';
 
 // ========================================
 // THE LIST IS THE SERVER'S
@@ -6180,8 +6181,15 @@ function openCharacterDetailsFromChats(charId) {
 // composed into chat_metadata.world_info on read, the key the exported JSONL header carries;
 // nothing here writes it. Every mutation is an atomic apply, never a whole-list PUT.
 
-// Cached world list for the picker, refreshed when the picker opens.
-let _chatLoreWorlds = null;
+// The picker's shelf: the server's list for the search, held a window at a time, and what it says of the chat's own books
+const _chatLoreShelf = shelfWindows({ landed: () => renderChatLoreList(false) });
+let _chatLoreList = null;        // the windowed list over #chatLoreRows
+let _chatLoreState = 'unread';   // 'unread' | 'read' | 'failed'
+let _chatLoreMarks = new Map();  // a bound book -> what the unsearched shelf says of it: a placeholder, or missing from it
+let _chatLorePlaces = new Map(); // a bound book -> its place in the shelf as asked, null when the shelf leaves it out
+let _chatLoreAny = false;        // the shelf holds a book at all
+let _chatLoreOn = new Set();     // the chat's books, for the rows being drawn
+let _chatLoreLead = 0;           // the bound rows drawn above the shelf's own
 // The chat (from the per-character list) the picker is acting on.
 let _chatLorePickerChat = null;
 
@@ -6307,15 +6315,36 @@ async function openChatLorePicker(char, chat) {
     _chatLorePickerChat = { char, chat };
     const modal = document.getElementById('chatLoreModal');
     if (!modal) { buildChatLoreModal(); }
-    await readChatLoreShelf();
-    renderChatLorePicker();
+    await renderChatLorePicker();
+    const list = document.getElementById('chatLoreList');
+    if (list) list.scrollTop = 0;
     document.getElementById('chatLoreModal')?.classList.add('visible');
 }
 
-// the shelf, or null when it could not be read: the picker says so and offers the read again
-async function readChatLoreShelf() {
-    try { _chatLoreWorlds = await CoreAPI.listWorldInfoFiles(); } catch { _chatLoreWorlds = null; }
-}
+const chatLoreQuery = () => (document.getElementById('chatLoreSearch')?.value || '').trim();
+
+// the shelf as the search asks it, and each bound book's standing in it; a read that failed is said, never an empty shelf
+const readChatLoreShelf = oneAtATime(async () => {
+    const bound = getChatWorlds(_chatLorePickerChat?.chat);
+    const q = chatLoreQuery();
+    try {
+        await _chatLoreShelf.ask({ ...(q ? { q } : {}), ...(CoreAPI.getSetting('loreShowPlaceholders') === true ? {} : { placeholders: 'false' }) });
+        // a bound book the search leaves out is no row of the picker, so its place is not asked
+        const shown = (name) => !q || name.toLowerCase().includes(q.toLowerCase());
+        const places = await Promise.all(bound.map(name => (shown(name) ? _chatLoreShelf.placeOf(name) : null)));
+        if (!q) {
+            // unsearched, the answer says what each bound book is: a row of the shelf, or a name it does not list
+            const rows = await Promise.all(places.map(at => (at === null ? null : _chatLoreShelf.rowAt(at))));
+            _chatLoreMarks = new Map(bound.map((name, i) => [name, rows[i] ? { placeholder: rows[i].placeholder } : { placeholder: true, missing: true }]));
+            _chatLoreAny = _chatLoreShelf.view.total > 0;
+        }
+        _chatLorePlaces = new Map(bound.map((name, i) => [name, places[i]]));
+        _chatLoreState = 'read';
+    } catch (e) {
+        console.warn('[ChatLore] shelf read failed', e);
+        _chatLoreState = 'failed';
+    }
+});
 
 function closeChatLorePicker() {
     document.getElementById('chatLoreModal')?.classList.remove('visible');
@@ -6336,7 +6365,10 @@ function buildChatLoreModal() {
                     <i class="fa-solid fa-magnifying-glass"></i>
                     <input type="search" id="chatLoreSearch" class="cl-input chat-lore-search" placeholder="Search lorebooks..." autocomplete="off">
                 </div>
-                <div class="chat-lore-list" id="chatLoreList"></div>
+                <div class="chat-lore-list" id="chatLoreList">
+                    <div class="chat-lore-rows" id="chatLoreRows"></div>
+                    <div class="chat-lore-tail" id="chatLoreTail"></div>
+                </div>
             </div>
             <div class="cl-modal-footer chat-lore-footer">
                 <button class="cl-cwin-btn-text is-danger" id="chatLoreClearBtn"><i class="fa-solid fa-link-slash"></i> Unbind All</button>
@@ -6351,7 +6383,7 @@ function buildChatLoreModal() {
     document.getElementById('chatLoreCloseBtn')?.addEventListener('click', closeChatLorePicker);
     const modal = document.getElementById('chatLoreModal');
     modal?.addEventListener('click', (e) => { if (e.target === modal) closeChatLorePicker(); });
-    document.getElementById('chatLoreSearch')?.addEventListener('input', renderChatLoreList);
+    document.getElementById('chatLoreSearch')?.addEventListener('input', () => { void readChatLoreShelf().then(renderChatLoreList); });
     document.getElementById('chatLoreClearBtn')?.addEventListener('click', clearChatLore);
     document.getElementById('chatLoreList')?.addEventListener('click', (e) => {
         if (e.target.closest('[data-shelf-retry]')) { void readChatLoreShelf().then(renderChatLoreList); return; }
@@ -6367,7 +6399,8 @@ function buildChatLoreModal() {
     });
 }
 
-function renderChatLorePicker() {
+// the head, then the list as the server answers the emptied search
+async function renderChatLorePicker() {
     const { chat } = _chatLorePickerChat || {};
     const bound = getChatWorlds(chat);
     const sub = document.getElementById('chatLoreSubhead');
@@ -6381,47 +6414,79 @@ function renderChatLorePicker() {
     if (searchEl) searchEl.value = '';
     const clearBtn = document.getElementById('chatLoreClearBtn');
     if (clearBtn) clearBtn.disabled = !bound.length;
+    await readChatLoreShelf();
     renderChatLoreList();
 }
 
-// bound books first in the chat's order, then the shelf; a bound name off the shelf is still a row, so it can be unbound
-function chatLorePickerRows(bound, shelf) {
-    const onShelf = new Map((shelf || []).map(w => [w.file_id, w]));
-    const boundSet = new Set(bound);
-    return [
-        ...bound.map(name => onShelf.get(name) || (shelf ? { file_id: name, name, placeholder: true, missing: true } : { file_id: name, name })),
-        ...(shelf || []).filter(w => !boundSet.has(w.file_id)),
-    ];
+/**
+ * The picker's rows: bound books first in the chat's order, then the shelf's less those. Sparse as the shelf's own are.
+ * @param {string[]} bound the chat's books, in its order
+ * @param {{ rows: Array, total: number }|null} view the shelf as asked; null when it could not be read
+ * @param {string} q the search, lowercased
+ * @param {Map<string, Object>} marks what the shelf says of a bound book: a placeholder, or missing from it (still a row, so it can be unbound)
+ * @param {Map<string, number|null>} places a bound book's place in the shelf as asked
+ */
+function chatLorePickerRows(bound, view, q, marks, places) {
+    const top = bound.filter(name => !q || name.toLowerCase().includes(q))
+        .map(name => (view ? { file_id: name, name, ...(marks.get(name) || { placeholder: true, missing: true }) } : { file_id: name, name }));
+    if (!view) return top;
+    // the places the top rows hold in the shelf, in order: each moves the rows after it up by one
+    const taken = top.map(w => places.get(w.file_id)).filter(at => at != null).sort((a, b) => a - b);
+    const rows = top.slice();
+    rows.length = top.length + Math.max(0, view.total - taken.length);
+    view.rows.forEach((row, at) => {
+        let before = 0;
+        while (before < taken.length && taken[before] < at) before++;
+        if (taken[before] !== at) rows[top.length + at - before] = row;
+    });
+    return rows;
 }
 
-function renderChatLoreList() {
-    const listEl = document.getElementById('chatLoreList');
-    if (!listEl) return;
-    const bound = getChatWorlds(_chatLorePickerChat?.chat);
-    const boundSet = new Set(bound);
-    const q = (document.getElementById('chatLoreSearch')?.value || '').trim().toLowerCase();
-    // Match + display by file_id (filename): ST identifies world files by filename, not the internal JSON "name".
-    const rows = chatLorePickerRows(bound, _chatLoreWorlds);
-    const worlds = rows.filter(w => !q || w.file_id.toLowerCase().includes(q));
+const CHAT_LORE_HOLE_HTML = `
+    <button class="chat-lore-row is-hole" disabled aria-label="Loading">
+        <i class="fa-solid fa-book"></i>
+        <span class="chat-lore-row-name"><span class="cl-skeleton-line"></span></span>
+    </button>`;
+
+function chatLoreRowHtml(w) {
+    const isOn = _chatLoreOn.has(w.file_id);
+    const note = w.placeholder ? '<span class="chat-lore-row-note" title="A name something binds, with no lorebook file behind it yet">placeholder</span>' : '';
+    // shown by the book's name, its key, never the doc's own "name"
+    return `
+        <button class="chat-lore-row${isOn ? ' current' : ''}" data-world="${CoreAPI.escapeHtml(w.file_id)}" aria-pressed="${isOn ? 'true' : 'false'}" title="${isOn ? 'Unbind from this chat' : 'Bind to this chat'}">
+            <i class="fa-solid ${w.placeholder ? 'fa-book-open' : 'fa-book'}"></i>
+            <span class="chat-lore-row-name">${CoreAPI.escapeHtml(w.file_id)}</span>
+            ${note}
+            ${isOn ? '<i class="fa-solid fa-check chat-lore-row-check"></i>' : ''}
+        </button>`;
+}
+
+function chatLoreRowEl(w) {
+    const t = document.createElement('template');
+    t.innerHTML = w ? chatLoreRowHtml(w) : CHAT_LORE_HOLE_HTML;
+    return t.content.firstElementChild;
+}
+
+function renderChatLoreList(redraw = true) {
+    const rowsEl = document.getElementById('chatLoreRows');
+    const tail = document.getElementById('chatLoreTail');
+    if (!rowsEl || !tail) return;
+    // each bound book once: the rows under them are placed by how many stand above
+    const bound = [...new Set(getChatWorlds(_chatLorePickerChat?.chat))];
+    const q = chatLoreQuery().toLowerCase();
+    _chatLoreOn = new Set(bound);
+    const rows = chatLorePickerRows(bound, _chatLoreState === 'read' ? _chatLoreShelf.view : null, q, _chatLoreMarks, _chatLorePlaces);
+    // the rows above the shelf's own, and how many of the shelf's they stand for: what a drawn range asks the shelf for
+    _chatLoreLead = bound.filter(name => !q || name.toLowerCase().includes(q)).length;
     // a shelf that could not be read says so beneath the bound books, never "no lorebooks"
-    const failed = _chatLoreWorlds === null
+    tail.innerHTML = _chatLoreState === 'failed'
         ? '<div class="chat-lore-empty">Could not load your lorebooks.<br><button type="button" class="cl-btn cl-btn-secondary cl-btn-sm u-mt-sm" data-shelf-retry><i class="fa-solid fa-rotate-right"></i> Retry</button></div>'
-        : '';
-    if (!worlds.length) {
-        listEl.innerHTML = failed || `<div class="chat-lore-empty">${rows.length ? 'No matches.' : 'No lorebooks found.'}</div>`;
-        return;
-    }
-    listEl.innerHTML = worlds.map(w => {
-        const isOn = boundSet.has(w.file_id);
-        const note = w.placeholder ? '<span class="chat-lore-row-note" title="A name something binds, with no lorebook file behind it yet">placeholder</span>' : '';
-        return `
-            <button class="chat-lore-row${isOn ? ' current' : ''}" data-world="${CoreAPI.escapeHtml(w.file_id)}" aria-pressed="${isOn ? 'true' : 'false'}" title="${isOn ? 'Unbind from this chat' : 'Bind to this chat'}">
-                <i class="fa-solid ${w.placeholder ? 'fa-book-open' : 'fa-book'}"></i>
-                <span class="chat-lore-row-name">${CoreAPI.escapeHtml(w.file_id)}</span>
-                ${note}
-                ${isOn ? '<i class="fa-solid fa-check chat-lore-row-check"></i>' : ''}
-            </button>`;
-    }).join('') + failed;
+        : rows.length ? '' : `<div class="chat-lore-empty">${bound.length || _chatLoreAny ? 'No matches.' : 'No lorebooks found.'}</div>`;
+    _chatLoreList ||= CoreAPI.makeVirtualList(rowsEl, chatLoreRowEl, {
+        scroller: () => document.getElementById('chatLoreList'),
+        onWindow: (start, end) => _chatLoreShelf.need(Math.max(0, start - _chatLoreLead), end),
+    });
+    _chatLoreList.update(rows, redraw);
 }
 
 // one click binds or unbinds one book; the picker repaints from the row the write synced, never its own guess
@@ -6432,10 +6497,9 @@ async function toggleChatLore(worldName) {
     const isOn = getChatWorlds(chat).includes(worldName);
     const ok = await applyChatWorlds(chat.id, isOn ? { remove: [worldName] } : { add: [worldName] });
     if (!ok) { CoreAPI.showToast('Failed to update the chat lorebooks', 'error'); return; }
-    // the caches ride the write; this only updates the picker's OWN copy, which the list may not hold
-    const next = isOn ? getChatWorlds(chat).filter(w => w !== worldName) : [...getChatWorlds(chat), worldName];
-    chat.worlds = next;
-    renderChatLorePicker();
+    // a row the caches hold took the server's list with the write; one outside them follows here, and following twice changes nothing
+    chat.worlds = isOn ? getChatWorlds(chat).filter(w => w !== worldName) : [...new Set([...getChatWorlds(chat), worldName])];
+    if (_chatLorePickerChat === ctx) await renderChatLorePicker();
     CoreAPI.showToast(isOn ? `Unbound "${worldName}" from this chat` : `Bound "${worldName}" to this chat`, 'success');
 }
 

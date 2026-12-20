@@ -462,8 +462,8 @@ export function verifyStMigration(userDir, db, paths, { files = null, mediaBytes
         (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_id = ch.id)`).all()) {
         flag(`chat ${r.id}: message_count drifted`, 'structure');
     }
-    for (const r of db.prepare(`SELECT w.name FROM worlds w WHERE w.entry_count !=
-        (SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.name)`).all()) {
+    for (const r of db.prepare(`SELECT w.world_name AS name FROM world_facts w WHERE w.entry_count !=
+        (SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.world_name)`).all()) {
         flag(`world ${r.name}: entry_count drifted`, 'structure');
     }
     for (const r of db.prepare(`SELECT t.name FROM tags t WHERE t.char_count !=

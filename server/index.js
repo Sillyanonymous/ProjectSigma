@@ -12,7 +12,7 @@ import { authRouter } from './routes/auth.js';
 import { adminRouter } from './routes/admin.js';
 import { migrateRouter } from './routes/migrate.js';
 import { charactersRouter } from './routes/characters.js';
-import { worldsRouter, worldCarriersRouter, worldEntriesRouter } from './routes/worlds.js';
+import { worldsRouter, worldCarriersRouter, worldEntriesRouter, worldPlaceRouter, worldNameRouter } from './routes/worlds.js';
 import { settingsRouter } from './routes/settings.js';
 import { thumbsRouter } from './routes/thumbs.js';
 import { storeRouter } from './routes/store.js';
@@ -160,6 +160,8 @@ export async function createApp() {
     app.use('/api/worlds', worldsRouter);
     app.use('/api/world-carriers', worldCarriersRouter);
     app.use('/api/world-entries', worldEntriesRouter);
+    app.use('/api/world-place', worldPlaceRouter);
+    app.use('/api/world-name', worldNameRouter);
     app.use('/api/settings', settingsRouter);
     app.use('/api/store', storeRouter);
     app.use('/api/playlists', playlistsRouter);

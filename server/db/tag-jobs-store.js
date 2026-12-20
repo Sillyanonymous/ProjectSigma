@@ -121,8 +121,10 @@ export function undoLinksChunk(db, state, { label, rows }) {
     db.transaction(() => {
         const tags = tagIds(db);
         const held = db.prepare('SELECT 1 FROM characters WHERE id = ?');
+        // the place it held if that is still free, else the end: a tag added since may stand there
         const link = db.prepare(`INSERT OR IGNORE INTO char_tags (char_id, tag_id, pos)
-            VALUES (?, ?, COALESCE(?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM char_tags WHERE char_id = ?)))`);
+            VALUES (@char, @tag, CASE WHEN @pos IS NOT NULL AND NOT EXISTS (SELECT 1 FROM char_tags WHERE char_id = @char AND pos = @pos) THEN @pos
+                ELSE (SELECT COALESCE(MAX(pos), -1) + 1 FROM char_tags WHERE char_id = @char) END)`);
         const unlink = db.prepare('DELETE FROM char_tags WHERE char_id = ? AND tag_id = ? RETURNING pos');
         const journal = linkJournal(db, state, label);
         for (const r of rows) {
@@ -135,7 +137,7 @@ export function undoLinksChunk(db, state, { label, rows }) {
             } else {
                 if (!held.get(r.char_id)) continue;
                 const tagId = tags.mint(r.tag);
-                if (!link.run(r.char_id, tagId, r.pos ?? null, r.char_id).changes) continue;
+                if (!link.run({ char: r.char_id, tag: tagId, pos: r.pos ?? null }).changes) continue;
                 journal(r.char_id, r.tag, 1);
                 restored++;
             }

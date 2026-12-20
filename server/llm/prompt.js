@@ -8,12 +8,12 @@ import seedrandom from 'seedrandom';
 import { getChatRow, listMessageRows, readMessageRow, countMessages, chatMetadataOf, alignActiveSwipe, syncActiveSwipe, chatIdNamed, parseStDate } from '../db/chats-store.js';
 import { GLOBAL_VARIABLES_KEY, appendMessageWithMacros, commitChatMacros, createChatWithMacros } from '../db/chat-macros.js';
 import { profileContextSize, profileRow, resolveChatProfile, maxImagesOf } from '../db/llm-profiles-store.js';
-import { DEFAULT_BLOCKS, assembleBlocks, blocksForBuild, resolveBlocksInOrder, joinSystemMessages, promptSettingsOf } from './preset.js';
+import { DEFAULT_BLOCKS, assembleBlocks, blocksForBuild, resolveBlocksInOrder, joinSystemMessages, promptSettingsOf, markerTokens } from './preset.js';
 import { buildMacroEnv, chatCardTexts, expandMacros, stringHash, unansweredMacros } from './macros.js';
 import { mayHoldMacros } from './macro-engine.js';
 import { selectLore, scanWindow } from './lore.js';
 import { NOTE_POSITION, NOTE_ROLES, chatNoteOf, chatNoteState, noteDefaults, noteSeed, wrapNote } from './authors-note.js';
-import { fitToBudget, estimateTextTokens, imagesIn, pictureFloor } from './budget.js';
+import { fitToBudget, estimateTextTokens, estimateMessagesTokens, imagesIn, pictureFloor } from './budget.js';
 import { attachmentsOfMessages } from '../db/attachments-store.js';
 import { profileSees } from './service.js';
 import { pictureCapOf } from './images.js';
@@ -795,6 +795,17 @@ export function buildChatPrompt(db, chatId, {
         settings,
         // what nothing in this build's vocabulary answers, for a reader of the prompt (the inspector)
         unanswered: (text) => unansweredMacros(text, macros.env),
+        // each marker's weight, a dry build's alone: weighing fills the markers the preset leaves out, which no commit may carry
+        ...(loreDryRun ? {
+            markerTokens: () => {
+                const histories = blocks.filter(b => b.kind === 'marker' && b.marker === 'chatHistory').length;
+                return {
+                    ...markerTokens(blocks, ctx),
+                    // the kept turns, once per block that sends them
+                    ...(histories ? { chatHistory: Math.max(Math.round((fitted.tokens - estimateMessagesTokens(assemble([], 0))) / histories), 0) } : {}),
+                };
+            },
+        } : {}),
         lore: { timedState: lore.timedState, notes: lore.notes, dryRun: loreDryRun, outletsWritten: [...macros.env.outletsRead] },
         // sent counts what goes, the character's picture and an extension's included
         pictures: { sent: imagesIn(messages), stoodIn, withheld: sending ? 0 : windowPictures },

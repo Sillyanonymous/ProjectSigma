@@ -53,6 +53,55 @@ export function janitoraiAsker(page, who) {
     };
 }
 
+// ---- the site's queue ("You're in line"): a page of its own that reloads itself every 20 seconds until the visitor is let in ----
+
+// how long a job waits in the site's line before it gives up; the client's own wait for the job is this much longer
+export const JANITORAI_QUEUE_HOLD_MS = 30 * 60 * 1000;
+const QUEUE_LOOK_MS = 5000;
+// a look can land on the page's own reload; this many in a row is a dead page
+const QUEUE_LOOK_MISSES = 12;
+
+// the queue page by its title or description (the older one by its title), and the wait it prints
+const QUEUE_LOOK = `(() => {
+    const title = document.title || '';
+    const about = document.querySelector('meta[name="description"]')?.content || '';
+    const queued = (/please wait/i.test(title) && /janitor/i.test(title)) || /managing traffic/i.test(about) || /waiting room/i.test(title);
+    if (!queued) return { queued: false, minutes: null };
+    const said = /estimated wait:\\s*(\\d+)\\s*minute/i.exec(document.body?.innerText || '');
+    return { queued: true, minutes: said ? Number(said[1]) : null };
+})()`;
+
+/**
+ * Stay on the page while the site keeps visitors in its queue; the page's own reloads keep the place in line.
+ * @param {{ onWait?: (wait: {minutes: number|null, since: number}|null) => void, stop?: () => boolean }} [how] onWait: told at each look, null once through; stop: the caller left
+ * @returns {Promise<number>} how long it held, in ms (0 when there was no queue)
+ */
+export async function waitOutJanitoraiQueue(page, { onWait = null, stop = null } = {}) {
+    const since = Date.now();
+    let held = false;
+    let misses = 0;
+    for (;;) {
+        let look = null, read = false;
+        try { look = await page.evaluate(QUEUE_LOOK); read = true; misses = 0; }
+        catch (e) { if (++misses > QUEUE_LOOK_MISSES) throw e; }
+        // only a page that says it is the queue holds the job: any other answer, an empty one too, lets it run
+        if (read && !look?.queued) {
+            if (held) onWait?.(null);
+            return held ? Date.now() - since : 0;
+        }
+        if (read) {
+            held = true;
+            onWait?.({ minutes: look.minutes ?? null, since });
+        }
+        if (stop?.()) throw Object.assign(new Error('The request left while JanitorAI held visitors in its queue'), { abandoned: true });
+        if (Date.now() - since > JANITORAI_QUEUE_HOLD_MS) {
+            onWait?.(null);
+            throw new Error(`JanitorAI kept visitors in its queue for ${Math.round(JANITORAI_QUEUE_HOLD_MS / 60000)} minutes, so this was not run. Try again later.`);
+        }
+        await new Promise(r => setTimeout(r, QUEUE_LOOK_MS));
+    }
+}
+
 // supabase names the session sb-<first label of its auth host>-auth-token, so a move of the auth host renames it
 export const JANITORAI_COOKIE = 'sb-mcmzxtzommpnxkynddbo-auth-token';
 const JANITORAI_COOKIE_LEGACY = 'sb-auth-auth-token';

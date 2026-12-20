@@ -9,14 +9,14 @@ import { cardContentHash } from '../lib/card-hash.js';
 import { cardFingerprint } from '../lib/duplicate-match.js';
 import { missingSearchTerms } from './card-text-search.js';
 import { PROVIDER_NAMESPACES } from '../lib/provider-namespaces.js';
-import { CHAT_COUNTER_TRIGGERS, CHAT_LAST_MES_SQL, CHAR_CHAT_TRIGGERS, CHAR_CHAT_COUNT_SQL, CHAR_LAST_CHAT_SQL, TAG_COUNT_TRIGGERS, FINGERPRINT_TRIGGERS } from './database.js';
+import { CHAT_COUNTER_TRIGGERS, CHAT_LAST_MES_SQL, CHAR_CHAT_TRIGGERS, CHAR_CHAT_COUNT_SQL, CHAR_LAST_CHAT_SQL, TAG_COUNT_TRIGGERS, FINGERPRINT_TRIGGERS, WORLD_COUNT_TABLES, WORLD_COUNT_TRIGGERS, WORLD_FACTS_TRIGGERS, NOW_MS, worldLookSql } from './database.js';
 
 // every ordered relation: (table, carrier column); the global list has no carrier
 const BINDING_TABLES = [
     ['char_tags', 'char_id'], ['char_worlds', 'char_id'], ['chat_worlds', 'chat_id'],
     ['persona_worlds', 'persona_id'], ['global_worlds', null],
 ];
-const WORLD_BINDING_TABLES = ['char_worlds', 'chat_worlds', 'persona_worlds', 'global_worlds'];
+const WORLD_BINDING_TABLES = WORLD_COUNT_TABLES.map(([, table]) => table);
 // settings pointers into other tables: one at a gone row resolves to nothing and silently changes what a chat is sent
 const SETTINGS_POINTERS = [
     ['activePersonaId', 'personas'], ['activePresetId', 'presets'], ...PROFILE_POINTERS.map(key => [key, 'llm_profiles']),
@@ -29,9 +29,37 @@ const SCHEMA_TRIGGERS = [
     ...CHAR_CHAT_TRIGGERS,
     ...TAG_COUNT_TRIGGERS,
     ...FINGERPRINT_TRIGGERS,
+    ...WORLD_FACTS_TRIGGERS,
+    ...WORLD_COUNT_TRIGGERS,
 ];
 
 const tableSql = (db, name) => db.prepare("SELECT sql FROM sqlite_master WHERE name = ?").get(name)?.sql || '';
+
+// the look as text, as the TEXT column holds it: a number in the doc is stored as its digits
+const docLook = (key) => `CAST(${worldLookSql(key, 'w.data')} AS TEXT)`;
+const factsDocLook = (key) => `(SELECT ${docLook(key)} FROM worlds w WHERE w.name = world_facts.world_name)`;
+// the books whose look is not their doc's, for the check and its repair; a doc the database cannot read holds none
+const LOOK_OFF_SQL = `FROM worlds w JOIN world_facts f ON f.world_name = w.name
+    WHERE f.icon IS NOT ${docLook('icon')} OR f.color IS NOT ${docLook('color')}`;
+// a row with no name is no book: no key reaches it and the facts table refuses it, so the check names it
+const NO_FACTS_SQL = 'FROM worlds w WHERE w.name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM world_facts f WHERE f.world_name = w.name)';
+const worldFactsFindings = (db) => [
+    ...db.prepare('SELECT rowid FROM worlds WHERE name IS NULL').pluck().all().map(rid => `a book with no name (rowid ${rid}): no key reaches it; name it or delete it by hand`),
+    ...db.prepare(`SELECT w.name ${NO_FACTS_SQL}`).pluck().all().map(name => `world "${name}": no facts row`),
+    ...db.prepare(`SELECT w.name, f.icon, f.color, ${docLook('icon')} AS doc_icon, ${docLook('color')} AS doc_color ${LOOK_OFF_SQL}`).all()
+        .map(r => `world "${r.name}": its look ${JSON.stringify([r.icon, r.color])} is not its doc's ${JSON.stringify([r.doc_icon, r.doc_color])}`),
+];
+
+// a book's entries recounted off their rows, and a placeholder that holds any: one expression each for a check and its repair
+const ENTRY_RECOUNT_SQL = '(SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.world_name)';
+const PLACEHOLDER_HELD_SQL = `w.placeholder = 1 AND (w.entry_count != 0 OR ${ENTRY_RECOUNT_SQL} != 0)`;
+
+// a book's four carrier counts against a recount of its binding rows, one expression for the check and its repair
+const worldRecountSql = (table, nameRef) => `(SELECT COUNT(*) FROM ${table} b WHERE b.world_name = ${nameRef})`;
+const WORLD_RECOUNTS = WORLD_COUNT_TABLES.map(([count, table]) => [count, table, worldRecountSql(table, 'world_facts.world_name')]);
+const WORLD_COUNTS_OFF = WORLD_RECOUNTS.map(([count, , real]) => `${count} != ${real}`).join(' OR ');
+const worldCountFindings = (db) => db.prepare(`SELECT world_name AS name, ${WORLD_RECOUNTS.map(([count, , real]) => `${count}, ${real} AS real_${count}`).join(', ')} FROM world_facts WHERE ${WORLD_COUNTS_OFF}`).all()
+    .flatMap(r => WORLD_RECOUNTS.filter(([count]) => r[count] !== r[`real_${count}`]).map(([count, table]) => `world "${r.name}": ${count} ${r[count]} != ${r[`real_${count}`]} rows in ${table}`));
 
 /**
  * name: what both consumers report under; currentSchema: skipped on a home not yet migrated; files: stats the disk (--db-only skips it).
@@ -52,7 +80,7 @@ export const INVARIANTS = [
     { name: 'searchTermsCover', title: 'search_terms holds every word characters_fts indexes, but those of a pending row', currentSchema: true,
       run: (db) => (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'search_terms'").get() ? ['search_terms is missing (the library is behind migration 81)']
           : missingSearchTerms(db).slice(0, 20).map(t => `search_terms lacks the indexed word '${t}', and no pending row holds it`)) },
-    { name: 'triggersExist', title: 'every schema trigger is present (FTS, the chat counters, the character chat counters, the tag carrier counts)', currentSchema: true,
+    { name: 'triggersExist', title: 'every schema trigger is present (FTS, the chat counters, the character chat counters, the tag carrier counts, a book\'s facts and carrier counts)', currentSchema: true,
       run: (db) => { const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all().map(r => r.name)); return SCHEMA_TRIGGERS.filter(n => !have.has(n)).map(n => `missing trigger: ${n}`); } },
     // the FK makes this structurally true; checking it by name fails a rebuild that drops the FK text
     { name: 'worldBindings', title: 'every binding names an existing world through the FK', currentSchema: true,
@@ -86,15 +114,15 @@ export const INVARIANTS = [
           }
           return out;
       } },
-    // any stored column behind the card walks its overflow chain on every read; no allow-list, a new column means a rebuild
-    { name: 'recordLayout', title: 'characters: nothing stored behind the card blob', currentSchema: true,
-      run: (db) => {
-          const cols = db.prepare('SELECT cid, name, hidden FROM pragma_table_xinfo(?)').all('characters');
-          const card = cols.find(c => c.name === 'card');
-          if (!card) return ['characters has no card column'];
-          return cols.filter(c => c.cid > card.cid && c.hidden !== 2)
-              .map(c => `characters.${c.name} is stored after card (cid ${c.cid} > ${card.cid}): every read of it walks the card overflow chain. Add the column in a table rebuild, not an ALTER TABLE.`);
-      } },
+    // any stored column behind a row's document walks its overflow chain on every read; no allow-list, a new column means a rebuild
+    { name: 'recordLayout', title: 'characters and worlds: nothing stored behind the document', currentSchema: true,
+      run: (db) => [['characters', 'card'], ['worlds', 'data']].flatMap(([table, blob]) => {
+          const cols = db.prepare('SELECT cid, name, hidden FROM pragma_table_xinfo(?)').all(table);
+          const doc = cols.find(c => c.name === blob);
+          if (!doc) return [`${table} has no ${blob} column`];
+          return cols.filter(c => c.cid > doc.cid && c.hidden !== 2)
+              .map(c => `${table}.${c.name} is stored after ${blob} (cid ${c.cid} > ${doc.cid}): every read of it walks the ${blob} overflow chain. Add the column in a table rebuild, not an ALTER TABLE.`);
+      }) },
     // the derived chat columns recompute from the rows by the trigger's own expression, so a missed firing shows
     { name: 'chatCounters', title: 'chats: message_count, last_mes and last_mes_at match their rows',
       run: (db, { schemaCurrent = true } = {}) => {
@@ -118,9 +146,9 @@ export const INVARIANTS = [
     // create_date is a sort key the cursor bounds on: a NULL is a writer that forgot, and a row the cursor would skip
     { name: 'chatCreateDate', title: 'chats: every row carries a create_date', currentSchema: true,
       run: (db) => db.prepare('SELECT name FROM chats WHERE create_date IS NULL').all().map(r => `chat "${r.name}": create_date is NULL`) },
-    // the DEFAULT 0 exists only so the ALTER could add the column NOT NULL; a 0 is a writer that forgot the stamp
+    // created_at is a sort key of the shelf; a 0 or less is a stamp a writer set wrong
     { name: 'worldCreatedAt', title: 'worlds: every row carries a created_at', currentSchema: true,
-      run: (db) => db.prepare('SELECT name FROM worlds WHERE created_at IS NULL OR created_at <= 0').all().map(r => `world "${r.name}": created_at is missing`) },
+      run: (db) => db.prepare('SELECT world_name AS name FROM world_facts WHERE created_at IS NULL OR created_at <= 0').all().map(r => `world "${r.name}": created_at is missing`) },
     // recomputed by the trigger's own expressions, filtered in SQL so a big home pays index probes, not a JS walk
     { name: 'charChatCounters', title: 'characters: chat_count and last_chat_at match their chat rows', currentSchema: true,
       run: (db) => db.prepare(`SELECT c.name, c.chat_count, c.last_chat_at,
@@ -164,13 +192,41 @@ export const INVARIANTS = [
     { name: 'messagePicturesDiverted', title: 'chat_messages: no stored row holds extra.attachments', currentSchema: true,
       run: (db) => db.prepare("SELECT chat_id, seq FROM chat_messages WHERE json_type(data, '$.extra.attachments') IS NOT NULL").all()
           .map(r => `chat ${r.chat_id} seq ${r.seq}: extra.attachments stored on the row instead of its links`) },
-    { name: 'worldCounters', title: 'worlds: entry_count matches entry rows',
-      run: (db) => db.prepare('SELECT w.name, w.entry_count, (SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.name) AS real FROM worlds w').all()
-          .filter(r => r.entry_count !== r.real).map(r => `world "${r.name}": entry_count ${r.entry_count} != ${r.real} rows`) },
-    // a placeholder holding an entry is a book, and the flag would hide it from every picker
+    // the entry triggers keep it; a REPLACE conflict or a dropped trigger leaves it off, and the repair writes the recount
+    { name: 'worldCounters', title: 'worlds: entry_count matches entry rows', currentSchema: true,
+      run: (db) => db.prepare(`SELECT w.world_name AS name, w.entry_count, ${ENTRY_RECOUNT_SQL} AS real FROM world_facts w WHERE w.entry_count != ${ENTRY_RECOUNT_SQL}`).all()
+          .map(r => `world "${r.name}": entry_count ${r.entry_count} != ${r.real} rows`),
+      repair: (db) => db.prepare(`UPDATE world_facts AS w SET entry_count = ${ENTRY_RECOUNT_SQL} WHERE w.entry_count != ${ENTRY_RECOUNT_SQL}`).run().changes },
+    // a placeholder holding an entry is a book the flag hides from every picker; the repair recounts, and unflags where entries stand
     { name: 'placeholders', title: 'worlds: a placeholder holds no entries', currentSchema: true,
-      run: (db) => db.prepare('SELECT name, entry_count, (SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.name) AS real FROM worlds w WHERE placeholder = 1 AND (entry_count != 0 OR real != 0)').all()
-          .map(r => `world "${r.name}": flagged placeholder with ${r.real} entries`) },
+      run: (db) => db.prepare(`SELECT world_name AS name, entry_count, ${ENTRY_RECOUNT_SQL} AS real FROM world_facts w WHERE ${PLACEHOLDER_HELD_SQL}`).all()
+          .map(r => `world "${r.name}": flagged placeholder holding ${r.real} entries, counting ${r.entry_count}`),
+      repair: (db) => db.prepare(`UPDATE world_facts AS w SET entry_count = ${ENTRY_RECOUNT_SQL}, placeholder = CASE WHEN ${ENTRY_RECOUNT_SQL} > 0 THEN 0 ELSE placeholder END
+          WHERE ${PLACEHOLDER_HELD_SQL}`).run().changes },
+    // a book with no facts row is on no list; the repair mints the row recounted and writes each look that is off
+    { name: 'worldFacts', title: 'worlds: every book has its facts row, holding the look its doc holds', currentSchema: true,
+      run: worldFactsFindings,
+      repair: (db) => {
+          const found = worldFactsFindings(db).length;
+          db.transaction(() => {
+              db.prepare(`INSERT INTO world_facts (world_name, entry_count, created_at, updated_at, ${WORLD_COUNT_TABLES.map(([count]) => count).join(', ')})
+                  SELECT w.name, (SELECT COUNT(*) FROM world_entries e WHERE e.world_name = w.name), ${NOW_MS}, ${NOW_MS},
+                      ${WORLD_COUNT_TABLES.map(([, table]) => worldRecountSql(table, 'w.name')).join(', ')}
+                  ${NO_FACTS_SQL}`).run();
+              db.prepare(`UPDATE world_facts SET icon = ${factsDocLook('icon')}, color = ${factsDocLook('color')}
+                  WHERE world_name IN (SELECT w.name ${LOOK_OFF_SQL})`).run();
+          })();
+          // what it mended, which is less than it found where a book has no name
+          return found - worldFactsFindings(db).length;
+      } },
+    // the shelf sorts and filters by these, so a count a trigger missed misplaces the book; the repair writes the recount
+    { name: 'worldBindingCounts', title: 'worlds: a book\'s char_count, chat_count, persona_count and global_count match its bindings', currentSchema: true,
+      run: worldCountFindings,
+      repair: (db) => {
+          const found = worldCountFindings(db).length;
+          db.prepare(`UPDATE world_facts SET ${WORLD_RECOUNTS.map(([count, , real]) => `${count} = ${real}`).join(', ')} WHERE ${WORLD_COUNTS_OFF}`).run();
+          return found;
+      } },
     { name: 'tokenEstimates', title: 'characters: token estimates match their cards',
       run: (db) => {
           const out = [];

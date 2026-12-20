@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: MIT */
+/* A view has no window around it: no title bar, panel, border or shadow, just the manager's own layout. */
+.lbv-host {
+    position: absolute;
+    inset: 0;
+}
+
+.lbv-in-view {
+    position: absolute;
+    inset: 0;
+    display: flex;
+}
+
+.lbv-in-view.hidden {
+    display: none;
+}
+
+/* the sizes beat a dialog the reader once resized, which pins its own */
+.lbv-in-view > .lb-modal-glass {
+    flex: 1;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none;
+    max-height: none;
+    background: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* the phone's header band rule is html.cl-mobile .modal-header, so these outrank it */
+.lbv-in-view > .lb-modal-glass > .lb-header,
+.lbv-in-view > .lb-modal-glass > .fw-grip {
+    display: none;
+}
+
+/* the top bar's search finds books here, so the book list's own box and the library's filter button step aside */
+html.lbv-search .lbv-in-view .lb-sidebar-tools .lb-search-wrap,
+html.lbv-search .search-box .adv-filter-btn {
+    display: none;
+}
+
+/* the book list's sort in the top bar takes its own width there, not the sidebar line's */
+.lbv-filter-area .lb-sort-select {
+    width: auto;
+    flex: 0 0 auto;
+}
+
+/* The page is behind the manager's bars here, not a dialog's panel: at rest a bar is the page, with no surface of its own */
+.lbv-in-view .lb-sidebar-tools:not(.lb-pinned),
+html.cl-mobile .lbv-in-view .lb-entries-toolbar:not(.lb-pinned),
+html:not(.cl-mobile) .lbv-in-view:not(.lbv-bar-stuck) .lb-entries-toolbar {
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* floated over scrolled entries it has to hide them, so it is painted as the page: the app's background in the page's own box */
+html.cl-mobile .lbv-in-view .lb-sidebar-tools.lb-pinned,
+html.cl-mobile .lbv-in-view .lb-entries-toolbar.lb-pinned,
+html:not(.cl-mobile) .lbv-in-view.lbv-bar-stuck .lb-entries-toolbar {
+    background-color: var(--bg-primary);
+    background-image:
+        radial-gradient(ellipse 120% 90% at 50% 50%, transparent 55%, var(--cl-app-vignette) 100%),
+        var(--cl-app-glow-a),
+        var(--cl-app-glow-b);
+    background-repeat: no-repeat;
+    background-size: 100vw 100vh;
+    background-size: 100vw 100lvh;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* a phone's floated bar stands at the top of the screen, the book list's tools in from the edge by the list's own margin */
+html.cl-mobile .lbv-in-view .lb-sidebar-tools.lb-pinned {
+    background-position: calc(-1 * var(--space-lg)) 0;
+}
+
+/* a computer's stands wherever the top bar and the sidebar's seam leave its pane, which the script measures */
+html:not(.cl-mobile) .lbv-in-view.lbv-bar-stuck .lb-entries-toolbar {
+    background-position: calc(-1 * var(--lbv-x, 0px)) calc(-1 * var(--lbv-y, 0px));
+}
+
+/* the phone paints every dialog a solid sheet */
+html.cl-mobile .lbv-in-view > .lb-modal-glass {
+    background: none !important;
+}
+
+/* a phone's book screen: the back arrow lies on the book's own title row and moves with what the pane has scrolled */
+html.cl-mobile .lbv-in-view > .lb-modal-glass:has(.lb-body.lb-editing) .lb-header {
+    display: flex;
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 6;
+    box-sizing: border-box;
+    height: calc(var(--touch-target-slim) + 2 * var(--space-md));
+    background: none;
+    border: none;
+    box-shadow: none;
+    transform: translateY(calc(-1 * var(--lbv-scrolled, 0px)));
+    /* the bar is the arrow's place alone: a press beside the arrow reaches the book's own icon under it */
+    pointer-events: none;
+}
+
+html.cl-mobile .lbv-in-view > .lb-modal-glass:has(.lb-body.lb-editing) .lb-header > * {
+    pointer-events: auto;
+}
+
+html.cl-mobile .lbv-in-view .lb-header h2 {
+    display: none;
+}
+
+/* the title makes room for the arrow; a reader who hides back arrows gets neither the arrow nor the room */
+html.cl-mobile:not(.cl-hide-back-arrows) .lbv-in-view .lb-body.lb-editing .lb-editor-title-row {
+    padding-left: var(--touch-target-min);
+}
+
+html.cl-mobile.cl-hide-back-arrows .lbv-in-view > .lb-modal-glass:has(.lb-body.lb-editing) .lb-header {
+    display: none;
+}

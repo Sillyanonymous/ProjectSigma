@@ -493,17 +493,15 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         const fab = document.getElementById('mobileFab');
         if (!bottomNav) return;
 
-        const tabs = bottomNav.querySelectorAll('.mobile-bottom-nav-tab');
-
-        tabs.forEach(tab => {
-            tab.addEventListener('click', () => {
-                const view = tab.dataset.view;
-                window.goToView(view);
-                window.hapticFeedback?.(8);
-            });
+        // the shell draws the tabs, the first views of the order, so a press is read off the bar
+        bottomNav.addEventListener('click', (e) => {
+            const tab = e.target.closest('.mobile-bottom-nav-tab');
+            if (!tab || tab.hasAttribute('data-waiting')) return;
+            window.goToView(tab.dataset.view);
+            window.hapticFeedback?.(8);
         });
 
-        // Mirror .view-toggle.active so library.js doesn't need to know about us
+        // a switch lights its tab from the top bar's own mark; a tab drawn on a sync is lit where it is drawn
         const desktopToggle = document.querySelector('.view-toggle');
         if (desktopToggle) {
             const filtersBtn = document.getElementById('mobileNavFiltersBtn');
@@ -511,7 +509,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 const activeBtn = desktopToggle.querySelector('.view-toggle-btn.active');
                 if (!activeBtn) return;
                 const activeView = activeBtn.dataset.view;
-                tabs.forEach(t => t.classList.toggle('active', t.dataset.view === activeView));
+                bottomNav.querySelectorAll('.mobile-bottom-nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === activeView));
                 // an extension's view has no filters of the app's to open
                 if (filtersBtn) filtersBtn.hidden = isExtensionView(activeView);
                 updateFab(activeView);
@@ -1259,6 +1257,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         function closeTopSheet() {
             const overlays = document.querySelectorAll('.mobile-sheet-overlay:not(.hidden)');
             const el = overlays[overlays.length - 1];
+            // its own close, as a drag takes it: a sheet built for one open leaves the page, and its opener hears it
+            if (typeof el._closeFn === 'function') { el._closeFn(el); return; }
             el.querySelector('.mobile-sheet')?.classList.remove('open');
             setTimeout(() => el.classList.add('hidden'), 300);
         }
@@ -2559,13 +2559,14 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         };
         rebuildItems();
 
-        // The extensions' views (the phone's door to them): a group at the sheet's foot, nearest the
-        // thumb, rebuilt per open, the current view marked
+        // The views with no tab, the phone's door to them: a group at the sheet's foot, in the view order, the current one marked
         const rebuildViewItems = () => {
             sheet.querySelectorAll('[data-view-item]').forEach(el => el.remove());
-            const views = window.ExtensionHost?.getViews?.() || [];
+            const tabbed = new Set((window.phoneTabViews?.() || []).map(v => v.id));
+            const views = (window.listViews?.() || []).filter(v => !tabbed.has(v.id));
             if (!views.length) return;
-            const current = getActiveView();
+            // the top bar's lit button, as the tabs mirror it: none while startup has entered no view yet
+            const current = document.querySelector('.view-toggle-btn.active')?.dataset.view;
             const frag = document.createDocumentFragment();
             const title = document.createElement('div');
             title.className = 'mobile-sheet-group-title';
@@ -2577,9 +2578,9 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 item.className = 'mobile-sheet-item';
                 item.dataset.viewItem = '1';
                 const icon = document.createElement('i');
-                icon.className = `fa-solid ${v.icon}`;
+                icon.className = v.icon;
                 item.append(icon, document.createTextNode(v.label));
-                if (v.name === current) {
+                if (v.id === current) {
                     item.classList.add('active');
                     const check = document.createElement('i');
                     check.className = 'fa-solid fa-check mobile-sheet-item-check';
@@ -2587,7 +2588,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 }
                 item.addEventListener('click', () => {
                     close();
-                    window.goToView(v.name);
+                    window.goToView(v.id);
                 });
                 frag.appendChild(item);
             }
@@ -3696,13 +3697,20 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
     /* ========================================
        VIEW SWIPE NAVIGATION
        Swipe left/right on main content to switch
-       between Characters ↔ Chats ↔ Online views
+       between the bar's tabs
        ======================================== */
+    // a swipe moves to the tab standing beside, the app's own or an extension's; a tab still waiting for its extension is no stop
+    function swipeTarget(dx) {
+        const tabs = window.phoneTabViews?.() || [];
+        const at = tabs.findIndex(v => v.id === (window.getCurrentView?.() || 'characters'));
+        const next = at === -1 ? null : tabs[at + (dx < 0 ? 1 : -1)];
+        return next && !next.waiting ? next.id : null;
+    }
+
     function setupViewSwipe() {
         const surface = document.querySelector('.gallery-content');
         if (!surface) return;
 
-        const VIEW_ORDER = FIRST_PARTY_VIEWS;
         const SWIPE_THRESHOLD = 45;
         const VELOCITY_THRESHOLD = 0.4;
         const VELOCITY_MIN_DX = 25;
@@ -3734,10 +3742,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
         }
 
         function canSwipeDirection(dx) {
-            const current = window.getCurrentView?.() || 'characters';
-            const idx = VIEW_ORDER.indexOf(current);
-            if (idx === -1) return false;
-            return dx < 0 ? idx < VIEW_ORDER.length - 1 : idx > 0;
+            return !!swipeTarget(dx);
         }
 
         function clearDrag() {
@@ -3809,12 +3814,8 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
                 return;
             }
 
-            const current = window.getCurrentView?.() || 'characters';
-            const idx = VIEW_ORDER.indexOf(current);
-            if (idx === -1) { clearDrag(); return; }
-
-            const nextIdx = dx < 0 ? idx + 1 : idx - 1;
-            if (nextIdx < 0 || nextIdx >= VIEW_ORDER.length) { clearDrag(); return; }
+            const target = swipeTarget(dx);
+            if (!target) { clearDrag(); return; }
 
             // Defer switchView a frame so the slide-back transition starts before its sync cost lands.
             transitioning = true;
@@ -3829,7 +3830,7 @@ window.registerOverlay = window.registerOverlay || function(cfg) {
             surface.style.opacity = '1';
 
             requestAnimationFrame(() => {
-                window.goToView(VIEW_ORDER[nextIdx]);
+                window.goToView(target);
             });
 
             surface.addEventListener('transitionend', () => {

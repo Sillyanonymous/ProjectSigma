@@ -12,13 +12,13 @@ export function libraryCounts(db, { more = false } = {}) {
         chats: n('SELECT COUNT(*) n FROM chats'),
         messages: n('SELECT COALESCE(SUM(message_count), 0) n FROM chats'),
         // a placeholder is a name something binds with no book behind it, which no picker shows as a book
-        lorebooks: n('SELECT COUNT(*) n FROM worlds WHERE placeholder = 0'),
+        lorebooks: n('SELECT COUNT(*) n FROM world_facts WHERE placeholder = 0'),
     };
     if (!more) return out;
     return {
         ...out,
         favorites: n('SELECT COUNT(*) n FROM characters WHERE fav = 1'),
-        loreEntries: n('SELECT COALESCE(SUM(entry_count), 0) n FROM worlds'),
+        loreEntries: n('SELECT COALESCE(SUM(entry_count), 0) n FROM world_facts'),
         tags: n('SELECT COUNT(*) n FROM tags'),
         personas: n('SELECT COUNT(*) n FROM personas'),
         playlists: n('SELECT COUNT(*) n FROM playlists'),

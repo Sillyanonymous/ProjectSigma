@@ -4,7 +4,7 @@ import { ERROR_KINDS } from './llm/errors.js';
 import { GENERATE_MODES } from './llm/vocabulary.js';
 import { BOOL_TRUE, BOOL_FALSE, PROBE_MAX_KEYS, HINT_TEXT_MAX, PAGE_DEFAULT, PAGE_MAX, IDS_MAX, FIELDS_APPLY_MAX, QUERY_DOORS } from './lib/query-params.js';
 import { SEARCH_PAGE_DEFAULT, SEARCH_PAGE_MAX, CHAT_DELETE_MAX, CHAT_DELETE_MESSAGES } from './db/chats-store.js';
-import { CARRIERS_DEFAULT, CARRIERS_MAX, ENTRY_SEARCH_DEFAULT, ENTRY_SEARCH_MAX, ENTRY_SEARCH_RANKED } from './db/worlds-store.js';
+import { CARRIERS_DEFAULT, CARRIERS_MAX, ENTRY_SEARCH_DEFAULT, ENTRY_SEARCH_MAX, ENTRY_SEARCH_RANKED, WORLD_SORTS, WORLD_BOUND } from './db/worlds-store.js';
 import { DELETE_MAX } from './db/characters-store.js';
 
 const err = desc => ({
@@ -154,6 +154,16 @@ const PAGE_PARAMS = (what) => [
     p('limit', INT, `rows a page: default ${PAGE_DEFAULT}, at most ${PAGE_MAX}; past it, walk nextCursor with after`),
     p('after', STR, `the nextCursor of the page before: the ${what} after it, O(page) at any depth`),
     p('count', BOOL, 'count=false skips the total (null in the answer); a walk reads nextCursor for has-more'),
+];
+// a shelf question: what /api/worlds lists and /api/world-place counts a book's row in
+const SHELF_PARAMS = [
+    p('sort', { type: 'string', enum: Object.keys(WORLD_SORTS) }, "name (the default), entries (a book's entry count), linked (how many characters, chats and personas bind it, the global list counting one), created or modified; an unknown value is refused 400 naming the set"),
+    p('order', { type: 'string', enum: ['asc', 'desc'] }, 'the way the sort runs: asc for name and desc for the others when none is asked. Books equal under the sort run by name, case folded, and the other order is the same list read backwards'),
+    p('bound', { type: 'string', enum: Object.keys(WORLD_BOUND) }, 'only the books a character binds (chars), a chat binds (chats), a persona binds (personas), the global list holds (global), or nothing binds (none)'),
+    p('q', STR, 'the names that contain this text, case folded; a % or _ is a character'),
+    p('carriers', BOOL, "with q: also the books bound to a character, a chat (by its name or its character's) or a persona whose name begins with q, found as /api/world-carriers finds them"),
+    p('placeholders', BOOL, 'a false word leaves out the placeholder books (names something binds with no book yet); default they are listed'),
+    p('keep', STR, 'with placeholders=false: the placeholder of this name stays listed, for a reader that has it open'),
 ];
 
 // one builder for both path forms (global carries no id), so each declares only the parameters its own path holds
@@ -865,6 +875,23 @@ export function buildOpenApiSpec(version) {
                             },
                         }),
                         400: err('a firstShown that is not a message seq ({error}); or a build the server refuses ({error, kind: bad_request}), for example the over-budget refusal'),
+                        404: err('not found'),
+                    },
+                },
+            },
+            '/api/chats/{id}/prompt/markers': {
+                get: {
+                    tags: ['chats'],
+                    summary: 'What each marker block weighs in the prompt this chat would send right now, in estimated tokens: characters over four for a marker sent as text; the examples and the character\'s picture are messages, counted with their envelope and pictures as the budget counts them. Every marker but the history is answered whether or not the chat\'s preset places it, 0 when its source is empty; chatHistory is the kept turns, and is absent when the preset sends no history on a normal reply. Lore is counted as a dry build places it: every entry that may fire, one left to chance and every member of an inclusion group included, so a send can carry less. Stored nowhere',
+                    parameters: [pathId('id', 'chat uuid')],
+                    responses: {
+                        200: json({
+                            type: 'object',
+                            properties: {
+                                markers: { type: 'object', additionalProperties: INT, description: 'tokens by marker name: charDescription, charPersonality, scenario, personaDescription, worldInfoBefore, worldInfoAfter, dialogueExamples, characterPicture, and chatHistory where it is sent' },
+                            },
+                        }),
+                        400: err('a build the server refuses ({error, kind: bad_request}), for example the over-budget refusal'),
                         404: err('not found'),
                     },
                 },
@@ -2026,7 +2053,7 @@ export function buildOpenApiSpec(version) {
             '/api/bundle/export': {
                 post: {
                     tags: ['library'],
-                    summary: 'Build and stream a transfer bundle (.zip): card PNGs (chunks embedded fresh), chats as JSONL, gallery media, worlds, plus a manifest carrying each character\'s flags (favourite, update lock, media localized, lore dismissed) and lorebook lists. v2 layout: zip paths key on the character uuid, card file names are derived cosmetics. X-Bundle-Count holds how many characters the archive carries. A character it cannot carry (its picture or its card gone) is left out and named: X-Bundle-Skipped-Count holds how many, X-Bundle-Skipped their ids (up to 1000, comma-separated); the three are exposed to a detached client',
+                    summary: 'Build and stream a transfer bundle (.zip): card PNGs (chunks embedded fresh), chats as JSONL, gallery media, worlds, plus a manifest carrying each character\'s flags (favourite, update lock, media localized, lore dismissed) and lorebook lists. A world file is written for each lorebook the characters link; a linked name with no lorebook behind it (a placeholder, or a name the library does not hold) travels on those lists alone. v2 layout: zip paths key on the character uuid, card file names are derived cosmetics. X-Bundle-Count holds how many characters the archive carries. A character it cannot carry (its picture or its card gone) is left out and named: X-Bundle-Skipped-Count holds how many, X-Bundle-Skipped their ids (up to 1000, comma-separated); the three are exposed to a detached client',
                     requestBody: body({
                         type: 'object',
                         properties: {
@@ -2041,10 +2068,10 @@ export function buildOpenApiSpec(version) {
             '/api/bundle/import': {
                 post: {
                     tags: ['library'],
-                    summary: 'Import a v2 transfer bundle (raw zip body, streamed to disk: the body is as large as the disk holds, while what it unpacks is capped per member and by the archive budget). Imports NEVER overwrite: each entry triages to new (adopting its free uuid), identical-skip (content hash match; its new chats/media still attach additively), or diverged-skip (uuid taken or provider link matched; reported, nothing written). Each entry (its card, chats, gallery and links) lands whole or not at all: an entry refused part way through, by an extension\'s store guard included, is named in errors with nothing of it kept, and the restore goes on with the next. A client that hangs up mid-upload leaves nothing (the half-received pack is discarded); one that hangs up during the restore stops it before its next entry, the entries already restored staying. v1/extension packs are rejected with a pointer at the migration tool',
+                    summary: 'Import a v2 transfer bundle (raw zip body, streamed to disk: the body is as large as the disk holds, while what it unpacks is capped per member and by the archive budget). Imports NEVER overwrite: each entry triages to new (adopting its free uuid), identical-skip (content hash match; its new chats/media still attach additively), or diverged-skip (uuid taken or provider link matched; reported, nothing written). A bundled lorebook whose entries differ from those of a lorebook the library holds under its name (a placeholder is filled instead) goes under the first "Name (N)" that is free or already holds the same entries, and is reported in worldsRenamed as {from, to, linked}: when linked, what the pack links to that name on a new character (its own lorebooks and its chats\') is linked to the stored name; a character skipped as identical keeps its links, and a chat added to it is linked to the stored name unless that character links the old one; a copy with no entries takes no link with it (linked false). Each entry (its card, chats, gallery and links) lands whole or not at all: an entry refused part way through, by an extension\'s store guard included, is named in errors with nothing of it kept, and the restore goes on with the next. A client that hangs up mid-upload leaves nothing (the half-received pack is discarded); one that hangs up during the restore stops it before its next entry, the entries already restored staying. v1/extension packs are rejected with a pointer at the migration tool',
                     parameters: [
                         p('worlds', BOOL, 'false (or 0, no) skips the bundled lorebooks AND each character\'s and chat\'s lorebook list past its first book (the first rides the card and the chat header); a value outside the boolean words is 400'),
-                        p('only', CSV, 'restrict to these manifest uids, and the bundled lorebooks to the ones those entries name (a pack from before the per-entry lists brings all of its lorebooks)'),
+                        p('only', CSV, 'restrict to these manifest uids, and the bundled lorebooks to the ones those entries name'),
                         p('copy', CSV, 'manifest uids to import as forced NEW copies (the per-entry override for diverged duplicates)'),
                     ],
                     requestBody: { required: true, content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } },
@@ -2097,15 +2124,29 @@ export function buildOpenApiSpec(version) {
             },
             '/api/worlds': {
                 get: {
-                    tags: ['worlds'], summary: 'A page of the shelf: world summaries in name order, case folded (a reader that needs the whole shelf walks nextCursor); q asks for the names that contain it, in the same order. counts=true carries each book\'s reach counted per kind, the shelf\'s chips',
+                    tags: ['worlds'], summary: 'A page of the shelf: world summaries under the filters asked, in the order asked (by name, case folded, when none is). A reader that needs the whole shelf walks nextCursor, which the name order read upward hands out; a window anywhere in any order is read by offset (a whole number from 0). counts=true carries each book\'s reach counted per kind, the shelf\'s chips',
                     'x-collection': asPage(PAGE_DEFAULT, PAGE_MAX),
-                    parameters: [...PAGE_PARAMS('books'), p('q', STR, 'the names that contain this text, case folded; a % or _ is a character'),
-                        p('counts', BOOL, 'each book also carries chars, chats and personas (how many of each bind it) and global (whether the global list holds it)'),
-                        p('placeholders', BOOL, 'a false word leaves out the placeholder books (names something binds with no book yet); default they are listed')],
+                    parameters: [...PAGE_PARAMS('books'), p('offset', INT, 'books to pass over first, from 0: a window anywhere in the list, under any order'), ...SHELF_PARAMS,
+                        p('counts', BOOL, 'each book also carries chars, chats and personas (how many of each bind it) and global (whether the global list holds it)')],
                     responses: {
-                        200: json(pageSchema({ allOf: [ref('WorldSummary'), { type: 'object', properties: { chars: INT, chats: INT, global: { type: 'boolean' }, personas: INT } }] })),
-                        400: err(`a limit outside 1 to ${PAGE_MAX}, an after that is not a cursor, or a flag that is not a boolean word`),
+                        200: json(((page) => ({ ...page, properties: { ...page.properties, nextCursor: { ...STR, nullable: true, description: 'pass as after= for the next page of the name order read upward; null when this page was not full, and under every other order, which is read by offset' } } }))(
+                            pageSchema({ allOf: [ref('WorldSummary'), { type: 'object', properties: { chars: INT, chats: INT, global: { type: 'boolean' }, personas: INT, matches: { type: 'array', items: STR, description: 'with carriers: the names of the characters, chats and personas that brought the book into the search; empty when its own name alone did' } } }] }))),
+                        400: err(`a limit outside 1 to ${PAGE_MAX}, an offset that is no whole number from 0, an after that is not a cursor or is given under another order than the name read upward, an unknown sort, order or bound, or a flag that is not a boolean word`),
                     },
+                },
+            },
+            '/api/world-place': {
+                get: {
+                    tags: ['worlds'], summary: 'Where a book stands in a shelf question: index is its row, counted from 0, in the list /api/worlds answers for the same sort, order, bound, q, carriers, placeholders and keep, and total that list\'s count; index is null when the question leaves the book out. Served beside /api/worlds, never under it, as /api/world-carriers is',
+                    parameters: [p('name', STR, 'the book'), ...SHELF_PARAMS],
+                    responses: { 200: json({ type: 'object', properties: { index: { ...INT, nullable: true }, total: INT } }), 400: err('no name, an unknown sort, order or bound, or a flag that is not a boolean word') },
+                },
+            },
+            '/api/world-name': {
+                get: {
+                    tags: ['worlds'], summary: 'Whether a lorebook name is taken: the stored name a new book of this name would meet (the name itself, or one that differs from it by case alone, in any alphabet), or null when the name is free. A placeholder takes its name as a book does',
+                    parameters: [p('name', STR, 'the name asked about, trimmed')],
+                    responses: { 200: json({ type: 'object', properties: { taken: { ...STR, nullable: true } } }), 400: err('no name') },
                 },
             },
             '/api/worlds/probe': {
@@ -2119,7 +2160,7 @@ export function buildOpenApiSpec(version) {
             '/api/worlds/{name}/usage': {
                 get: {
                     tags: ['worlds'],
-                    summary: 'One world\'s whole reach (linked characters, bound chats, global membership, persona bindings), read by its name alone: what the shelf asks before it fills a placeholder others link',
+                    summary: 'One world\'s whole reach (linked characters, bound chats, global membership, persona bindings), read by its name alone: what the shelf asks before it fills a placeholder others link. For a placeholder the answer also carries sources, the linked characters whose own card holds a book ({id, name, book, entries}: book is that book\'s name or null, entries its count), at most twelve of them (the twelve found first that hold entries), the most entries first, and moreSources, true when more characters hold one',
                     parameters: [pathId('name', 'world name')],
                     responses: { 200: json({ type: 'object' }), 404: err('world not found') },
                 },
@@ -2577,7 +2618,7 @@ export function buildOpenApiSpec(version) {
                         notHonoured: { type: 'object', description: 'stored and preserved but not acted on: vectorized, automationId' },
                     },
                 },
-                WorldSummary: { type: 'object', properties: { name: STR, entryCount: INT, importedAt: { ...INT, nullable: true }, createdAt: { ...INT, description: 'ms epoch of the first write (an import, a manager create or a placeholder mint); never moves after' }, updatedAt: INT, placeholder: { type: 'boolean', description: 'minted by an import path for a name with no book yet; filled in place when one arrives' }, source: { ...ref('WorldSource'), nullable: true } } },
+                WorldSummary: { type: 'object', properties: { name: STR, entryCount: INT, importedAt: { ...INT, nullable: true }, createdAt: { ...INT, description: 'ms epoch of the first write (an import, a manager create or a placeholder mint); never moves after' }, updatedAt: INT, placeholder: { type: 'boolean', description: 'minted by an import path for a name with no book yet; filled in place when one arrives, and removed with the last binding that names it (an unlink, or the delete of the character, chat or persona that bound it), reported as a world deleted' }, icon: { ...STR, description: "the book's own icon, a Font Awesome name such as fa-dragon, read from extensions.cl.icon of its doc; empty when it has none" }, color: { ...STR, description: "the icon's colour as a hex, from extensions.cl.color; empty when it has none" }, source: { ...ref('WorldSource'), nullable: true } } },
                 WorldSource: { type: 'object', description: 'where a book came from: one source per book, following a rename and going with a delete; null for an authored book', properties: { provider: STR, externalId: { ...STR, description: 'the provider id or lowercased path the listing keys on' }, path: { ...STR, nullable: true }, url: { ...STR, nullable: true }, linkedAt: { ...INT, description: 'ms epoch of the link' } } },
                 PresetBlock: {
                 type: 'object',

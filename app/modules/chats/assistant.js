@@ -5,7 +5,7 @@ import { effortFieldHtml, EFFORT_HINT_TAIL } from '../connection-editor.js';
 import { CHAT_PURIFY_CONFIG } from '../providers/provider-utils.js';
 import { mountChatWindow, syncRangeFill, syncFieldAvailability, openChatWindow, closeChatWindow, registerChatWindow, STORED_TEXT } from './window.js';
 import { registerFeedPatcher } from '../feed.js';
-import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, personalityFieldHtml, paintPersonality, personalityContextHtml, choosePersonality, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldEditKey, fieldCardLabel, canRetry, retryAskText, retryChoice, reviewActsHtml, reviewEditBoxHtml, reviewCardHtml, reviewEditedFlagHtml, reviewApproximateFlagHtml, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, placeProposals, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, wirePanelComposer, composePanelText, attachToChat, followPictureRemovals, followConnectionWrites, drawExtBlocks, followBlocks } from '../ai-panel.js';
+import { propKey, stripBlocks, createPromptStore, promptChipsHtml, promptsEditorHtml, settingSelectHtml, personalityFieldHtml, paintPersonality, personalityContextHtml, choosePersonality, paintPanelStatus, LIVE_FORMATTING_FIELD, paintPanelReply, closePanelStream, carryPanelReply, scrollPin, redrawTranscript, markKnownEmpty, createReviewState, createPressGuard, fieldProposalCardHtml, fieldEditKey, fieldCardLabel, canRetry, retryAskText, retryChoice, reviewActsHtml, reviewEditBoxHtml, reviewCardHtml, reviewEditedFlagHtml, reviewApproximateFlagHtml, reviewFailedHtml, reviewNudgeHtml, reviewBlockHtml, syncReviewChrome, repaintReviewCard, placeProposals, createLivePainter, createPictureTray, picturesHtml, openPictures, connectionSight, paintAttach, SIGHT_HINT, wirePanelComposer, composePanelText, attachToChat, followPictureRemovals, followConnectionWrites, drawExtBlocks, followBlocks } from '../ai-panel.js';
 
 const esc = (s) => CoreAPI.escapeHtml(s);
 
@@ -1306,8 +1306,7 @@ async function syncSight() {
     const sees = await connectionSight(_profiles.find(p => p.id === profileId) || null);
     if (_profileId !== profileId) return;
     _sees = sees;
-    const btn = document.getElementById('casAttach');
-    if (btn) btn.hidden = _sees !== true;
+    paintAttach(document.getElementById('casAttach'), _sees);
     if (_sees !== true && _pick) closeGalleryPick();
 }
 
@@ -1328,6 +1327,7 @@ async function attachFiles(files) {
 }
 
 function openAttachMenu(e) {
+    if (_sees !== true) return void CoreAPI.showToast(SIGHT_HINT, 'info', undefined, { group: 'attach-sight' });
     const btn = e.target.closest('[data-cas-act]');
     const r = btn.getBoundingClientRect();
     const name = _char?.name || 'The character';

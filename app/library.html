@@ -7,6 +7,11 @@
     <meta name="referrer" content="no-referrer">
     <title>Project Σ</title>
     <link rel="icon" type="image/svg+xml" href="img/vector.svg">
+    <!-- Installed as an app. theme-color is the page background, which the theme writes again -->
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="theme-color" content="#121212">
+    <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
     <link rel="stylesheet" href="library.css?v=111">
     <link rel="stylesheet" href="library-mobile.css?v=37">
     <!-- Noto Sans, vendored -->
@@ -1286,7 +1291,7 @@ https://jannyai.com/characters/uuid_slug
             <div class="cl-modal-footer">
                 <button id="preImportSkipBtn" class="cl-btn cl-btn-secondary"><i class="fa-solid fa-ban"></i> Skip Import</button>
                 <button id="preImportAnyway" class="cl-btn cl-btn-secondary"><i class="fa-solid fa-plus"></i> Import Anyway</button>
-                <button id="preImportReplaceBtn" class="cl-btn cl-btn-primary"><i class="fa-solid fa-rotate"></i> Replace with This Card</button>
+                <button id="preImportReplaceBtn" class="cl-btn cl-btn-secondary"><i class="fa-solid fa-rotate"></i> Replace with This Card</button>
             </div>
         </div>
     </div>
@@ -1421,6 +1426,13 @@ https://jannyai.com/characters/uuid_slug
                                 <span class="settings-hint settings-hint-warn" id="settingsStartViewNote" hidden><i class="fa-solid fa-triangle-exclamation"></i> The saved start page is an extension's view that is not available now (its extension is off or did not load), so the app opens on Characters.</span>
                                 <span class="settings-hint">The view the app opens on, on every device you sign in from.</span>
                             </div>
+                        </div>
+
+                        <div class="settings-group" id="settingsViewOrderGroup">
+                            <div class="settings-group-title"><i class="fa-solid fa-sort"></i> View Order</div>
+                            <p class="settings-hint u-mb-md">Drag a row by its grip to reorder. The view buttons, the choices under Open on and the tabs of View Defaults follow this order. On a phone the first three take the bottom bar and the others are listed under More, in the same order.</p>
+                            <!-- a row per view, the app's and the extensions', drawn from the view list on each open -->
+                            <div class="provider-order-list" id="settingsViewOrderList"></div>
                         </div>
 
                         <div class="settings-group" id="settingsViewDefaultsGroup">
@@ -1816,11 +1828,11 @@ https://jannyai.com/characters/uuid_slug
                             <details class="bk-list-wrap">
                                 <summary class="bk-list-summary">How to restore one</summary>
                                 <div class="bk-restore">
-                                    <p class="bk-restore-lead">There is no restore button yet. It is done by hand, and the third step is the one that matters.</p>
+                                    <p class="bk-restore-lead">There is no restore button yet. It is done by hand, and the second step is the one that matters.</p>
                                     <ol class="bk-steps">
                                         <li><strong>Stop the app.</strong> Copying over a database that is still open is how you damage it.</li>
-                                        <li>In <code>data/&lt;user&gt;/</code>, rename <code>library.db</code> to something else. Keep it. If the restore is not what you wanted, it is the only way back.</li>
-                                        <li>Copy the backup from <code>backups/</code> into its place and rename it to <code>library.db</code>. Then <strong>delete <code>library.db-wal</code> and <code>library.db-shm</code></strong> if they are there. They belong to the old database, and leaving them lets it write itself back over the one you just restored.</li>
+                                        <li>In <code>data/&lt;user&gt;/</code>, <strong>move <code>library.db</code> into a folder of its own, together with <code>library.db-wal</code> and <code>library.db-shm</code></strong> if they are there. Keep all three: the two smaller files hold your newest saves, and the three together are the only way back if the restore is not what you wanted.</li>
+                                        <li>Copy the backup from <code>backups/</code> into its place and rename it to <code>library.db</code>. No <code>library.db-wal</code> or <code>library.db-shm</code> should be left beside it: they belong to the old database, and leaving them lets it write itself back over the one you just restored.</li>
                                         <li>Start the app and check the character count above looks right.</li>
                                     </ol>
                                     <p class="bk-restore-note"><i class="fa-solid fa-circle-info"></i><span>Images are not part of this. Characters imported since the backup will keep their picture files while losing their entry, and characters deleted since will come back without a picture. Running <code>npm run verify</code> lists anything whose image is missing.</span></p>
@@ -1902,7 +1914,7 @@ https://jannyai.com/characters/uuid_slug
                         <!-- Provider Order -->
                         <div class="settings-group" id="providerOrderGroup">
                             <div class="settings-group-title"><i class="fa-solid fa-arrow-down-short-wide"></i> Provider Order &amp; Defaults</div>
-                            <p class="settings-hint u-mb-md">Drag to reorder. The Online tab opens on the first one unless General > View Defaults names another.</p>
+                            <p class="settings-hint u-mb-md">Drag a row by its grip to reorder. The Online tab opens on the first one unless General > View Defaults names another.</p>
                             <div class="provider-order-head" aria-hidden="true">
                                 <span>Site</span>
                                 <div class="provider-order-cols"><span>View</span><span>Sort</span><span>Hide Owned</span><span>Hide Possible</span></div>

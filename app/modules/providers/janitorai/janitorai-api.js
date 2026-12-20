@@ -121,8 +121,14 @@ function sleep(ms, signal) {
     });
 }
 
+// how long the server waits in the site's queue before it gives a job up; the server's own figure, kept beside it
+const JANITORAI_QUEUE_HOLD_MS = 30 * 60 * 1000;
+
 /** The waiting-room page inlines its own estimate; the number sits past the snippet cap so parse the full body. */
 function parseQueueWait(body) {
+    // the site's own queue page says its wait in words and reports it in its script; the older page set a variable
+    const said = /wait_time_minutes:\s*(\d+)/.exec(body || '') || /Estimated wait:\s*(\d+)\s*minute/i.exec(body || '');
+    if (said) return Number(said[1]);
     const m = /const\s+waitTime\s*=\s*(\d+)/.exec(body || '');
     if (!m || /waitTimeKnown\s*=\s*false/.test(body || '')) return null;
     return Number(m[1]);
@@ -476,7 +482,8 @@ export async function extractViaBrowser(characterId, endpoint, { signal } = {}) 
         characterId,
         token: token || undefined,
         refreshToken: refreshToken || undefined,
-    }, { timeoutMs: 240000, signal }));
+        // the run's own four minutes, past the half hour the server may first wait in the site's queue
+    }, { timeoutMs: 240000 + JANITORAI_QUEUE_HOLD_MS, signal }));
 }
 
 // a run that could not leave the account as it found it says so, whatever the caller does with the result

@@ -140,18 +140,24 @@ function boolOps(colExpr) {
     };
 }
 
+// a rule over a character's rows elsewhere, in the two spellings the list picks from: the ids as a set, a probe of one character
+const related = (sub, probe, params = [], negate = false) => ({ sql: `${negate ? 'NOT ' : ''}EXISTS (${probe})`, params, relation: { sub, probe, negate } });
+
+// a computed column's rule is read off its own index as a set of rows: tested on each row, it would parse the card
+function offIndex(index, ops) {
+    const set = inner => ({ sql: `c.rowid IN (SELECT k.rowid FROM characters k INDEXED BY ${index} WHERE ${inner.sql})`, params: inner.params, indexSet: { index, cond: inner.sql } });
+    // an op's arity says whether it takes a value, so each wrapper keeps its builder's
+    return Object.fromEntries(Object.entries(ops).map(([op, build]) => [op, build.length ? v => set(build(v)) : () => set(build())]));
+}
+
 const TAG_SUBQUERY = `c.id IN (SELECT ct.char_id FROM char_tags ct JOIN tags t ON t.id = ct.tag_id
     WHERE t.name = ? COLLATE NOCASE)`;
 
 // trigger-owned on the row (the newest sort_at across its chats), so the rule is an indexed compare
 const LAST_CHAT = 'c.last_chat_at';
-const PAGE_NAME_MATCH = op => v => {
-    const inner = textOps('pl.page_name')[op](v);
-    return {
-        sql: `EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND ${inner.sql})`,
-        params: inner.params,
-    };
-};
+// a listing name is a provider_links row: the rule over them, wanted or refused
+const pageNameRule = (cond, params = [], negate = false) => related(`SELECT pl.char_id FROM provider_links pl WHERE ${cond}`, `SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND ${cond}`, params, negate);
+const PAGE_NAME_MATCH = (op, negate = false) => v => { const inner = textOps('pl.page_name')[op](v); return pageNameRule(inner.sql, inner.params, negate); };
 
 function namePreferenceIds(db, want) {
     const prefs = settingValue(db, 'namePreferences', {});
@@ -189,11 +195,11 @@ const RULE_BUILDERS = Object.assign(Object.create(null), {
     depthPrompt: proseOps('depth_prompt'),
     listingName: {
         contains: PAGE_NAME_MATCH('contains'),
-        not_contains: v => { const m = PAGE_NAME_MATCH('contains')(v); return { sql: `NOT ${m.sql}`, params: m.params }; },
+        not_contains: PAGE_NAME_MATCH('contains', true),
         equals: PAGE_NAME_MATCH('equals'),
         starts_with: PAGE_NAME_MATCH('starts_with'),
-        is_empty: () => ({ sql: `NOT EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND COALESCE(pl.page_name, '') != '')`, params: [] }),
-        is_not_empty: () => ({ sql: `EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND COALESCE(pl.page_name, '') != '')`, params: [] }),
+        is_empty: () => pageNameRule(`COALESCE(pl.page_name, '') != ''`, [], true),
+        is_not_empty: () => pageNameRule(`COALESCE(pl.page_name, '') != ''`),
     },
     tags: {
         includes: v => ({ sql: TAG_SUBQUERY, params: [v] }),
@@ -201,21 +207,21 @@ const RULE_BUILDERS = Object.assign(Object.create(null), {
     },
     favorite: boolOps('c.fav'),
     providerLink: {
-        is_linked: () => ({ sql: 'EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id)', params: [] }),
-        is_not_linked: () => ({ sql: 'NOT EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id)', params: [] }),
-        linked_to: v => ({ sql: 'EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?)', params: [v] }),
-        not_linked_to: v => ({ sql: 'NOT EXISTS (SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?)', params: [v] }),
+        is_linked: () => related('SELECT pl.char_id FROM provider_links pl', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id'),
+        is_not_linked: () => related('SELECT pl.char_id FROM provider_links pl', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id', [], true),
+        linked_to: v => related('SELECT pl.char_id FROM provider_links pl WHERE pl.provider_id = ?', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?', [v]),
+        not_linked_to: v => related('SELECT pl.char_id FROM provider_links pl WHERE pl.provider_id = ?', 'SELECT 1 FROM provider_links pl WHERE pl.char_id = c.id AND pl.provider_id = ?', [v], true),
     },
     dateAdded: dateOps('c.imported_at'),
     dateCreated: dateOps('c.created_at'),
     dateModified: dateOps('c.updated_at'),
     // linked lorebooks are char_worlds rows, the shape tags have, not a text match on the card
     linkedLorebook: {
-        is_linked: () => ({ sql: 'EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id)', params: [] }),
-        is_not_linked: () => ({ sql: 'NOT EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id)', params: [] }),
-        equals: v => { const m = textMatch('cw.world_name', v, 'equals'); return { sql: `EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql})`, params: m.params }; },
-        contains: v => { const m = textMatch('cw.world_name', v); return { sql: `EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql})`, params: m.params }; },
-        not_contains: v => { const m = textMatch('cw.world_name', v); return { sql: `NOT EXISTS (SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql})`, params: m.params }; },
+        is_linked: () => related('SELECT cw.char_id FROM char_worlds cw', 'SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id'),
+        is_not_linked: () => related('SELECT cw.char_id FROM char_worlds cw', 'SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id', [], true),
+        equals: v => { const m = textMatch('cw.world_name', v, 'equals'); return related(`SELECT cw.char_id FROM char_worlds cw WHERE ${m.sql}`, `SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql}`, m.params); },
+        contains: v => { const m = textMatch('cw.world_name', v); return related(`SELECT cw.char_id FROM char_worlds cw WHERE ${m.sql}`, `SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql}`, m.params); },
+        not_contains: v => { const m = textMatch('cw.world_name', v); return related(`SELECT cw.char_id FROM char_worlds cw WHERE ${m.sql}`, `SELECT 1 FROM char_worlds cw WHERE cw.char_id = c.id AND ${m.sql}`, m.params, true); },
     },
     lastChat: {
         ...dateOps(LAST_CHAT),
@@ -224,17 +230,15 @@ const RULE_BUILDERS = Object.assign(Object.create(null), {
     },
     tokens: numberOps('c.token_estimate'),
     playlist: {
-        in: v => ({ sql: 'c.id IN (SELECT pc.char_id FROM playlist_chars pc WHERE pc.playlist_id = ?)', params: [v] }),
-        not_in: v => ({ sql: 'c.id NOT IN (SELECT pc.char_id FROM playlist_chars pc WHERE pc.playlist_id = ?)', params: [v] }),
-        in_any: () => ({ sql: 'EXISTS (SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id)', params: [] }),
-        not_in_any: () => ({ sql: 'NOT EXISTS (SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id)', params: [] }),
+        in: v => related('SELECT pc.char_id FROM playlist_chars pc WHERE pc.playlist_id = ?', 'SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id AND pc.playlist_id = ?', [v]),
+        not_in: v => related('SELECT pc.char_id FROM playlist_chars pc WHERE pc.playlist_id = ?', 'SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id AND pc.playlist_id = ?', [v], true),
+        in_any: () => related('SELECT pc.char_id FROM playlist_chars pc', 'SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id'),
+        not_in_any: () => related('SELECT pc.char_id FROM playlist_chars pc', 'SELECT 1 FROM playlist_chars pc WHERE pc.char_id = c.id', [], true),
     },
-    embeddedLorebook: boolOps('c.has_lorebook'),
-    systemPrompt: boolOps('c.has_system_prompt'),
-    altGreetings: numberOps('c.alt_greetings'),
-    cardSpec: {
-        equals: v => ({ sql: 'c.spec_version = ?', params: [v] }),
-    },
+    embeddedLorebook: offIndex('idx_characters_lorebook', boolOps('k.has_lorebook')),
+    systemPrompt: offIndex('idx_characters_sysprompt', boolOps('k.has_system_prompt')),
+    altGreetings: offIndex('idx_characters_altg', numberOps('k.alt_greetings')),
+    cardSpec: offIndex('idx_characters_spec', { equals: v => ({ sql: 'k.spec_version = ?', params: [v] }) }),
     // the character's own id (what its export carries), never an alias row; every character has one, so none is empty
     uid: {
         contains: v => ({ sql: `c.id LIKE ? ESCAPE '\\'`, params: [likeEsc(v)] }),
@@ -245,21 +249,29 @@ const RULE_BUILDERS = Object.assign(Object.create(null), {
     playlistName: {
         contains: v => {
             const m = textMatch('p.name', v);
-            return { sql: `EXISTS (SELECT 1 FROM playlist_chars pc JOIN playlists p ON p.id = pc.playlist_id
-                WHERE pc.char_id = c.id AND ${m.sql})`, params: m.params };
+            return related(`SELECT pc.char_id FROM playlist_chars pc JOIN playlists p ON p.id = pc.playlist_id WHERE ${m.sql}`,
+                `SELECT 1 FROM playlist_chars pc JOIN playlists p ON p.id = pc.playlist_id WHERE pc.char_id = c.id AND ${m.sql}`, m.params);
         },
     },
     // needs the settings map, resolved at build time via ctx.db
     nameOverride: null,
 });
 
+// a message's row read costs about this many steps along the (chat, seq) index: the message-text rule's two spellings meet there
+const MESSAGE_ROWS_PER_PROBE = 30;
+
 // the chats list's rule model over its aliases (ch the chat, c its character): character fields ARE the character builders
 const CHAT_WORLD_EXISTS = cond => `EXISTS (SELECT 1 FROM chat_worlds cw WHERE cw.chat_id = ch.id${cond})`;
 // off the full-text index: a LIKE over every message would read all chat text
-const CHAT_MESSAGE_MATCH = (v) => {
+const MESSAGE_MATCH_SET = 'SELECT f.rowid FROM chat_messages_fts f WHERE f.chat_messages_fts MATCH ?';
+const CHAT_MESSAGE_MATCH = (v, db) => {
     const match = ftsWordsQuery(v);
     if (!match) return { sql: '0', params: [] };
-    return { sql: `ch.id IN (SELECT cm.chat_id FROM chat_messages cm WHERE cm.rowid IN (SELECT f.rowid FROM chat_messages_fts f WHERE f.chat_messages_fts MATCH ?))`, params: [match] };
+    // few matches: their chats, a message row read each. many: each chat asked on its (chat, seq) index, no row read
+    const few = Math.ceil((db.prepare('SELECT MAX(rowid) FROM chat_messages').pluck().get() || 0) / MESSAGE_ROWS_PER_PROBE);
+    const many = db.prepare(`SELECT COUNT(*) FROM (${MESSAGE_MATCH_SET} LIMIT ?)`).pluck().get(match, few + 1) > few;
+    return many ? { sql: `EXISTS (SELECT 1 FROM chat_messages cm INDEXED BY sqlite_autoindex_chat_messages_1 WHERE cm.chat_id = ch.id AND +cm.rowid IN (${MESSAGE_MATCH_SET}))`, params: [match] }
+        : { sql: `ch.id IN (SELECT cm.chat_id FROM chat_messages cm WHERE cm.rowid IN (${MESSAGE_MATCH_SET}))`, params: [match] };
 };
 const CHAT_RULE_BUILDERS = Object.assign(Object.create(null), {
     chatName: textOps('ch.name'),
@@ -267,7 +279,7 @@ const CHAT_RULE_BUILDERS = Object.assign(Object.create(null), {
     messageCount: numberOps('ch.message_count'),
     messageText: {
         contains: CHAT_MESSAGE_MATCH,
-        not_contains: v => { const m = CHAT_MESSAGE_MATCH(v); return { sql: `NOT (${m.sql})`, params: m.params }; },
+        not_contains: (v, db) => { const m = CHAT_MESSAGE_MATCH(v, db); return { sql: `NOT (${m.sql})`, params: m.params }; },
     },
     lastMessage: dateOps('ch.last_mes_at'),
     chatLorebook: {
@@ -286,22 +298,30 @@ const CHAT_RULE_BUILDERS = Object.assign(Object.create(null), {
 /** Whether rules go to the builder: none and an empty list are no rules; anything else does, and it refuses what is no list. */
 export const rulesGiven = (rules) => rules != null && !(Array.isArray(rules) && rules.length === 0);
 
-/** Compile a rule list into {clauses, params}; 400 on unknown fields, ops or bad rules. A rule missing its value is skipped. */
-export function buildRuleClauses(db, rules) {
+/**
+ * Compile a rule list into {clauses, params}; 400 on unknown fields, ops or bad rules. A rule missing its value is skipped.
+ * @param {boolean} [apart] a rule over other rows or a computed column comes back whole ({relations, indexSets}), for the list to spell per window
+ */
+export function buildRuleClauses(db, rules, apart = false) {
     // an extension's rule field (ext.<id>.<key>) for an account that has it on
-    return compileRules(RULE_BUILDERS, db, rules, extRuleOps);
+    return compileRules(RULE_BUILDERS, db, rules, extRuleOps, apart);
 }
 
-/** The chats list's form of buildRuleClauses, same contract over CHAT_RULE_BUILDERS. */
+// the chat rules that test the chat's character: each is the character list's own builder
+const CHAT_CHARACTER_FIELDS = new Set(Object.keys(CHAT_RULE_BUILDERS).filter(f => Object.values(RULE_BUILDERS).includes(CHAT_RULE_BUILDERS[f])));
+
+/** The chats list's form of buildRuleClauses, same contract over CHAT_RULE_BUILDERS; onCharacter says a rule tests the chat's character. */
 export function buildChatRuleClauses(db, rules) {
-    return compileRules(CHAT_RULE_BUILDERS, db, rules);
+    return { ...compileRules(CHAT_RULE_BUILDERS, db, rules), onCharacter: rules.some(r => CHAT_CHARACTER_FIELDS.has(r?.field)) };
 }
 
-function compileRules(builders, db, rules, extraOps = null) {
+function compileRules(builders, db, rules, extraOps = null, apart = false) {
     if (!Array.isArray(rules)) throw httpError(400, 'rules must be an array');
     if (rules.length > 50) throw httpError(400, 'too many rules (max 50)');
     const clauses = [];
     const params = [];
+    const relations = [];
+    const indexSets = [];
     for (const rule of rules) {
         if (!rule || typeof rule !== 'object') throw httpError(400, 'each rule must be an object');
         const { field, op } = rule;
@@ -333,8 +353,9 @@ function compileRules(builders, db, rules, extraOps = null) {
         if (built.params.some(p => typeof p === 'number' && Number.isNaN(p))) {
             throw httpError(400, `rule '${field} ${op}' needs a valid ${field.includes('date') || op === 'in_the_last' ? 'date/number' : 'number'} value`);
         }
-        clauses.push(built.sql);
-        params.push(...(built.params || []));
+        if (apart && built.relation) relations.push({ ...built.relation, params: built.params });
+        else if (apart && built.indexSet) indexSets.push({ ...built.indexSet, params: built.params });
+        else { clauses.push(built.sql); params.push(...(built.params || [])); }
     }
-    return { clauses, params };
+    return { clauses, params, relations, indexSets };
 }

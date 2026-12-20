@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { invalidatePersonaThumbs } from '../lib/thumb-cache.js';
 import { emitChange } from './changes.js';
+import { placeholdersBoundBy, dropLonePlaceholders } from './world-links-store.js';
 
 // personas are uuid rows, never keyed by name (two may share one); the active one is the activePersonaId setting
 
@@ -75,7 +76,9 @@ export function deletePersona(db, paths, id) {
     const existing = getPersona(db, id);
     if (!existing) return false;
     db.transaction(() => {
+        const waiting = placeholdersBoundBy(db, 'persona', [id]);
         db.prepare('DELETE FROM personas WHERE id = ?').run(id);
+        dropLonePlaceholders(db, waiting);
         const active = readActiveId(db);
         if (active === id) {
             db.prepare('DELETE FROM settings WHERE key = ?').run('activePersonaId');

@@ -183,8 +183,198 @@ export function sanitizeWorldName(name) {
     return s.replace(/\.json$/, '');
 }
 
-// who besides the importing character links a placeholder; null (unreadable) refuses the fill rather than guess
-async function placeholderSharers(name, ownerCharId) {
+// ========================================
+// THE SHELF, READ A WINDOW AT A TIME
+// ========================================
+
+const SHELF_WINDOW = 200;
+
+// a list row as the shelf's readers take it: file_id is the book's name, its key
+const shelfRow = (w) => ({
+    file_id: w.name, name: w.name, entryCount: w.entryCount, placeholder: !!w.placeholder, createdAt: w.createdAt, updatedAt: w.updatedAt,
+    icon: w.icon || '', color: w.color || '', chars: w.chars || 0, chats: w.chats || 0, global: !!w.global, personas: w.personas || 0,
+    matches: w.matches || [],
+});
+
+/**
+ * The stored name a new book of this name would meet: its own, or one that differs by case alone.
+ * @param {string} name
+ * @returns {Promise<string|null|undefined>} null when the name is free, undefined when the server could not say (the write's own refusal is then the check)
+ */
+export async function shelfNameTaken(name) {
+    try {
+        return (await CoreAPI.readAnswer(await CoreAPI.apiRequest(`/world-name?name=${encodeURIComponent(name)}`, 'GET'))).taken ?? null;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * A read run one at a time: asked for while one is out, it runs once more when that one lands.
+ * @param {() => Promise<void>} read
+ * @returns {() => Promise<void>} resolves once no read is owed
+ */
+export function oneAtATime(read) {
+    let running = null;
+    let owed = false;
+    return () => {
+        owed = true;
+        running ||= (async () => {
+            try {
+                while (owed) {
+                    owed = false;
+                    await read();
+                }
+            } finally {
+                running = null;
+            }
+        })();
+        return running;
+    };
+}
+
+/**
+ * The shelf as the server lists it for one question, held a window at a time.
+ * @param {{ landed: () => void }} hooks landed runs when a window read after the first has filled its rows
+ * @returns {{ view: { rows: Array, total: number }, ask: Function, need: Function, placeOf: Function, rowAt: Function, rowOf: Function }} view.rows is sparse and as long as the total
+ */
+export function shelfWindows({ landed }) {
+    const view = { rows: [], total: 0 };
+    let places = new Map();        // a book's name -> its place, for the rows held
+    let held = new Set();          // the windows read
+    const flights = new Map();     // window -> the read out for it
+    let queue = [];                // windows wanted and not asked yet, nearest first
+    let query = '';
+    let gen = 0;
+
+    const read = (base, win, total, signal) => {
+        const search = new URLSearchParams(base);
+        search.set('limit', String(SHELF_WINDOW));
+        search.set('offset', String(win * SHELF_WINDOW));
+        search.set('count', String(total));
+        return CoreAPI.readListPage('/worlds', search, signal ? { signal } : undefined);
+    };
+    const fill = (rows, map, win, items) => {
+        items.forEach((w, i) => {
+            const at = win * SHELF_WINDOW + i;
+            if (at >= rows.length) return;
+            rows[at] = shelfRow(w);
+            map.set(w.name, at);
+        });
+    };
+    const take = (win, items) => {
+        fill(view.rows, places, win, items);
+        held.add(win);
+        // a short window met the list's end: the shelf shrank since it was counted
+        const end = win * SHELF_WINDOW + items.length;
+        if (items.length < SHELF_WINDOW && end < view.total) { view.total = end; view.rows.length = end; }
+    };
+    const fetchWindow = async (win, mine, signal, attempt = 0) => {
+        try {
+            const page = await read(query, win, false, signal);
+            if (mine !== gen) return;
+            take(win, page.items);
+            landed();
+        } catch (e) {
+            if (e?.name === 'AbortError' || mine !== gen || signal.aborted) return;
+            // a row not read is drawn as one still loading: two more tries before the next scroll asks again
+            if (attempt >= 2) return;
+            await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+            if (mine === gen && !signal.aborted) return fetchWindow(win, mine, signal, attempt + 1);
+        }
+    };
+    const pump = () => {
+        while (flights.size < 2 && queue.length) {
+            const win = queue.shift();
+            if (flights.has(win) || held.has(win)) continue;
+            const ac = new AbortController();
+            flights.set(win, ac);
+            fetchWindow(win, gen, ac.signal).finally(() => {
+                if (flights.get(win) === ac) flights.delete(win);
+                pump();
+            });
+        }
+    };
+
+    return {
+        view,
+        /**
+         * Asks a question; resolves once its first window, its total and the windows a kept place stands on are held.
+         * Rejects when unread.
+         * @param {Object} params the query of GET /api/worlds, paging aside
+         * @param {{ around?: { start: number, end: number }|null }} [opts] the rows a view draws, read before anything is swapped
+         */
+        async ask(params, { around = null } = {}) {
+            const base = new URLSearchParams(params).toString();
+            const first = await read(base, 0, true);
+            const total = first.total ?? first.items.length;
+            const rows = new Array(total), map = new Map(), got = new Set([0]);
+            fill(rows, map, 0, first.items);
+            if (around && total > SHELF_WINDOW) {
+                // the place kept, pulled back inside a list that shrank
+                const span = around.end - around.start;
+                const from = Math.max(0, Math.min(around.start, total - span));
+                const wins = [];
+                for (let win = Math.floor(from / SHELF_WINDOW); win <= Math.floor(Math.min(total - 1, from + span) / SHELF_WINDOW); win++) if (win > 0) wins.push(win);
+                const pages = await Promise.all(wins.map(win => read(base, win, false)));
+                pages.forEach((page, i) => { fill(rows, map, wins[i], page.items); got.add(wins[i]); });
+            }
+            gen++;
+            for (const ac of flights.values()) ac.abort();
+            flights.clear();
+            queue = [];
+            view.rows = rows;
+            view.total = total;
+            places = map;
+            held = got;
+            query = base;
+        },
+        /** Reads the windows a drawn range touches, and half a window each way, that are not held; reads for windows left behind are dropped. */
+        need(start, end) {
+            const from = Math.max(0, Math.floor((start - SHELF_WINDOW / 2) / SHELF_WINDOW));
+            const to = Math.min(Math.ceil(view.total / SHELF_WINDOW) - 1, Math.floor((end - 1 + SHELF_WINDOW / 2) / SHELF_WINDOW));
+            const mid = (start + end) / 2 / SHELF_WINDOW - 0.5;
+            const wanted = [];
+            for (let win = from; win <= to; win++) if (!held.has(win)) wanted.push(win);
+            wanted.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid));
+            for (const [win, ac] of flights) {
+                if (win >= from - 1 && win <= to + 1) continue;
+                ac.abort();
+                flights.delete(win);
+            }
+            queue = wanted.filter(win => !flights.has(win));
+            pump();
+        },
+        /** The row held for a book, if its window is read. */
+        rowOf(name) {
+            return view.rows[places.get(name)];
+        },
+        /**
+         * Where a book stands in the list as asked, off the rows held or asked of the server.
+         * @returns {Promise<number|null>} null when the list leaves the book out; a failed read throws
+         */
+        async placeOf(name) {
+            if (places.has(name)) return places.get(name);
+            const search = new URLSearchParams(query);
+            search.set('name', name);
+            return (await CoreAPI.readListPage('/world-place', search)).index;
+        },
+        /** The row at a place, its window read first if it is not held; undefined past the list's end. A failed read throws. */
+        async rowAt(index) {
+            if (index < 0 || index >= view.total) return undefined;
+            const win = Math.floor(index / SHELF_WINDOW);
+            if (!held.has(win)) {
+                const mine = gen;
+                const page = await read(query, win, false);
+                if (mine === gen) take(win, page.items);
+            }
+            return view.rows[index];
+        },
+    };
+}
+
+// the book holding a name: whether it is a placeholder, and who besides the importing character links it; null when unreadable
+async function shelfHolder(name, ownerCharId) {
     const resp = await CoreAPI.apiRequest(`/worlds/${encodeURIComponent(name)}/usage`, 'GET');
     if (!resp.ok) return null;
     const usage = await resp.json();
@@ -194,7 +384,7 @@ async function placeholderSharers(name, ownerCharId) {
     if (chats) out.push(`${chats} chat${chats === 1 ? '' : 's'}`);
     for (const p of usage.personas || []) out.push(`the persona ${p.name}`);
     if (usage.global) out.push('the global list');
-    return out;
+    return { placeholder: !!usage.placeholder, sharers: out };
 }
 
 const listed = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || '');
@@ -204,40 +394,44 @@ const listed = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} 
  * @param {{ name: string, book?: object, world?: object, source?: {provider: string, externalId: string, path?: string|null, url?: string|null}|null, existingLabel?: string, eventSource?: string, ownerCharId?: string|null }} opts
  * @param opts.book a V2 character_book (entries ARRAY), or opts.world a native document (entries OBJECT)
  * @param opts.ownerCharId the character a promotion imports for (its own placeholder link isnt someone waiting)
+ * @param opts.exactName the name is one the server goes by already (a card's own book, a placeholder): met as given, never sanitized
  * @returns {Promise<{ world: string, entries: number, usedExisting: boolean, filledPlaceholder: boolean }|null>} null when cancelled or failed (the failure is toasted)
  */
-export async function importBookToShelf({ name, book = null, world = null, source = null, existingLabel = 'Use the Existing One', eventSource = 'shelf-import', ownerCharId = null } = {}) {
+export async function importBookToShelf({ name, book = null, world = null, source = null, existingLabel = 'Use the Existing One', eventSource = 'shelf-import', ownerCharId = null, exactName = false } = {}) {
     const doc = world && isNativeWorldDoc(world) ? world : convertCharacterBookToNative(book);
     const entryCount = Object.keys(doc.entries || {}).length;
     if (!entryCount) {
         CoreAPI.showToast('This lorebook has no entries to import', 'warning');
         return null;
     }
-    const wanted = sanitizeWorldName(String(name || '').trim() || String(book?.name || world?.name || '').trim()) || 'Imported Lorebook';
-    const shelf = await CoreAPI.listWorldInfoFiles({ placeholders: 'all' }) || [];
-    const clash = shelf.find(w => w.file_id.toLowerCase() === wanted.toLowerCase());
+    const asked = String(name || '').trim() || String(book?.name || world?.name || '').trim();
+    const wanted = (exactName ? asked : sanitizeWorldName(asked)) || 'Imported Lorebook';
+    // asked of the server, a twin by case found too; unanswered, the create's own refusal is the check
+    const clash = await shelfNameTaken(wanted) || null;
+    // an unreadable holder refuses the import rather than guess whether it is a placeholder
+    const holder = clash ? await shelfHolder(clash, ownerCharId) : null;
+    if (clash && !holder) {
+        CoreAPI.showToast(`Could not read who links "${clash}"`, 'error');
+        return null;
+    }
 
     let target = wanted;
     let usedExisting = false;
     let filledPlaceholder = false;
-    const copyName = () => {
+    const copyName = async () => {
         let n = 2;
         let next;
         do { next = sanitizeWorldName(`${wanted} (${n++})`); }
-        while (shelf.some(w => w.file_id.toLowerCase() === next.toLowerCase()));
+        while (await shelfNameTaken(next));
         return next;
     };
-    if (clash?.placeholder) {
-        const sharers = await placeholderSharers(clash.file_id, ownerCharId);
-        if (sharers === null) {
-            CoreAPI.showToast(`Could not read who links "${clash.file_id}"`, 'error');
-            return null;
-        }
+    if (holder?.placeholder) {
+        const { sharers } = holder;
         let answer = true;
         if (sharers.length) {
             answer = await CoreAPI.showConfirm({
-                title: `Fill the placeholder "${clash.file_id}"?`,
-                message: `"${clash.file_id}" has no book yet, and it is also linked to ${listed(sharers)}. Importing fills it for all of them.`,
+                title: `Fill the placeholder "${clash}"?`,
+                message: `"${clash}" has no book yet, and it is also linked to ${listed(sharers)}. Importing fills it for all of them.`,
                 icon: 'fa-solid fa-book-atlas',
                 confirmLabel: 'Fill It for All',
                 extraLabel: 'Import a Separate Copy',
@@ -245,12 +439,12 @@ export async function importBookToShelf({ name, book = null, world = null, sourc
             });
             if (!answer) return null;
         }
-        if (answer === 'extra') target = copyName();
-        else { target = clash.file_id; filledPlaceholder = true; }
+        if (answer === 'extra') target = await copyName();
+        else { target = clash; filledPlaceholder = true; }
     } else if (clash) {
         const answer = await CoreAPI.showConfirm({
             title: 'That lorebook already exists',
-            message: `A lorebook called "${clash.file_id}" is already on the shelf. Use it, or import this one as a separate book?`,
+            message: `A lorebook called "${clash}" is already on the shelf. Use it, or import this one as a separate book?`,
             icon: 'fa-solid fa-book-atlas',
             confirmLabel: existingLabel,
             extraLabel: 'Import a Separate Copy',
@@ -258,9 +452,9 @@ export async function importBookToShelf({ name, book = null, world = null, sourc
         });
         if (!answer) return null;
         if (answer === 'extra') {
-            target = copyName();
+            target = await copyName();
         } else {
-            target = clash.file_id;
+            target = clash;
             usedExisting = true;
         }
     }

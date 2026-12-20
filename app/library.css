@@ -6691,6 +6691,51 @@ html:not(.cl-mobile) .pre-import-duplicate-content.fw-sized .pre-import-matches 
     max-height: none;
 }
 
+/* Replace's confirm: the new card, an arrow, the match it writes over, in the Find Duplicates cards */
+.del-confirm-content.replace-confirm-content { max-width: calc(840px * var(--modal-scale, 1)); }
+.replace-confirm-content .confirm-modal-body > :last-child { margin-bottom: 0; }
+.replace-confirm-pair {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-md);
+    margin: var(--space-sm) 0 var(--space-lg);
+}
+.replace-confirm-pair .char-dup-card {
+    flex: 1 1 0;
+    min-width: 0;
+}
+.replace-confirm-pair .char-dup-card-header { margin-bottom: var(--space-sm-md); }
+/* the whole name and maker are read here: they say which character is written over */
+.replace-confirm-pair .char-dup-card-name,
+.replace-confirm-pair .char-dup-card-creator {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.replace-confirm-pair .char-dup-card-meta { margin-bottom: 0; }
+/* the counts stay with the character here: the chip opens nothing */
+.replace-confirm-pair .gallery-count-item.has-images { pointer-events: none; }
+.char-dup-card.replace-confirm-new { border-color: rgba(var(--accent-rgb), 0.45); }
+.replace-confirm-new .char-dup-card-label {
+    color: var(--accent);
+    border: 1px solid rgba(var(--accent-rgb), 0.45);
+}
+.replace-confirm-arrow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-xs);
+    color: var(--text-faint);
+    font-size: var(--font-2xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+.replace-confirm-arrow i {
+    color: var(--text-secondary);
+    font-size: var(--font-lg);
+}
+
 /* DataCat -> JanitorAI re-link modal */
 /* Opens over the settings modal (same .cl-modal z tier, later DOM sibling wins otherwise) */
 .dc-relink-modal {
@@ -7013,6 +7058,14 @@ html:not(.cl-mobile) .pre-import-duplicate-content.fw-sized .pre-import-matches 
 }
 
 .del-confirm-warning.is-note > i { color: var(--cl-warning-bright); }
+
+/* The kept tier, green: what the act leaves alone. The same row again. */
+.del-confirm-warning.is-kept {
+    background: rgba(var(--cl-success-bright-rgb), 0.08);
+    border-color: rgba(var(--cl-success-bright-rgb), 0.3);
+}
+
+.del-confirm-warning.is-kept > i { color: var(--cl-success-bright); }
 
 /* The gallery's choice when another copy can take it: the consequence tier again, stacked over the copies */
 .del-confirm-move {
@@ -8330,6 +8383,20 @@ html:not(.cl-mobile) .settings-row[data-platform="mobile"] { display: none !impo
     width: 18px;
     text-align: center;
     flex-shrink: 0;
+}
+
+/* View Order's row: the view's own name at its width, the extension's name after it giving way first */
+html:not(.cl-mobile) .provider-order-item .provider-order-name.view-order-name {
+    flex: 0 0 auto;
+}
+
+.provider-order-item > .view-order-ext {
+    margin-top: 0;
+    min-width: 0;
+    flex: 0 1000 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* a name longer than its row ends on an ellipsis; a row that fits never shrinks it */
@@ -9857,13 +9924,16 @@ html.cl-mobile .cl-cwin-fold-summary {
 }
 
 /* General > View Defaults: the tab strip is the cl-cwin-tabs canon, a panel per view under it */
+/* an extension's views add tabs: the strip wraps to a second line rather than pushing the page sideways */
 .settings-view-tabs {
     margin-bottom: var(--space-md);
+    flex-wrap: wrap;
 }
 
 /* one step over the window family's tab, beside the dialog's larger text; the phone's tab is this size already */
 .settings-view-tabs .cl-cwin-tab {
     font-size: var(--font-xs);
+    white-space: nowrap;
 }
 
 .settings-view-panel-title {
@@ -11432,6 +11502,8 @@ html:not(.cl-mobile) .bulk-auto-link-modal-content.fw-sized .bulk-auto-link-list
     gap: var(--space-xs);
     border: 1px solid var(--glass-border);
     min-width: 0;
+    /* an extension's view hides the search and filters, and the bar's trailing buttons keep to its right edge anyway */
+    margin-right: auto;
 }
 
 .view-toggle-btn,
@@ -11542,7 +11614,8 @@ html.cl-selects-pending select.glass-select-small {
 
 /* Lockout chrome while initial fetchCharacters is in flight */
 html.cl-initial-loading .view-toggle,
-html.cl-initial-loading .mobile-bottom-nav-tab {
+html.cl-initial-loading .mobile-bottom-nav-tab,
+html.cl-initial-loading .mobile-sheet-item[data-view-item] {
     pointer-events: none;
     opacity: 0.45;
     cursor: wait;
@@ -12221,7 +12294,7 @@ html.cl-view-pending .gallery-content > :not(.loading-spinner) {
 }
 
 /* THE MENU MATERIAL: set on the menus themselves, so each token resolves on its own menu, never once at the root. */
-:where(.cl-context-menu, .dropdown-menu[data-surface="chat"]) {
+:where(.cl-context-menu, .dropdown-menu[data-surface="chat"], .cl-icon-picker) {
     --cl-menu-bg: var(--cl-sheet-bg);
     --cl-menu-border: rgba(var(--accent-rgb), 0.2);
     --cl-menu-radius: var(--radius-2xl);

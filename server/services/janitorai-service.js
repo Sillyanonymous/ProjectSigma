@@ -2,11 +2,11 @@
 import { debugLog } from './shared.js';
 import { CDP_NAV_TIMEOUT } from '../lib/cdp.js';
 import { withPage, resolveBrowserEndpoint, registerBrowserConsumer, CF_CHALLENGE_RE } from './browser-service.js';
-import { runOnLane, laneStatus } from './janitorai-jobs.js';
+import { runOnLane, laneStatus, setLaneWait } from './janitorai-jobs.js';
 import { closeSignal } from '../lib/request-guard.js';
 import {
     JANITORAI_ORIGIN, JANITORAI_UUID_RE, janitoraiAsker, isJanitoraiSessionCookie, readJanitoraiToken, janitoraiNoSessionReason,
-    injectJanitoraiSession, janitoraiSessionNeedsPush, extractHiddenDefinition,
+    injectJanitoraiSession, janitoraiSessionNeedsPush, extractHiddenDefinition, waitOutJanitoraiQueue,
 } from './janitorai-page.js';
 import {
     recoverLockedDefinition, setRecoverPhase, cancelRecoverJob, isRecoverCancelled, clearRecoverJob,
@@ -157,6 +157,8 @@ export function registerJanitoraiBrowserRoutes(router) {
             const endpoint = await resolveBrowserEndpoint(req);
             const result = await runOnLane(endpoint, meta, () => withPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
+                // a site letting visitors in slowly is waited out here, the lane held, so the jobs behind this one wait too
+                await waitOutJanitoraiQueue(page, { onWait: (wait) => setLaneWait(endpoint, wait), stop: meta.abandoned });
                 await new Promise(r => setTimeout(r, 3500));
 
                 // prefer our own self-refreshing token; a browser session is the fallback, never a requirement
@@ -220,6 +222,11 @@ export function registerJanitoraiBrowserRoutes(router) {
                 report('setup');
                 return withPage(endpoint, async (page) => {
                 await page.goto(`${JANITORAI_ORIGIN}/`, { timeout: CDP_NAV_TIMEOUT });
+                // the site's queue is waited out before the account is touched; a cancel or a closed tab ends the wait
+                await waitOutJanitoraiQueue(page, {
+                    onWait: (wait) => setLaneWait(endpoint, wait),
+                    stop: () => { if (cancelled()) throw Object.assign(new Error('Recovery cancelled'), { cancelled: true }); return meta.abandoned(); },
+                });
                 await new Promise(r => setTimeout(r, 3500));
 
                 const browser = readJanitoraiToken(await page.cookies([JANITORAI_ORIGIN]));

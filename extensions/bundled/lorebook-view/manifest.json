@@ -1,0 +1,12 @@
+{
+    "id": "lorebook-view",
+    "name": "Lorebooks View",
+    "version": "1.0.0",
+    "author": "Project Σ",
+    "description": "Puts the Lorebooks Manager window in a view of its own, right next to Characters, Chats and Online, and on a computer the top bar's search and sort work on your books. Fair warning: this one goes around the extension API instead of through it, a form of monkeypatching. It moves the app's own window into a view, so it isn't \"officially supported\" and an update can break an extension you create that uses a similar method. But it works, and it's there for extension authors to learn from and build on. It ships switched off; switch it on to use it.",
+    "requires": { "api": "2.8" },
+    "defaultOff": true,
+    "contributes": ["shell.view"],
+    "client": "client/index.js",
+    "style": "client/style.css"
+}

@@ -1,0 +1,18 @@
+{
+    "name": "Project Σ",
+    "short_name": "Project Σ",
+    "start_url": "library.html",
+    "scope": "./",
+    "display": "standalone",
+    "background_color": "#121212",
+    "theme_color": "#121212",
+    "lang": "en",
+    "dir": "ltr",
+    "icons": [
+        { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+        { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+        { "src": "img/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+        { "src": "img/icon-maskable-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "maskable" },
+        { "src": "img/icon-monochrome-512.png", "sizes": "512x512", "type": "image/png", "purpose": "monochrome" }
+    ]
+}
